@@ -79,7 +79,10 @@ then tag the final release from the same commit or a later one.
 
 ## 4. Check the candidate on a clean machine
 
-Use a Fedora GNOME machine with no checkout and no Swift toolchain (#49):
+Use a Fedora GNOME machine with no checkout and no Swift toolchain (#49).
+[`clean-machine-check.sh`](release/clean-machine-check.sh) runs the scriptable
+half (assets, checksums, CLI, extension zip, tray version) and lists the rest:
+copy it over and run `sh clean-machine-check.sh <version>-rc.N`.
 
 - [ ] Download every asset, then
   `sha256sum --ignore-missing -c ./*.sha256`.
