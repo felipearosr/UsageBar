@@ -1,0 +1,24 @@
+{
+  "repo": "felipearosr/UsageBar",
+  "owner": "felipearosr",
+  "baseBranch": "main",
+  "displayName": "UsageBar",
+  "secrets": { "runner": "none", "withhold": [] },
+  "refuseFiles": [],
+  "envCheck": [],
+  "requiredChecks": ["lint-build-test", "fork-delta"],
+  "mergeMethod": "direct",
+  "gates": {
+    "extension": "node --test linux/usagebar-gnome/tests/*.test.mjs",
+    "extension-tools": "python3 -m unittest discover -s linux/usagebar-gnome/tests -p 'test_*.py'",
+    "provider-meta": "python3 linux/usagebar-gnome/tools/gen-provider-meta.py --check",
+    "light-theme": "python3 linux/usagebar-gnome/tools/gen-light-theme.py --check",
+    "fork-delta": "linux/upstream/fork-delta.sh"
+  },
+  "promptFragment": ".ralph/prompt.md",
+  "coderFragment": ".ralph/coder.md",
+  "plan": ".ralph/plan.md",
+  "journal": { "dir": "journal/usagebar", "branch": "ralph-journal" },
+  "executorGuard": { "refuse": ["./linux/run-dev.sh"] },
+  "loops": ["ralph"]
+}
