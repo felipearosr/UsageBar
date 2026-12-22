@@ -1,0 +1,4 @@
+# Loop state and identity are per worktree; the config, fragments and plan are committed.
+/logs/
+/loop-name
+/control/
