@@ -162,54 +162,61 @@ extension CodexBarCLI {
 
     static func runSyncStatus(_ values: ParsedValues) async {
         let output = CLIOutputPreferences.from(values: values)
-        let environment = Self.syncEnvironment()
-        let settings: MachineSyncSettings?
+        let snapshot: MachineSyncSnapshot
         do {
-            settings = try environment.store.loadSettings()
+            snapshot = try await Self.readSyncStatus(values, environment: Self.syncEnvironment())
+        } catch let error as SyncStatusArgumentError {
+            Self.exit(code: .failure, message: error.message, output: output, kind: .args)
         } catch {
             Self.syncFail(error, output: output)
         }
-        var reportingDay = settings?.reportingDay ?? MachineSyncReportingDay()
+        // Without any earlier data to show, a failed refresh fails the command.
+        if snapshot.status == nil, let failure = snapshot.failure {
+            Self.syncFail(failure, output: output)
+        }
+
+        switch output.format {
+        case .text:
+            print(Self.syncStatusText(snapshot))
+        case .json:
+            Self.printJSON(SyncStatusPayload(snapshot), pretty: output.pretty)
+        }
+        Self.exit(code: .success, output: output)
+    }
+
+    /// Refreshes and reads this Machine's Sync Group, with the Reporting Day `values` ask for.
+    static func readSyncStatus(
+        _ values: ParsedValues,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncSnapshot
+    {
+        let session = try MachineSyncSession.open(environment: environment)
+        return try await MachineSyncSnapshot.read(
+            session: session,
+            refresh: true,
+            reportingDay: Self.syncStatusReportingDay(values, saved: session.settings.reportingDay),
+            environment: environment)
+    }
+
+    /// The saved Reporting Day with `--timezone` and `--day-start` applied; each replaces only its own half.
+    static func syncStatusReportingDay(
+        _ values: ParsedValues,
+        saved: MachineSyncReportingDay?) throws -> MachineSyncReportingDay
+    {
+        var reportingDay = saved ?? MachineSyncReportingDay()
         if let timeZone = values.options["timezone"]?.last {
             reportingDay.timeZone = timeZone
         }
         if let rawHour = values.options["dayStart"]?.last {
             guard let hour = Int(rawHour) else {
-                Self.exit(
-                    code: .failure,
-                    message: "--day-start takes an hour from 0 to 23.",
-                    output: output,
-                    kind: .args)
+                throw SyncStatusArgumentError(message: "--day-start takes an hour from 0 to 23.")
             }
             reportingDay.startHour = hour
         }
         guard reportingDay.isValid else {
-            Self.exit(
-                code: .failure,
-                message: "Invalid Reporting Day: use an IANA timezone (e.g. Europe/Berlin) and a start hour 0-23.",
-                output: output,
-                kind: .args)
+            throw SyncStatusArgumentError(
+                message: "Invalid Reporting Day: use an IANA timezone (e.g. Europe/Berlin) and a start hour 0-23.")
         }
-
-        let refresh: MachineSyncRefreshResult
-        do {
-            refresh = try await MachineSyncReader.refresh(environment: environment)
-        } catch {
-            Self.syncFail(error, output: output)
-        }
-        let status = MachineSyncStatus(
-            cache: refresh.cache,
-            thisMachineID: settings?.machineID,
-            reportingDay: reportingDay,
-            now: environment.now())
-
-        switch output.format {
-        case .text:
-            print(Self.syncStatusText(status))
-        case .json:
-            Self.printJSON(status, pretty: output.pretty)
-        }
-        Self.exit(code: .success, output: output)
+        return reportingDay
     }
 
     /// `true` unless `link` is plain http to a host that isn't loopback and the user didn't pass `--yes` or
@@ -240,27 +247,21 @@ extension CodexBarCLI {
     }
 
     static func syncErrorMessage(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        MachineSyncFailure(error).message
     }
 
     /// The `reason` a JSON error carries, for errors that have one.
     static func syncErrorReason(_ error: Error) -> String? {
-        switch error {
-        case let error as MachineSyncError: error.reason
-        case let error as MachineSyncPairingLinkError: error.reason
-        case let error as MachineSyncEnrollmentLinkError: error.reason
-        default: nil
-        }
+        MachineSyncFailure(error).reason
     }
 
     /// Exits with `error`, adding its `reason` to JSON output.
     static func syncFail(_ error: Error, output: CLIOutputPreferences) -> Never {
-        exit(
-            code: .failure,
-            message: self.syncErrorMessage(error),
-            output: output,
-            kind: .runtime,
-            reason: self.syncErrorReason(error))
+        self.syncFail(MachineSyncFailure(error), output: output)
+    }
+
+    private static func syncFail(_ failure: MachineSyncFailure, output: CLIOutputPreferences) -> Never {
+        self.exit(code: .failure, message: failure.message, output: output, kind: .runtime, reason: failure.reason)
     }
 
     private static func readSyncStdin() -> String {
@@ -324,7 +325,17 @@ extension CodexBarCLI {
         return "Sync has ended, data is read-only until \(formatter.string(from: readOnlyUntil))."
     }
 
-    static func syncStatusText(_ status: MachineSyncStatus) -> String {
+    /// Every Machine, under a note saying how old the data is when the refresh failed.
+    static func syncStatusText(_ snapshot: MachineSyncSnapshot) -> String {
+        guard let status = snapshot.status else { return snapshot.failure?.message ?? "" }
+        let text = Self.syncMachinesText(status)
+        guard let failure = snapshot.failure else { return text }
+        let age = snapshot.refreshedAt.map { "from \(Self.syncLastSeenText($0, now: status.generatedAt))" }
+            ?? "of unknown age"
+        return "Stale: showing data \(age). \(failure.message)\n\n\(text)"
+    }
+
+    private static func syncMachinesText(_ status: MachineSyncStatus) -> String {
         let boundary = String(format: "%02d:00", status.reportingDay.startHour)
         var lines = [
             "Today is \(status.today) (Reporting Day: \(status.reportingDay.timeZone), days start at \(boundary)).",
@@ -428,6 +439,35 @@ private struct SyncPairPayload: Encodable {
     let backfilledDays: Int
     let pushError: String?
     let pushErrorReason: String?
+}
+
+/// A `sync status` flag that can't be used.
+struct SyncStatusArgumentError: Error, Equatable {
+    let message: String
+}
+
+/// `sync status --json`: every `MachineSyncStatus` field at the top level, plus how fresh the data is.
+struct SyncStatusPayload: Encodable {
+    private enum CodingKeys: String, CodingKey {
+        case refreshedAt
+        case error
+        case reason
+    }
+
+    let snapshot: MachineSyncSnapshot
+
+    init(_ snapshot: MachineSyncSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        try self.snapshot.status?.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.snapshot.refreshedAt, forKey: .refreshedAt)
+        // Only after a failed refresh. `errors`, from the status, lists unreadable blobs instead.
+        try container.encodeIfPresent(self.snapshot.failure?.message, forKey: .error)
+        try container.encodeIfPresent(self.snapshot.failure?.reason, forKey: .reason)
+    }
 }
 
 struct SyncPushPayload: Encodable {

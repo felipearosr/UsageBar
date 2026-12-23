@@ -9,7 +9,12 @@ public struct MachineSyncFailure: Sendable, Equatable {
 
     public init(_ error: any Error) {
         self.message = (error as? any LocalizedError)?.errorDescription ?? String(describing: error)
-        self.reason = (error as? MachineSyncError)?.reason ?? (error as? MachineSyncPairingLinkError)?.reason
+        self.reason = switch error {
+        case let error as MachineSyncError: error.reason
+        case let error as MachineSyncPairingLinkError: error.reason
+        case let error as MachineSyncEnrollmentLinkError: error.reason
+        default: nil
+        }
     }
 }
 

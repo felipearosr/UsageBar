@@ -8,12 +8,21 @@ actor CLIServeSyncCoordinator {
     /// builds once.
     static let shared = CLIServeSyncCoordinator()
 
-    private var refreshTask: Task<Result<MachineSyncRefreshResult, any Error>, Never>?
+    private var refreshTask: Task<Result<MachineSyncSnapshot, any Error>, Never>?
     private var pushTask: Task<Result<MachineSyncPushOutcome, any Error>, Never>?
 
-    func refresh(environment: MachineSyncEnvironment) async -> Result<MachineSyncRefreshResult, any Error> {
+    /// Opens this Machine's session and reads its Sync Group from the server. A failed read is a snapshot with a
+    /// `failure`; the result fails only when there is no session to read with, or on cancellation.
+    func refresh(environment: MachineSyncEnvironment) async -> Result<MachineSyncSnapshot, any Error> {
         if let running = self.refreshTask { return await running.value }
-        let task = Task { await Self.capture { try await MachineSyncReader.refresh(environment: environment) } }
+        let task = Task {
+            await Self.capture {
+                try await MachineSyncSnapshot.read(
+                    session: MachineSyncSession.open(environment: environment),
+                    refresh: true,
+                    environment: environment)
+            }
+        }
         self.refreshTask = task
         let result = await task.value
         self.refreshTask = nil
@@ -81,6 +90,17 @@ struct ServeSyncStatusPayload: Encodable {
         reason: MachineSyncError.notPaired.reason)
 }
 
+extension ServeSyncStatusPayload {
+    init(_ snapshot: MachineSyncSnapshot) {
+        self.init(
+            paired: true,
+            status: snapshot.status,
+            refreshedAt: snapshot.refreshedAt,
+            error: snapshot.failure?.message,
+            reason: snapshot.failure?.reason)
+    }
+}
+
 extension CodexBarCLI {
     /// `/sync/*` behind the same data-route auth as `/usage` and `/cost`, never cached.
     static func serveSyncRoute(
@@ -124,46 +144,25 @@ extension CodexBarCLI {
     }
 
     /// Reads only local files unless `refresh` is set, so surfaces can call it on every poll to learn whether this
-    /// Machine is paired. A refresh that fails falls back to the cached copy and reports why.
+    /// Machine is paired.
     static func serveSyncStatusPayload(
         refresh: Bool,
         environment: MachineSyncEnvironment,
         coordinator: CLIServeSyncCoordinator) async throws -> ServeSyncStatusPayload
     {
-        let session: MachineSyncSession
         do {
-            session = try MachineSyncSession.open(environment: environment)
+            let snapshot = if refresh {
+                try await coordinator.refresh(environment: environment).get()
+            } else {
+                try await MachineSyncSnapshot.read(
+                    session: MachineSyncSession.open(environment: environment),
+                    refresh: false,
+                    environment: environment)
+            }
+            return ServeSyncStatusPayload(snapshot)
         } catch MachineSyncError.notPaired {
             return .notPaired
         }
-
-        var cache: MachineSyncCache?
-        var refreshError: (any Error)?
-        if refresh {
-            switch await coordinator.refresh(environment: environment) {
-            case let .success(result):
-                cache = result.cache
-            case let .failure(error):
-                if case MachineSyncError.notPaired = error { return .notPaired }
-                refreshError = error
-            }
-        }
-        if cache == nil {
-            cache = session.loadCache()
-        }
-        let status = cache.map {
-            MachineSyncStatus(
-                cache: $0,
-                thisMachineID: session.settings.machineID,
-                reportingDay: session.settings.reportingDay ?? MachineSyncReportingDay(),
-                now: environment.now())
-        }
-        return ServeSyncStatusPayload(
-            paired: true,
-            status: status,
-            refreshedAt: cache?.refreshedAt,
-            error: refreshError.map(self.syncErrorMessage),
-            reason: refreshError.flatMap(self.syncErrorReason))
     }
 
     /// `POST /sync/push`: `409` when this Machine isn't paired, `502` when the push failed.
