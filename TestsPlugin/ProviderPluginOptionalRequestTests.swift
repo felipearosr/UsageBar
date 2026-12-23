@@ -58,6 +58,7 @@ struct ProviderPluginOptionalRequestTests {
         let runtime = try Self.runtime(engine: engine, contextOptions: .production) { request in
             if request.url?.path == "/primary" {
                 // Order the responses explicitly: independent sleeps can finish out of order on a loaded runner.
+                // The sleep after the signal leaves time for the optional result to be collected first.
                 for await _ in completions {}
                 try await Task.sleep(for: .seconds(1))
             } else {
