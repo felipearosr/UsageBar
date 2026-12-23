@@ -148,11 +148,14 @@ export function removeRequest({provider, accountId}) {
     return {method: 'POST', path: '/accounts/remove', body: {provider, accountId}};
 }
 
-// What a failed action says in its dialog. Serve's messages never quote the
-// request; the token is never part of the text either way.
+// What a failed action says in its dialog, from serveclient.js's ServeError.
+// Serve's messages never quote the request; the token is never part of the
+// text either way.
 export function actionErrorText(error, token = '') {
-    const detail = typeof error?.detail === 'string' && error.detail.trim() ? error.detail.trim() : null;
-    let text = detail ?? (error?.status ? `Serve answered HTTP ${error.status}.` : 'UsageBar’s backend isn’t running.');
+    const message = typeof error?.message === 'string' ? error.message.trim() : '';
+    let text = 'UsageBar’s backend isn’t running.';
+    if (error?.status)
+        text = message || `Serve answered HTTP ${error.status}.`;
     const secret = String(token).trim();
     if (secret && text.includes(secret))
         text = text.split(secret).join('…');

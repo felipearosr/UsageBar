@@ -8,8 +8,8 @@
 // incident-history strip and links.
 //
 // Self-contained backend: supervises `codexbar serve` on a free loopback
-// port (like the Tauri tray in ../codexbar-tray) and polls GET /usage and
-// GET /cost. Payload models mirror Sources/CodexBarCLI/CLIPayloads.swift and
+// port (like the Tauri tray in ../codexbar-tray) and polls its usage and
+// cost routes (serveclient.js). Payload models mirror Sources/CodexBarCLI/CLIPayloads.swift and
 // CLICostCommand.swift; see ../codexbar-tray/fixtures/ for captures.
 
 import Gio from 'gi://Gio';
@@ -39,7 +39,6 @@ import {
     notificationRows,
     panelRows,
     primaryRows,
-    usagePath,
 } from './accounts.js';
 import {ordinalLabel} from './accountlabels.js';
 import {chipExtras, colorHex, defaultColor, metricCards, metricCatalog, readMetrics} from './panelmetrics.js';
@@ -48,6 +47,8 @@ import {
     worstWindow,
 } from './payload.js';
 import {ServeSupervisor} from './servesupervisor.js';
+import {ServeClient} from './serveclient.js';
+import {HttpTransport} from './httptransport.js';
 import {ReportGate} from './reportgate.js';
 import {PANEL_POSITIONS, panelPlacement} from './panelposition.js';
 import {PROVIDER_META} from './providermeta.js';
@@ -84,6 +85,7 @@ import {
     BAR_GAP,
     windowBarLayout,
 } from './renderstate.js';
+import {StatusPages} from './statusfeeds.js';
 import {defaultScope, scopeMap} from './statusscopes.js';
 import {
     cardCostReport,
@@ -119,9 +121,8 @@ import {
     logoPackVersion,
 } from './logoinstall.js';
 import {findCodexbar, withClaudeOAuth} from './cli.js';
-import {featureState, readReport, syncProbeFromHttpStatus} from './clicompat.js';
+import {featureState, syncProbeFromHttpStatus} from './clicompat.js';
 import {
-    ACTION_TOKEN_HEADER,
     REPLACES_CURRENT_NOTE,
     actionErrorText,
     addAction,
@@ -749,7 +750,7 @@ function chartTooltipText(point) {
 
 // ---------- local cost reports ----------
 //
-// The CLI's /cost prices only a few providers. OpenCode records each
+// The CLI's cost prices only a few providers. OpenCode records each
 // response's billed cost, tokens and model in its SQLite history, so for
 // OpenCode Go the same report shape is built from there (read-only, last
 // historyDays local days). Needs python3's stdlib sqlite3 only.
@@ -993,141 +994,7 @@ function costOverview(reports, rangeDays = 30) {
     };
 }
 
-// ---------- provider status (public status-page incident feeds) ----------
-
-// Both feeds normalize to impact intervals {rank, name, start, end,
-// ongoing}: rank 1 → yellow, 2/3 → red (matching the usage-bar palette),
-// plus `covered` — the feed is a bounded page, so when it looks truncated,
-// days wholly before its oldest entry are unknown, not a clean green.
-const STATUSPAGE_IMPACT_RANK = {minor: 1, major: 2, critical: 3};
-const INCIDENTIO_STATUS_RANK = {
-    degraded_performance: 1,
-    partial_outage: 2,
-    full_outage: 3,
-};
-
-function feedCoverage(incidents, dateOf) {
-    const starts = (incidents ?? []).map(dateOf).filter(t => !Number.isNaN(t));
-    return (incidents ?? []).length >= 20 && starts.length
-        ? Math.min(...starts) : 0;
-}
-
-// Classic Atlassian Statuspage /api/v2/incidents.json.
-//
-// 'Everything': one interval per incident, spanning its whole lifetime,
-// ranked by page-level impact — the page's overall incident history.
-//
-// Component scope (name prefix, case-insensitive — 'Claude API' matches
-// 'Claude API (api.anthropic.com)'): reconstruct that component's outage
-// windows from the per-update status transitions, exactly what the page's
-// per-component uptime bars show. Like those bars, degraded_performance
-// does NOT color a day (an incident can sit at "degraded" for weeks —
-// e.g. a model-access notice — while the page stays green),
-// partial_outage colors it yellow and major_outage red.
-const STATUSPAGE_COMPONENT_RANK = {partial_outage: 1, major_outage: 3};
-
-function statuspageIntervals(incidents, scope) {
-    const now = Date.now();
-    const covered = feedCoverage(incidents, inc => Date.parse(inc.created_at));
-    if (!scope || scope === 'Everything') {
-        return {
-            covered,
-            intervals: (incidents ?? [])
-                .map(inc => ({
-                    rank: STATUSPAGE_IMPACT_RANK[inc.impact] ?? 0,
-                    name: inc.name ?? 'incident',
-                    start: Date.parse(inc.started_at ?? inc.created_at),
-                    end: inc.resolved_at ? Date.parse(inc.resolved_at) : now,
-                    ongoing: !inc.resolved_at,
-                }))
-                .filter(inc => !Number.isNaN(inc.start) && inc.rank > 0),
-        };
-    }
-    const lower = scope.toLowerCase();
-    const intervals = [];
-    for (const inc of incidents ?? []) {
-        const updates = [...(inc.incident_updates ?? [])]
-            .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-        let open = null; // {rank, start}
-        for (const u of updates) {
-            const ac = (u.affected_components ?? []).find(c =>
-                (c.name ?? '').toLowerCase().startsWith(lower));
-            if (!ac)
-                continue;
-            const t = Date.parse(u.created_at);
-            if (Number.isNaN(t))
-                continue;
-            const rank = STATUSPAGE_COMPONENT_RANK[ac.new_status] ?? 0;
-            if (open && rank !== open.rank) {
-                intervals.push({...open, name: inc.name ?? 'incident',
-                    end: t, ongoing: false});
-                open = null;
-            }
-            if (rank && !open)
-                open = {rank, start: t};
-        }
-        if (open) {
-            // Never transitioned back in the feed: closed at resolution,
-            // or genuinely still open.
-            intervals.push({...open, name: inc.name ?? 'incident',
-                end: inc.resolved_at ? Date.parse(inc.resolved_at) : now,
-                ongoing: !inc.resolved_at});
-        }
-    }
-    return {intervals, covered};
-}
-
-// Resolve an incident.io scope to component ids: the members of the
-// structure group named like it, plus any component whose own name
-// contains it (catches "Codex in ChatGPT Desktop" living in the ChatGPT
-// group). 'Everything' — or a scope matching nothing — is all components.
-function incidentIoScopeIds(summary, scope) {
-    const all = (summary?.components ?? []).map(c => c.id);
-    if (!scope || scope === 'Everything')
-        return new Set(all);
-    const lower = scope.toLowerCase();
-    const ids = new Set();
-    for (const item of summary?.structure?.items ?? []) {
-        if ((item.group?.name ?? '').toLowerCase() === lower) {
-            for (const c of item.group.components ?? [])
-                ids.add(c.component_id);
-        }
-    }
-    for (const c of summary?.components ?? []) {
-        if ((c.name ?? '').toLowerCase().includes(lower))
-            ids.add(c.id);
-    }
-    return ids.size ? ids : new Set(all);
-}
-
-// incident.io native feed (<base>/incidents): one interval per
-// component_impact window on a matching component — the same data the
-// page's per-component uptime bars are drawn from.
-function incidentIoIntervals(incidents, componentIds) {
-    const now = Date.now();
-    const intervals = [];
-    for (const inc of incidents ?? []) {
-        for (const imp of inc.component_impacts ?? []) {
-            if (!componentIds.has(imp.component_id))
-                continue;
-            const rank = INCIDENTIO_STATUS_RANK[imp.status] ?? 0;
-            const start = Date.parse(imp.start_at);
-            if (!rank || Number.isNaN(start))
-                continue;
-            intervals.push({
-                rank,
-                name: inc.name ?? 'incident',
-                start,
-                end: imp.end_at ? Date.parse(imp.end_at) : now,
-                ongoing: !imp.end_at,
-            });
-        }
-    }
-    return {
-        intervals,
-        covered: feedCoverage(incidents, inc => Date.parse(inc.published_at)),
-    };
-}
+// ---------- provider status (feeds parsed in statusfeeds.js) ----------
 
 // What a provider card says about its status page: the current state
 // (from still-open impact intervals), the worst ongoing incident's name, and
@@ -1490,13 +1357,10 @@ class UsageBarIndicator extends PanelMenu.Button {
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._refreshIcon = new St.Icon({
+        this._refreshButton.add_child(new St.Icon({
             icon_name: 'view-refresh-symbolic',
             style_class: 'usagebar-btn-icon',
-        });
-        this._refreshIcon.set_pivot_point(0.5, 0.5);
-        this._refreshButton.add_child(this._refreshIcon);
-        this._refreshAnimationId = 0;
+        }));
         header.add_child(this._refreshButton);
         this.menu.addMenuItem(header);
 
@@ -1587,7 +1451,6 @@ class UsageBarIndicator extends PanelMenu.Button {
         // destroyed this.menu with every widget in it (the refresh icon too),
         // so only release sources here and leave menu children alone.
         this.connect('destroy', () => {
-            this._stopRefreshAnimation();
             this._tooltip?.destroy();
             this._tooltip = null;
             this._modelTable?.destroy();
@@ -1652,25 +1515,6 @@ class UsageBarIndicator extends PanelMenu.Button {
                 continue;
             actor[system ? 'add_style_class_name' : 'remove_style_class_name']('usagebar-theme-system');
             actor[light ? 'add_style_class_name' : 'remove_style_class_name']('usagebar-light');
-        }
-    }
-
-    _stopRefreshAnimation() {
-        if (this._refreshAnimationId)
-            GLib.source_remove(this._refreshAnimationId);
-        this._refreshAnimationId = 0;
-    }
-
-    setRefreshing(refreshing) {
-        this._stopRefreshAnimation();
-        this._refreshIcon.rotation_angle_z = 0;
-        if (refreshing) {
-            this._refreshAnimationStartedAt = GLib.get_monotonic_time();
-            this._refreshAnimationId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
-                const elapsed = (GLib.get_monotonic_time() - this._refreshAnimationStartedAt) / 1000;
-                this._refreshIcon.rotation_angle_z = elapsed % 650 / 650 * 360;
-                return GLib.SOURCE_CONTINUE;
-            });
         }
     }
 
@@ -1938,7 +1782,7 @@ export default class UsageBarExtension extends Extension {
         this._generation = (this._generation ?? 0) + 1;
         const generation = this._generation;
         this._rows = [];
-        // Every /usage row as served (one per Provider Account), and the
+        // Every usage row as served (one per Provider Account), and the
         // provider cards built from them (accounts.js). _rows keeps one row
         // per card for the panel, overview, issues and notifications.
         this._usageRows = [];
@@ -1976,16 +1820,15 @@ export default class UsageBarExtension extends Extension {
             readInFlight: false,
             lastReadAt: 0,
             pushError: null,
-            // Does this serve have Machine Sync? Its /health capability
+            // Does this serve have Machine Sync? Its health capability
             // report decides; without one, GET /sync/status answering 404
             // means no. Reset whenever serve (re)starts.
             report: null,
             reportChecked: false,
             reportInFlight: false,
-            // The first /usage after serve starts waits for /health
-            // (reportgate.js); usageForce remembers a waiting refresh click.
+            // The first usage after serve starts waits for health
+            // (reportgate.js).
             reportGate: new ReportGate(),
-            usageForce: false,
             probe: null,
             requests: 0,         // /sync/* requests sent, for the UI smoke
         };
@@ -2009,7 +1852,17 @@ export default class UsageBarExtension extends Extension {
             busy: false,
             error: null,
         };
-        this._session = new Soup.Session({timeout: REQUEST_TIMEOUT_SECS + 10});
+        // Serve and the third-party status pages each get their own HTTP
+        // sessions, so a slow status page never holds up a serve request.
+        const serveTransport = new HttpTransport(REQUEST_TIMEOUT_SECS + 10);
+        this._serveTransport = serveTransport;
+        this._serve = new ServeClient({
+            transport: (request, cb) => serveTransport.send(request, cb),
+            port: () => this._supervisor?.port,
+        });
+        const statusTransport = new HttpTransport(REQUEST_TIMEOUT_SECS + 10);
+        this._statusTransport = statusTransport;
+        this._statusPages = new StatusPages((request, cb) => statusTransport.send(request, cb));
         this._cancellable = new Gio.Cancellable();
         this._renderScheduler = new RenderScheduler(
             callback => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
@@ -2128,7 +1981,7 @@ export default class UsageBarExtension extends Extension {
             });
         });
         this._indicator._settingsItem.connect('activate', () => this.openPreferences());
-        this._indicator._refreshButton.connect('clicked', () => this._fetchUsage(true));
+        this._indicator._refreshButton.connect('clicked', () => this._fetchUsage());
         this._indicator._tabButtons.get('providers').connect('clicked', () => {
             this._view = 'providers';
             this._render();
@@ -2424,10 +2277,16 @@ export default class UsageBarExtension extends Extension {
         this._stopTerminalWatches();
         this._cancellable?.cancel();
         this._cancellable = null;
-        this._session?.abort();
-        this._session = null;
-        this._switchSession?.abort();
-        this._switchSession = null;
+        this._serve?.close();
+        this._serve = null;
+        this._serveTransport?.close();
+        this._serveTransport = null;
+        this._statusPages?.close();
+        this._statusPages = null;
+        this._statusTransport?.close();
+        this._statusTransport = null;
+        this._downloadSession?.abort();
+        this._downloadSession = null;
         if (this._switchStillId) {
             GLib.source_remove(this._switchStillId);
             this._switchStillId = 0;
@@ -2588,49 +2447,6 @@ export default class UsageBarExtension extends Extension {
         }
     }
 
-    _fetchJSON(url, cb, method = 'GET', body = null, headers = null, session = this._session) {
-        const generation = this._generation;
-        const msg = Soup.Message.new(method, url);
-        for (const [name, value] of Object.entries(headers ?? {}))
-            msg.get_request_headers().append(name, value);
-        // Account actions send JSON; it can hold a key, so it goes in the
-        // body and is never logged.
-        if (body !== null) {
-            msg.set_request_body_from_bytes('application/json',
-                new GLib.Bytes(new TextEncoder().encode(JSON.stringify(body))));
-        }
-        session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, this._cancellable,
-            (session, res) => {
-                try {
-                    if (generation !== this._generation || !this._indicator)
-                        return;
-                    const bytes = session.send_and_read_finish(res);
-                    if (msg.get_status() !== Soup.Status.OK) {
-                        const error = new Error(`HTTP ${msg.get_status()}`);
-                        error.status = msg.get_status();
-                        try {
-                            error.detail = JSON.parse(new TextDecoder().decode(bytes.get_data())).error;
-                        } catch {
-                            // no JSON error body
-                        }
-                        throw error;
-                    }
-                    cb(JSON.parse(new TextDecoder().decode(bytes.get_data())), null);
-                } catch (e) {
-                    cb(null, e);
-                }
-            });
-    }
-
-    _get(path, cb, method = 'GET', body = null, headers = null, session = this._session) {
-        const port = this._supervisor?.port;
-        if (!port) {
-            cb(null, new Error('serve not running'));
-            return;
-        }
-        this._fetchJSON(`http://127.0.0.1:${port}${path}`, cb, method, body, headers, session);
-    }
-
     // ----- Machine Sync -----
     //
     // Serve does the work: POST /sync/push runs one push cycle (§8.1) and
@@ -2645,13 +2461,13 @@ export default class UsageBarExtension extends Extension {
             : 'unknown';
     }
 
-    // Does this serve answer /usage?accounts=all? Only its /health capability
+    // Does this serve answer account rows? Only its health capability
     // report says so; without one, cards stay single-account.
     _accountRowsSupported() {
         return !!this._sync?.report?.capabilities.has(ACCOUNT_ROWS_CAPABILITY);
     }
 
-    // Serve (re)started: ask /health again. The last report stays in use
+    // Serve (re)started: ask health again. The last report stays in use
     // until the new one arrives, so a restart doesn't flip the cards.
     _resetSyncSupport() {
         const sync = this._sync;
@@ -2663,7 +2479,7 @@ export default class UsageBarExtension extends Extension {
         this._clearReportGateTimers();
     }
 
-    // /usage goes through the report gate only while no capability report
+    // Usage goes through the report gate only while no capability report
     // is known at all, so the first poll asks for the right rows once
     // instead of plain rows now and account rows a moment later.
     _usageGated() {
@@ -2699,12 +2515,9 @@ export default class UsageBarExtension extends Extension {
             case 'cancelTimers':
                 this._clearReportGateTimers();
                 break;
-            case 'usage': {
-                const force = sync.usageForce;
-                sync.usageForce = false;
-                this._fetchUsage(force);
+            case 'usage':
+                this._fetchUsage();
                 break;
-            }
             }
         }
     }
@@ -2729,26 +2542,26 @@ export default class UsageBarExtension extends Extension {
         this._requestRender();
     }
 
-    // serve's /health; once it carries a capability report, that decides.
+    // serve's health; once it carries a capability report, that decides.
     _fetchCapabilities() {
         const sync = this._sync;
         sync.reportInFlight = true;
-        this._get('/health', (payload, error) => {
+        this._serve.health((report, error) => {
             if (this._sync !== sync)
                 return;
             sync.reportInFlight = false;
             if (error) {
-                // Serve not listening yet: a waiting /usage keeps waiting and
+                // Serve not listening yet: a waiting usage keeps waiting and
                 // the gate retries; otherwise the next tick asks again.
                 this._runReportGate(sync, sync.reportGate.healthResult(false, Date.now()));
                 return;
             }
             sync.reportChecked = true;
-            sync.report = readReport(payload);
+            sync.report = report;
             if (wantsKinds(sync.report?.capabilities))
                 this._fetchAccountKinds();
             this._runReportGate(sync, sync.reportGate.healthResult(true, Date.now()));
-            // The report landed after a plain /usage went out (the gate's
+            // The report landed after a plain usage went out (the gate's
             // window closed first): ask for account rows now, not at the next
             // poll.
             if (this._accountRowsSupported() && !this._usageAccountRows && !this._fetchInFlight)
@@ -2837,7 +2650,7 @@ export default class UsageBarExtension extends Extension {
         const sync = this._sync;
         if (!sync || this._syncFixture || !this._supervisor?.port)
             return;
-        // /health first: a capability report without machineSync means no
+        // Health first: a capability report without machineSync means no
         // /sync/* request at all. Without a report, /sync/status probes.
         if (!sync.reportChecked) {
             if (!sync.reportInFlight)
@@ -2858,7 +2671,7 @@ export default class UsageBarExtension extends Extension {
         if (refresh)
             sync.lastReadAt = Date.now();
         sync.requests++;
-        this._get(refresh ? '/sync/status?refresh=1' : '/sync/status', (payload, error) => {
+        this._serve.syncStatus({refresh}, (payload, error) => {
             if (this._sync !== sync)
                 return;
             sync.readInFlight = false;
@@ -2911,15 +2724,15 @@ export default class UsageBarExtension extends Extension {
         sync.pushInFlight = true;
         sync.nextPushAt = Date.now() + nextPushDelaySecs() * 1000;
         sync.requests++;
-        this._get('/sync/push', (_result, error) => {
+        this._serve.syncPush((_result, error) => {
             if (this._sync !== sync)
                 return;
             sync.pushInFlight = false;
-            const message = error ? error.detail ?? error.message : null;
+            const message = error ? error.message : null;
             if (message && message !== sync.pushError)
                 console.warn(`usagebar: machine sync push failed: ${message}`);
             sync.pushError = message;
-        }, 'POST');
+        });
     }
 
     _scheduleFetch(secs) {
@@ -2937,7 +2750,7 @@ export default class UsageBarExtension extends Extension {
         });
     }
 
-    _fetchUsage(force) {
+    _fetchUsage() {
         if (this._cliMissing) {
             this._checkForCli();
             return;
@@ -2945,60 +2758,65 @@ export default class UsageBarExtension extends Extension {
         if (this._fetchInFlight)
             return;
         if (this._usageGated()) {
-            this._sync.usageForce ||= !!force;
             this._runReportGate(this._sync, this._sync.reportGate.request(Date.now()));
             return;
         }
         const generation = this._generation;
         this._fetchInFlight = true;
-        if (force)
-            this._indicator?.setRefreshing(true);
-        // force asks serve to bypass its response cache (?fresh=1) so the
-        // refresh button fetches live data even inside the cache TTL; older
-        // CLIs without the flag just answer from cache as before. accounts=all
-        // only once serve's /health advertised Provider Account rows.
+        // Account rows only once serve advertised them.
         const accountRows = this._accountRowsSupported();
-        this._get(usagePath({accountRows, fresh: force}), (rows, error) => {
+        this._serve.usage({accountRows}, (rows, error) => {
             if (generation !== this._generation || !this._indicator)
                 return;
             this._fetchInFlight = false;
             this._retryInFlight = false;
-            if (force)
-                this._indicator.setRefreshing(false);
-            if (error) {
-                this._indicator.setStatus(`usage fetch failed: ${error.detail ?? error.message}`);
+            let failure = error;
+            if (!failure) {
+                // Rows that can't be applied count as a failed fetch: polling
+                // and whoever waits for this refresh must go on.
+                try {
+                    this._applyUsage(rows, accountRows);
+                } catch (e) {
+                    console.error(e, 'usagebar: usage update failed');
+                    failure = e;
+                }
+            }
+            if (failure) {
+                this._indicator.setStatus(`usage fetch failed: ${failure.message}`);
                 this._scheduleFetch(FETCH_RETRY_SECS);
-            } else {
-                this._usageAccountRows = accountRows;
-                this._usageRows = mergeStale(this._usageRows ?? [], Array.isArray(rows) ? rows : []);
-                this._buildAccountCards();
-                this._loadClaudeAccountPlan();
-                this._lastFetchAt = Date.now();
-                this._trackIssueSince(this._rows);
-                this._indicator.setStatus('');
-                // The report came in while this fetch was out: ask for
-                // account rows now.
-                this._scheduleFetch(!accountRows && this._accountRowsSupported() ? 1 : FETCH_OK_SECS);
-                this._maybeNotify();
-                this._publishWindowCatalog();
-                // Warm the cost scan in the background so the chart is
-                // ready before the menu opens (a cold scan takes tens of
-                // seconds). TTL-gated, so this is a no-op most polls.
-                this._fetchCost();
             }
             this._requestRender();
             // An account was added, renamed or removed while this fetch
             // was out: its answer may predate the change.
             if (this._usageRefetchQueued) {
                 this._usageRefetchQueued = false;
-                this._fetchUsage(true);
+                this._fetchUsage();
             } else {
                 this._flushUsageWaiters();
             }
         });
     }
 
-    // Calls `done` once a /usage fetch that started after now has landed
+    _applyUsage(rows, accountRows) {
+        this._usageAccountRows = accountRows;
+        this._usageRows = mergeStale(this._usageRows ?? [], rows);
+        this._buildAccountCards();
+        this._loadClaudeAccountPlan();
+        this._lastFetchAt = Date.now();
+        this._trackIssueSince(this._rows);
+        this._indicator.setStatus('');
+        // The report came in while this fetch was out: ask for account rows
+        // now.
+        this._scheduleFetch(!accountRows && this._accountRowsSupported() ? 1 : FETCH_OK_SECS);
+        this._maybeNotify();
+        this._publishWindowCatalog();
+        // Warm the cost scan in the background so the chart is ready before
+        // the menu opens (a cold scan takes tens of seconds). TTL-gated, so
+        // this is a no-op most polls.
+        this._fetchCost();
+    }
+
+    // Calls `done` once a usage fetch that started after now has landed
     // (or failed). A fetch already out may predate the change, so it asks
     // again when that one lands.
     _whenUsageRefreshed(done) {
@@ -3007,8 +2825,8 @@ export default class UsageBarExtension extends Extension {
             this._usageRefetchQueued = true;
             return;
         }
-        this._fetchUsage(true);
-        // No fetch started (no CLI, or still waiting for /health): nothing to wait for.
+        this._fetchUsage();
+        // No fetch started (no CLI, or still waiting for health): nothing to wait for.
         if (!this._fetchInFlight)
             this._flushUsageWaiters();
     }
@@ -3020,7 +2838,7 @@ export default class UsageBarExtension extends Extension {
             done();
     }
 
-    // Cards and the popover's rows from the merged /usage rows. With Hide
+    // Cards and the popover's rows from the merged usage rows. With Hide
     // Personal Info on, every row they hold is a scrubbed copy (accounts.js);
     // _usageRows keeps the raw rows so turning it off restores the labels.
     _buildAccountCards() {
@@ -3114,8 +2932,7 @@ export default class UsageBarExtension extends Extension {
         this._notified = result.memo;
     }
 
-    // One /cost?provider= request per provider, in parallel. Scoped requests
-    // skip the per-project breakdown the unscoped /cost builds (unused here,
+    // One cost request per provider, in parallel. Scoped requests skip the per-project breakdown the unscoped cost builds (unused here,
     // and most of its scan time), and serve runs them concurrently instead
     // of one provider after another. Each report renders as it lands, so a
     // fast provider's bars don't wait on a slow one's scan.
@@ -3142,14 +2959,16 @@ export default class UsageBarExtension extends Extension {
                 this._fetchLocalCost(provider).finally(done);
                 continue;
             }
-            this._get(`/cost?provider=${encodeURIComponent(provider)}&days=${COST_HISTORY_DAYS}`,
-                (reports, error) => {
-                    if (generation !== this._generation || !this._indicator)
-                        return; // disabled while in flight
-                    if (!error && Array.isArray(reports)) // cost is best-effort
+            this._serve.cost({provider, days: COST_HISTORY_DAYS}, (reports, error) => {
+                if (generation !== this._generation || !this._indicator)
+                    return; // disabled while in flight
+                try {
+                    if (!error) // cost is best-effort
                         this._mergeCosts(reports);
+                } finally {
                     done();
-                });
+                }
+            });
         }
     }
 
@@ -3220,26 +3039,15 @@ export default class UsageBarExtension extends Extension {
             if (cached && (Date.now() - cached.fetchedAt) / 1000 < STATUS_TTL_SECS)
                 continue;
             const scope = scopes.get(provider) ?? defaultScope(provider);
-            const done = result => {
-                if (generation !== this._generation || !this._indicator || !this._status || !result)
+            this._statusPages.fetch(feed, scope, result => {
+                if (generation !== this._generation || !this._indicator || !result)
+                    return;
+                // Rescoped while this was out: the new scope has its own fetch.
+                if ((this._statusScopes.get(provider) ?? defaultScope(provider)) !== scope)
                     return;
                 this._status[provider] = {...result, scope, fetchedAt: Date.now()};
                 this._requestRender();
-            };
-            if (feed.kind === 'statuspage') {
-                this._fetchJSON(`${feed.base}/api/v2/incidents.json`, (data, error) =>
-                    done(error ? null : statuspageIntervals(data.incidents, scope)));
-            } else {
-                // incident.io: the component/group structure lives in the
-                // summary document, the impact windows in /incidents.
-                this._fetchJSON(feed.base, (summary, error) => {
-                    if (generation !== this._generation || error || !this._indicator)
-                        return;
-                    const ids = incidentIoScopeIds(summary.summary, scope);
-                    this._fetchJSON(`${feed.base}/incidents`, (data, err2) =>
-                        done(err2 ? null : incidentIoIntervals(data.incidents, ids)));
-                });
-            }
+            });
         }
     }
 
@@ -5537,7 +5345,8 @@ export default class UsageBarExtension extends Extension {
         logos.error = null;
         this._requestRender();
         try {
-            await downloadLogoPack(this._session, logos.version, this._cancellable);
+            this._downloadSession ??= new Soup.Session({timeout: REQUEST_TIMEOUT_SECS + 10});
+            await downloadLogoPack(this._downloadSession, logos.version, this._cancellable);
         } catch (e) {
             if (generation !== this._generation)
                 return;
@@ -7836,7 +7645,7 @@ export default class UsageBarExtension extends Extension {
                 dialog.close();
                 this._retryInFlight = true;
                 if (!this._fetchInFlight)
-                    this._fetchUsage(true);
+                    this._fetchUsage();
             },
         });
         dialog.addButton({
@@ -7887,7 +7696,7 @@ export default class UsageBarExtension extends Extension {
                 dialog.close();
                 this._retryInFlight = true;
                 if (!this._fetchInFlight)
-                    this._fetchUsage(true);
+                    this._fetchUsage();
             }));
         }
         card.add_child(head);
@@ -8061,7 +7870,7 @@ export default class UsageBarExtension extends Extension {
         card.add_child(box);
     }
 
-    // Retry re-runs the header refresh (a forced /usage fetch). Serve has no
+    // Retry re-runs the header refresh (a usage fetch). Serve has no
     // per-provider forced refresh, so this refreshes every provider. The busy
     // flag lives on the extension so re-rendered cards keep the busy state,
     // and _fetchUsage's in-flight guard stops overlapping fetches.
@@ -8082,7 +7891,7 @@ export default class UsageBarExtension extends Extension {
             // A poll already in flight answers the retry; its completion
             // clears the flag and re-renders.
             if (!this._fetchInFlight)
-                this._fetchUsage(true);
+                this._fetchUsage();
         });
         return button;
     }
@@ -8113,7 +7922,7 @@ export default class UsageBarExtension extends Extension {
         }
         try {
             // Refreshes when the login command ends (terminalwatch.js).
-            if (!this._runInTerminal([bin, ...argv.slice(1)], () => this._fetchUsage(true))) {
+            if (!this._runInTerminal([bin, ...argv.slice(1)], () => this._fetchUsage())) {
                 console.warn(`usagebar: no terminal found to run ${argv.join(' ')}`);
                 this._notify('UsageBar',
                     `No terminal found. Run \`${argv.join(' ')}\` in a terminal to log in to ${name}.`);
@@ -8523,13 +8332,12 @@ export default class UsageBarExtension extends Extension {
             return;
         }
         const request = switchRequest({provider, accountId: account.id});
-        this._switchSession ??= new Soup.Session({timeout: SWITCH_TIMEOUT_SECS});
-        this._get(request.path, (_result, error) => {
-            if (error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.TIMED_OUT))
+        this._serve.accountAction(request, {actionToken, timeoutSecs: SWITCH_TIMEOUT_SECS}, (_result, error) => {
+            if (error?.timedOut)
                 timedOut();
             else
                 answered(error ? actionErrorText(error) : null);
-        }, request.method, request.body, {[ACTION_TOKEN_HEADER]: actionToken}, this._switchSession);
+        });
     }
 
     // claude-swap's configuration (enabled, executable) from the CLI's
@@ -8616,10 +8424,10 @@ export default class UsageBarExtension extends Extension {
         if (this._accountKindsInFlight)
             return;
         this._accountKindsInFlight = true;
-        this._get('/accounts/kinds', (payload, error) => {
+        this._serve.accountKinds((payload, error) => {
             this._accountKindsInFlight = false;
             if (error) {
-                console.warn(`usagebar: account kinds unavailable: ${error.detail ?? error.message}`);
+                console.warn(`usagebar: account kinds unavailable: ${error.message}`);
                 return;
             }
             this._accountKinds = readKinds(payload);
@@ -8693,9 +8501,8 @@ export default class UsageBarExtension extends Extension {
             cb(null, new Error('serve not running'));
             return;
         }
-        const request = detectRequest();
-        this._get(request.path, (payload, error) => cb(error ? null : readDetect(payload), error ?? null),
-            request.method, request.body, {[ACTION_TOKEN_HEADER]: actionToken});
+        this._serve.accountAction(detectRequest(), {actionToken},
+            (payload, error) => cb(error ? null : readDetect(payload), error));
     }
 
     // What the claude-swap terminal runs do once the marker reports their
@@ -8878,7 +8685,7 @@ export default class UsageBarExtension extends Extension {
         if (this._fetchInFlight)
             this._usageRefetchQueued = true;
         else
-            this._fetchUsage(true);
+            this._fetchUsage();
     }
 
     // One modal for every account action: title, description, the given
@@ -8981,12 +8788,12 @@ export default class UsageBarExtension extends Extension {
             fail(actionErrorText(new Error('serve not running')));
             return;
         }
-        this._get(request.path, (_result, error) => {
+        this._serve.accountAction(request, {actionToken}, (_result, error) => {
             if (error)
                 fail(actionErrorText(error, token));
             else
                 done();
-        }, request.method, request.body, {[ACTION_TOKEN_HEADER]: actionToken});
+        });
     }
 
     _showAddKeyDialog(action) {

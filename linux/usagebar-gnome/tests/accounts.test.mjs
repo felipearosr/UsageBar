@@ -14,7 +14,6 @@ import {
     panelAccount,
     panelRows,
     primaryRows,
-    usagePath,
 } from '../usagebar@felipearosr.github.io/accounts.js';
 import {readReport} from '../usagebar@felipearosr.github.io/clicompat.js';
 
@@ -48,13 +47,6 @@ function singlePayload() {
             usage: {primary: window(64), updatedAt: '2026-11-10T11:55:00Z'}},
     ];
 }
-
-test('the request asks for account rows only when serve advertised them', () => {
-    assert.equal(usagePath(), '/usage');
-    assert.equal(usagePath({fresh: true}), '/usage?fresh=1');
-    assert.equal(usagePath({accountRows: true}), '/usage?accounts=all');
-    assert.equal(usagePath({accountRows: true, fresh: true}), '/usage?accounts=all&fresh=1');
-});
 
 test('the /health capability report carries providerAccountRows', () => {
     const report = readReport({status: 'ok', capabilities: ['machineSync', ACCOUNT_ROWS_CAPABILITY]});

@@ -14,17 +14,6 @@ import {byAccountId, hasAccountId, isStaleSource, primaryRow, windowsOf, worstPe
 
 export const ACCOUNT_ROWS_CAPABILITY = 'providerAccountRows';
 
-// The /usage request: `accounts=all` only for a serve that advertised it,
-// `fresh=1` for the refresh button.
-export function usagePath({accountRows = false, fresh = false} = {}) {
-    const query = [];
-    if (accountRows)
-        query.push('accounts=all');
-    if (fresh)
-        query.push('fresh=1');
-    return query.length ? `/usage?${query.join('&')}` : '/usage';
-}
-
 // Which earlier row a fresh row continues: the same Provider Account, or for
 // rows without one, the same provider (as before accounts existed).
 export function accountKey(row) {

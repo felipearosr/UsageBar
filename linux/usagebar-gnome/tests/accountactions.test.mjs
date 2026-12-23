@@ -120,10 +120,11 @@ test('requests put the token in the body only and trim fields', () => {
 });
 
 test('error text uses serve\'s message and never shows the token', () => {
-    assert.equal(actionErrorText({status: 404, detail: 'No such account.'}), 'No such account.');
+    assert.equal(actionErrorText({status: 404, message: 'No such account.'}), 'No such account.');
     assert.equal(actionErrorText({status: 500}), 'Serve answered HTTP 500.');
+    assert.equal(actionErrorText({status: 502, message: '  '}), 'Serve answered HTTP 502.');
     assert.equal(actionErrorText(new Error('serve not running')), 'UsageBar’s backend isn’t running.');
-    const text = actionErrorText({status: 400, detail: `bad ${FAKE_TOKEN}`}, FAKE_TOKEN);
+    const text = actionErrorText({status: 400, message: `bad ${FAKE_TOKEN}`}, FAKE_TOKEN);
     assert.ok(!text.includes(FAKE_TOKEN));
 });
 
