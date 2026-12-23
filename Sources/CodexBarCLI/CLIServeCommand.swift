@@ -381,6 +381,11 @@ actor CLIServeResponseCache {
             delivered = response
         } else if let usageMerge {
             delivered = usageMerge.response
+            // UsageBar: stale-while-revalidate answers with this body next, so one account's error doesn't freeze the
+            // other accounts at the last response without any error (CLIServeProviderAccounts.swift, #176).
+            if self.lastGood[key] != nil {
+                self.lastGood[key] = LastGoodEntry(recordedAt: now, response: delivered)
+            }
         } else if let costMerge {
             delivered = costMerge.response
         } else {

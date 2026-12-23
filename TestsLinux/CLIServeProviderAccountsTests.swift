@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import CodexBarCLI
 @testable import CodexBarCore
@@ -29,6 +30,8 @@ struct CLIServeProviderAccountsTests {
 
     private static func runtime(
         config: CodexBarConfig? = nil,
+        cache: CLIServeResponseCache = CLIServeResponseCache(),
+        requestTimeout: TimeInterval = 30,
         bindHost: String = "127.0.0.1",
         token: String? = nil) throws -> ServeRuntime
     {
@@ -39,11 +42,11 @@ struct CLIServeProviderAccountsTests {
         if let config { try store.save(config) }
         return ServeRuntime(
             configStore: store,
-            cache: CLIServeResponseCache(),
+            cache: cache,
             providerOperations: CLIServeOperationCoordinator(),
             costOperations: CLIServeOperationCoordinator(),
             refreshInterval: 60,
-            requestTimeout: 30,
+            requestTimeout: requestTimeout,
             healthVersion: nil,
             dashboardAuth: CLIServeDashboardAuth(bearer: token),
             bindHost: bindHost)
@@ -325,6 +328,64 @@ struct CLIServeProviderAccountsTests {
     }
 
     @Test
+    func `a slow account may use the time the accounts before it left`() async throws {
+        let stub = Self.stubFetch(Self.threeAccounts)
+        let rows = try await Self.rows(Self.serve(
+            Self.config(Self.threeAccounts),
+            deadline: ContinuousClock().now.advanced(by: .seconds(3)),
+            fetch: { provider, selector in
+                // More than a third of the budget.
+                if selector == .tokenIndex(2) { try? await Task.sleep(for: .milliseconds(1400)) }
+                return await stub(provider, selector)
+            }))
+        #expect(rows.count == 3)
+        Self.expectOnlyTimedOut([], in: rows)
+    }
+
+    @Test
+    func `through the route a hung account leaves its sibling's Quota moving and shows its error in the end`(
+    ) async throws {
+        let wallTime = Mutex(Date(timeIntervalSince1970: 1_790_000_000))
+        let round = Mutex(0)
+        let cache = CLIServeResponseCache(wallClock: { wallTime.withLock { $0 } })
+        let runtime = try Self.runtime(config: Self.config(Self.twoAccounts), cache: cache, requestTimeout: 2)
+        let request = try Self.request("/usage?provider=openrouter&accounts=all")
+        // Personal answers the first refresh only; Work's Quota moves with every refresh.
+        let fetch: CodexBarCLI.ProviderAccountUsageFetch = { _, selector in
+            let current = round.withLock { $0 }
+            let isPersonal = selector == .tokenIndex(0)
+            if isPersonal, current > 0 { try? await Task.sleep(for: .seconds(30)) }
+            var output = UsageCommandOutput()
+            output.payload.append(Self.payload(
+                label: isPersonal ? "Personal" : "Work",
+                cacheAccountKey: nil,
+                usedPercent: Double(10 + current)))
+            return output
+        }
+        /// Each account's used percent, or nil for an error row, after `seconds` more on the wall clock.
+        func poll(after seconds: TimeInterval) async throws -> [Double?] {
+            wallTime.withLock { $0 += seconds }
+            let response = await CodexBarCLI.serveProviderAccountUsageRoute(request, runtime: runtime, fetch: fetch)
+            // Let the background refresh of a stale answer finish.
+            try await Task.sleep(for: .milliseconds(100))
+            while await cache.operations.snapshot().operationCount > 0 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            round.withLock { $0 += 1 }
+            return try Self.rows(response).map {
+                (($0["usage"] as? [String: Any])?["primary"] as? [String: Any])?["usedPercent"] as? Double
+            }
+        }
+        #expect(try await poll(after: 0) == [10, 10])
+        // Stale-while-revalidate: each answer is the refresh before it, Personal's row its last good one.
+        #expect(try await poll(after: 61) == [10, 10])
+        #expect(try await poll(after: 61) == [10, 11])
+        #expect(try await poll(after: 61) == [10, 12])
+        // Past the stale limit there is nothing to stand in for Personal.
+        #expect(try await poll(after: 700) == [nil, 14])
+    }
+
+    @Test
     func `a provider with one account keeps the whole budget`() async throws {
         let only = Self.account(Self.personalID, "Personal")
         let stub = Self.stubFetch([only])
@@ -342,17 +403,16 @@ struct CLIServeProviderAccountsTests {
     }
 
     @Test
-    func `accounts split what the refresh delays leave of the budget`() {
-        // 95% of the budget, in equal parts.
+    func `accounts split what the refresh delays leave of the time`() {
         #expect(CodexBarCLI.providerAccountFetchShare(
             remaining: .seconds(2),
             accountCount: 2,
-            refreshDelay: nil) == .milliseconds(950))
-        // Three accounts wait twice: 95% of 6 seconds, in three parts.
+            refreshDelay: nil) == .seconds(1))
+        // Three accounts wait twice: 6 seconds, in three parts.
         #expect(CodexBarCLI.providerAccountFetchShare(
             remaining: .seconds(10),
             accountCount: 3,
-            refreshDelay: .seconds(2)) == .milliseconds(1900))
+            refreshDelay: .seconds(2)) == .seconds(2))
         // Delays longer than the budget, or a deadline already past, leave nothing.
         #expect(CodexBarCLI.providerAccountFetchShare(
             remaining: .seconds(1),

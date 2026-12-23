@@ -14,7 +14,7 @@ import Foundation
 /// (`CLIServeCodexAccounts.swift`). Every other provider, including one with a single account, gets exactly the row
 /// plain `/usage` gives it.
 ///
-/// Each token or Codex account's fetch gets an equal share of the provider's fetch budget, so one that hangs costs
+/// Each token or Codex account's fetch gets its own share of the provider's fetch budget, so one that hangs costs
 /// only its own row (`fetchProviderAccountOutputs`).
 ///
 /// Tagging is all or nothing per provider: once a provider has Provider Accounts, every row it returns carries one
@@ -135,7 +135,8 @@ extension CodexBarCLI {
         // The coordinator slot is per provider and shared with upstream's plain /usage. The fingerprint differs, so
         // for one provider the coordinator runs the two routes' fetches one after the other and never hands one
         // route's rows to the other. The exception is an account fetch that timed out and ignores cancellation: it
-        // stays in its account's own slot, so the provider's slot is free and plain /usage may fetch beside it.
+        // stays in its account's own slot, so the provider's slot is free and plain /usage or the next account may
+        // fetch beside it.
         let fingerprint = self.serveUsageOperationFingerprint(
             configFingerprint: context.configFingerprint,
             includeAllCodexAccounts: context.includeAllCodexAccounts) + ":provider-accounts=all"
@@ -254,8 +255,10 @@ extension CodexBarCLI {
     /// own error row and the others still fetch. Every row an account's fetch returns belongs to that account, so
     /// it is tagged with the account's id here, whatever cache key upstream gave it.
     ///
-    /// Each account's fetch has its own deadline, one equal share of the provider's budget after it starts, and its
-    /// own coordinator slot. A fetch that outlasts its share adds a timeout row for its account only. If it also
+    /// Each account's fetch has its own coordinator slot and its own deadline: when it starts, it gets an equal share
+    /// of the time left, so what fast accounts don't use goes to the ones after them. 5% of the budget stays unused,
+    /// so when several accounts hang, their own timeouts land before the provider's deadline, which would discard
+    /// the healthy accounts' rows. A fetch that outlasts its share adds a timeout row for its account only. If it also
     /// ignores cancellation it stays in that slot until it exits: later refreshes wait one share for it rather than
     /// start it again, and the other accounts fetch as usual. Should the provider's own deadline still pass first,
     /// the coordinator answers with its single timeout row, which `providerAccountRows` turns into one per account.
@@ -271,11 +274,9 @@ extension CodexBarCLI {
         guard !accounts.isEmpty else { return await fetch(provider, nil) }
         let refreshDelay = TokenAccountSupportCatalog.support(for: provider)?.minimumDelayBetweenAccountRefreshes
         let clock = ContinuousClock()
-        let share = context.providerDeadline.map {
-            self.providerAccountFetchShare(
-                remaining: clock.now.duration(to: $0),
-                accountCount: accounts.count,
-                refreshDelay: refreshDelay)
+        let accountsDeadline = context.providerDeadline.map { deadline in
+            let start = clock.now
+            return start.advanced(by: start.duration(to: deadline) * 19 / 20)
         }
         var output = UsageCommandOutput()
         for (position, account) in accounts.enumerated() {
@@ -286,12 +287,14 @@ extension CodexBarCLI {
                     return output
                 }
             }
-            var accountOutput: UsageCommandOutput
-            if let share {
-                accountOutput = await context.providerOperations.value(
+            var accountOutput: UsageCommandOutput = if let accountsDeadline {
+                await context.providerOperations.value(
                     for: "\(provider.rawValue):account:\(account.fields.accountID)",
                     fingerprint: fingerprint,
-                    deadline: clock.now.advanced(by: share),
+                    deadline: clock.now.advanced(by: self.providerAccountFetchShare(
+                        remaining: clock.now.duration(to: accountsDeadline),
+                        accountCount: accounts.count - position,
+                        refreshDelay: refreshDelay)),
                     timeoutValue: self.serveProviderTimeoutOutput(provider: provider))
                 {
                     // The coordinator runs this in a detached task, which doesn't inherit the caller's task locals.
@@ -300,7 +303,7 @@ extension CodexBarCLI {
                     }
                 }
             } else {
-                accountOutput = await fetch(provider, account.selector)
+                await fetch(provider, account.selector)
             }
             accountOutput.payload = accountOutput.payload.map { $0.tagged(with: account.fields) }
             output.merge(accountOutput)
@@ -308,9 +311,8 @@ extension CodexBarCLI {
         return output
     }
 
-    /// How long each of a provider's account fetches may take: an equal part of what is left of the provider's
-    /// budget after the delays between fetches, never negative. 5% stays unused, so when several accounts hang, their
-    /// own timeouts land before the provider's deadline, which would discard the healthy accounts' rows.
+    /// How long the next of `accountCount` account fetches may take: an equal part of the `remaining` time after the
+    /// delays between those fetches, never negative.
     static func providerAccountFetchShare(
         remaining: Duration,
         accountCount: Int,
@@ -319,7 +321,7 @@ extension CodexBarCLI {
         guard accountCount > 0 else { return .zero }
         let usable = remaining - (refreshDelay ?? .zero) * (accountCount - 1)
         guard usable > .zero else { return .zero }
-        return usable * 19 / (20 * accountCount)
+        return usable / accountCount
     }
 
     /// Attaches each row's account fields, and makes tagging all or nothing per provider. A provider with Provider
