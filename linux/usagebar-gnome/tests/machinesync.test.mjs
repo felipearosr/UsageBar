@@ -794,10 +794,9 @@ test('an expiring Sync Group sets expiry without marking the data stale', () => 
     assert.match(view.expiry, /^Sync ends in 2 days \(Sep 2[67]\)$/);
     assert.equal(view.banner, null);
     assert.equal(view.stale, false);
-    const spendView = spendScopeDetails(p, {now: NOW});
-    assert.equal(spendView.expiry, view.expiry);
-    assert.equal(spendView.banner, null);
-    assert.equal(spendView.warn, true);
+    // A group of one Machine, without a machine picker, says it too.
+    p.status.machines = p.status.machines.slice(0, 1);
+    assert.equal(machinesView(p, {now: NOW}).expiry, view.expiry);
 });
 
 test('only fresh data is trusted for an expiry notification', () => {
@@ -818,10 +817,6 @@ test('expiry is null when there is nothing to say about it', () => {
     far.status.expiresAt = '2027-09-24T12:30:00Z';
     const never = payload();
     never.status.expiresAt = null;
-    for (const p of [null, {paired: false}, {paired: true}, payload(), never, far]) {
+    for (const p of [null, {paired: false}, {paired: true}, payload(), never, far])
         assert.equal(machinesView(p, {now: NOW}).expiry, null);
-        const {expiry, warn} = spendScopeDetails(p, {now: NOW});
-        assert.equal(expiry, null);
-        assert.equal(warn, false);
-    }
 });

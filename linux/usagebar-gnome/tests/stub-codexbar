@@ -114,12 +114,12 @@ def sync_status():
     if not PAIRED:
         return {"paired": False}
     answer = {"paired": True,
-            "refreshedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "status": {"today": time.strftime("%Y-%m-%d"),
-                       "total": {"today": spend(10 / 3), "last30Days": spend(10)},
-                       "errors": [],
-                       "machines": [machine("stub-laptop", True, 6, "claude"),
-                                    machine("stub-desk", False, 4, "codex")]}}
+              "refreshedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "status": {"today": time.strftime("%Y-%m-%d"),
+                         "total": {"today": spend(10 / 3), "last30Days": spend(10)},
+                         "errors": [],
+                         "machines": [machine("stub-laptop", True, 6, "claude"),
+                                      machine("stub-desk", False, 4, "codex")]}}
     if SYNC_ENDS_DAYS:
         answer["status"]["expiresAt"] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime(LOADED_AT + float(SYNC_ENDS_DAYS) * 86400))

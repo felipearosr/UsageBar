@@ -425,13 +425,12 @@ export const SYNC_OLD_SECS = 24 * 3600;
 //   details   Map id -> {amount, share, shareText, seen, old, color}
 //   total     {amount, count} or null
 //   segments  [{color, share}] for the stacked bar, this Machine first
-//   expiry    the Sync Group ends soon or has ended, or null
-//   warn      the toggle's amber dot: banner, expiry, or a Machine gone quiet
+//   warn      the toggle's amber dot: banner, or a Machine gone quiet
 export function spendScopeDetails(payload, {now = Date.now(), fetchError = null, colors = {}} = {}) {
     const view = machinesView(payload, {now, fetchError, colors});
     const details = new Map();
     const empty = {details, total: null, segments: [], banner: view.banner ?? null,
-        expiry: view.expiry, warn: !!view.banner || !!view.expiry, unpriced: false};
+        warn: !!view.banner, unpriced: false};
     if (view.hidden || !view.total)
         return empty;
     const status = payload.status;
@@ -468,8 +467,7 @@ export function spendScopeDetails(payload, {now = Date.now(), fetchError = null,
         total: {amount: details.get('all').amount, count},
         segments,
         banner: view.banner,
-        expiry: view.expiry,
-        warn: !!view.banner || !!view.expiry || [...details.values()].some(detail => detail.old),
+        warn: !!view.banner || [...details.values()].some(detail => detail.old),
         unpriced,
     };
 }

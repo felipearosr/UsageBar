@@ -1380,6 +1380,15 @@ class UsageBarIndicator extends PanelMenu.Button {
         this._statusItem.visible = false;
         this.menu.addMenuItem(this._statusItem);
 
+        // The Sync Group's expiry, on every view and with any number of
+        // Machines: the machine picker above needs two.
+        this._noticeItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._noticeLabel = new St.Label({style_class: 'usagebar-banner', x_expand: true});
+        this._noticeLabel.clutter_text.line_wrap = true;
+        this._noticeItem.add_child(this._noticeLabel);
+        this._noticeItem.visible = false;
+        this.menu.addMenuItem(this._noticeItem);
+
         const detailItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
         detailItem.add_style_class_name('usagebar-detail-item');
         this._detailBox = new St.BoxLayout({vertical: true, x_expand: true});
@@ -1741,6 +1750,12 @@ class UsageBarIndicator extends PanelMenu.Button {
             this._linksSection.addMenuItem(item);
         }
         this._linksSeparator.visible = links.length > 0;
+    }
+
+    // One line under the header, or null for none.
+    setNotice(text) {
+        this._noticeLabel.text = text ? `⚠ ${text}` : '';
+        this._noticeItem.visible = !!text;
     }
 
     setTabs(visible, selected) {
@@ -2724,7 +2739,7 @@ export default class UsageBarExtension extends Extension {
         Main.notify(title, body);
         if (this._settings.get_boolean('notify-sound')) {
             global.display.get_sound_player()
-                .play_from_theme('dialog-warning', 'UsageBar quota alert', null);
+                .play_from_theme('dialog-warning', 'UsageBar alert', null);
         }
     }
 
@@ -3545,39 +3560,6 @@ export default class UsageBarExtension extends Extension {
                         });
                     });
                 };
-                // The Sync Group ends in two days: a banner on data that
-                // isn't greyed, and one notification however often it's read.
-                const expiryStep = () => {
-                    const titles = [];
-                    const notify = this._notify;
-                    this._notify = title => titles.push(title);
-                    this._settings.reset('notified-sync-expiry');
-                    const {status} = this._sync.payload;
-                    const expiresAt = new Date(Date.now() + 47 * 3600 * 1000).toISOString();
-                    try {
-                        for (const generatedAt of ['first', 'second'])
-                            setSync({...this._sync.payload, status: {...status, expiresAt, generatedAt}});
-                    } finally {
-                        this._notify = notify;
-                        this._settings.reset('notified-sync-expiry');
-                    }
-                    later(200, () => {
-                        try {
-                            assertions.push(assertion('an expiring Sync Group notifies once',
-                                titles.length === 1 && titles[0] === 'Sync ends in 2 days', {actual: titles}));
-                            const box = machinesBox();
-                            assertions.push(assertion('an expiring Sync Group shows a banner',
-                                !!box?.get_children().some(child => child.text?.startsWith('⚠ Sync ends in 2 days ('))));
-                            assertions.push(assertion('expiry does not grey the data',
-                                box?._usagebarContent.opacity === 255));
-                            setSync({...this._sync.payload, status});
-                        } catch (error) {
-                            done(error);
-                            return;
-                        }
-                        staleStep();
-                    });
-                };
                 const staleStep = () => {
                     setSync({...this._sync.payload, error: "Couldn't reach the Sync Server", reason: 'network'});
                     later(200, () => {
@@ -3617,6 +3599,48 @@ export default class UsageBarExtension extends Extension {
                             } catch (error) {
                                 done(error);
                             }
+                        });
+                    });
+                };
+                // The Sync Group ends in two days: a notice in the
+                // popover even with one Machine, data that isn't greyed, and
+                // one notification however often it's read.
+                const expiryStep = () => {
+                    const titles = [];
+                    const notify = this._notify;
+                    this._notify = title => titles.push(title);
+                    this._settings.reset('notified-sync-expiry');
+                    const {status} = this._sync.payload;
+                    const expiresAt = new Date(Date.now() + 47 * 3600 * 1000).toISOString();
+                    try {
+                        for (const generatedAt of ['first', 'second'])
+                            setSync({...this._sync.payload, status: {
+                                ...status, expiresAt, generatedAt, machines: status.machines.slice(0, 1),
+                            }});
+                    } finally {
+                        this._notify = notify;
+                        this._settings.reset('notified-sync-expiry');
+                    }
+                    later(200, () => {
+                        try {
+                            assertions.push(assertion('an expiring Sync Group notifies once',
+                                titles.length === 1 && titles[0] === 'Sync ends in 2 days', {actual: titles}));
+                            const {_noticeItem: item, _noticeLabel: label} = this._indicator;
+                            assertions.push(assertion('an expiring Sync Group of one Machine shows a notice',
+                                item.visible && label.text.startsWith('⚠ Sync ends in 2 days ('),
+                                {actual: label.text}));
+                            assertions.push(painted('expiry notice is painted', label));
+                            assertions.push(assertion('expiry does not grey the data',
+                                machinesBox()?._usagebarContent.opacity === 255));
+                        } catch (error) {
+                            done(error);
+                            return;
+                        }
+                        capture('sync-expiry.png', () => {
+                            setSync({...this._sync.payload, status});
+                            assertions.push(assertion('without an expiry there is no notice',
+                                !this._indicator._noticeItem.visible));
+                            staleStep();
                         });
                     });
                 };
@@ -5139,6 +5163,7 @@ export default class UsageBarExtension extends Extension {
         if (machines.hidden && this._view === 'machines')
             this._view = 'providers';
         this._indicator.setTabs(!machines.hidden, this._view);
+        this._indicator.setNotice(machines.expiry);
 
         // A closed menu only needs the panel and state caches refreshed. The
         // retained overview is attached lazily on the next open, so a burst
@@ -5379,9 +5404,9 @@ export default class UsageBarExtension extends Extension {
             x_expand: true,
             style_class: 'usagebar-machines',
         });
-        for (const text of [view.banner, view.expiry].filter(Boolean)) {
+        if (view.banner) {
             const banner = new St.Label({
-                text: `⚠ ${text}`,
+                text: `⚠ ${view.banner}`,
                 style_class: 'usagebar-banner usagebar-machines-banner',
                 x_expand: true,
             });
@@ -6328,9 +6353,9 @@ export default class UsageBarExtension extends Extension {
         const open = !!this._scopeOpen && options.length > 0;
         // Each Machine's 30-day spend, share and sync age, and whether the
         // synced data is stale: what the Machines tab used to show.
-        const {details, total, segments, banner, expiry, warn, unpriced} = spendScopeDetails(
+        const {details, total, segments, banner, warn, unpriced} = spendScopeDetails(
             this._sync?.payload, {fetchError: this._sync?.fetchError, colors: DISPLAY.machineColors});
-        const key = JSON.stringify({options, selected, open, details: [...details], banner, expiry, unpriced});
+        const key = JSON.stringify({options, selected, open, details: [...details], banner, unpriced});
         if (this._scopeKey === key)
             return;
         this._scopeKey = key;
@@ -6380,11 +6405,10 @@ export default class UsageBarExtension extends Extension {
             vertical: true,
             style_class: 'usagebar-scope-list',
         });
-        // The stale-data warning the Machines tab used to show, and the Sync
-        // Group's expiry.
-        for (const text of [banner, expiry].filter(Boolean)) {
+        // The stale-data warning the Machines tab used to show.
+        if (banner) {
             const label = new St.Label({
-                text: `⚠ ${text}`,
+                text: `⚠ ${banner}`,
                 style_class: 'usagebar-banner usagebar-scope-banner',
                 x_expand: true,
             });

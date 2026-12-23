@@ -4,7 +4,7 @@
 
 const DAY_MS = 24 * 3600 * 1000;
 export const EXPIRY_NOTICE_DAYS = 7;
-// The Sync Server keeps an expired Sync Group readable for this long.
+// The Sync Server keeps an expired Sync Group readable for at least this long.
 export const EXPIRY_READ_ONLY_DAYS = 30;
 // Days left that each send one notification, soonest first.
 const NOTIFY_DAYS = [1, 3];
