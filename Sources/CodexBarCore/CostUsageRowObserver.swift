@@ -15,7 +15,9 @@ struct CostUsageObservedRow: Equatable {
     var totalTokens: Int?
     var costUSD: Double?
     var requests: Int?
-    /// The log entry's own identifier, for sources that repeat entries across files (Pi forked sessions).
+    /// Identifies the log entry, so a later read of the same entry can replace this row instead of adding to it.
+    /// Pi: the entry's own id, which forked session files repeat. Codex: built by `observeCodex`, unique within
+    /// one pass and the same on every rescan. `nil` when the source has no identity to offer (Claude).
     var entryID: String?
 }
 
@@ -27,6 +29,8 @@ struct CostUsageObservedRow: Equatable {
 /// one line each.
 final class CostUsageRowObserver {
     private let onRow: (CostUsageObservedRow) -> Void
+    /// How often this pass has seen each Codex base identity.
+    private var codexIdentityCounts: [String: Int] = [:]
 
     init(_ onRow: @escaping (CostUsageObservedRow) -> Void) {
         self.onRow = onRow
@@ -56,7 +60,33 @@ extension CostUsageRowObserver {
             cacheCreationTokens: nil,
             totalTokens: row.input + row.output,
             costUSD: costUSD,
-            requests: 1))
+            requests: 1,
+            entryID: self.codexEntryID(row)))
+    }
+
+    /// The row's identity: its timestamp with its response id, or else with its place in the turn. Tokens, cost
+    /// and model stay out of it so a repriced row replaces itself. The timestamp keeps a response repeated in
+    /// another hour apart, so a read of one hour can't take over the other hour's row.
+    ///
+    /// Codex rows don't say which session file they came from, and the same event in two files counts twice, so
+    /// repeats are numbered. Each pass needs its own observer: that restarts the numbering and gives a rescan
+    /// the same identities.
+    private func codexEntryID(_ row: CostUsageScanner.CodexUsageRow) -> String {
+        let timestamp = row.timestampUnixMs.map(String.init) ?? "-"
+        let kind: String
+        let base: String
+        if let responseID = row.responseID, !responseID.isEmpty {
+            kind = "response"
+            base = "\(timestamp):\(responseID)"
+        } else {
+            kind = "event"
+            let eventIndex = row.eventIndex.map(String.init) ?? "-"
+            base = "\(eventIndex):\(timestamp):\(row.turnID ?? "")"
+        }
+        let count = (self.codexIdentityCounts["\(kind):\(base)"] ?? 0) + 1
+        self.codexIdentityCounts["\(kind):\(base)"] = count
+        // The number goes before the log's own text, so no id in a log can look like a numbered repeat.
+        return count == 1 ? "\(kind):\(base)" : "\(kind)#\(count):\(base)"
     }
 
     /// A Claude cache row repriced by `claudeTemporalPricing`. Rows cached without a timestamp are skipped.
