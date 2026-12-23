@@ -2886,11 +2886,24 @@ export default class UsageBarExtension extends Extension {
         // The missing-CLI state, also on a machine that has a CLI.
         if (GLib.getenv('USAGEBAR_UI_SMOKE_NO_CLI') === '1')
             this._cli = createCliRunner({find: () => null});
+        // The run's assertions so far, and whether its result is out.
+        let progress = [];
+        let finished = false;
+        // An error thrown in a timer or a screenshot callback ends the run
+        // with that error; nobody else would catch it, and the run would only
+        // time out.
+        const guarded = callback => {
+            try {
+                callback();
+            } catch (error) {
+                finish(progress, error);
+            }
+        };
         const later = (delay, callback) => {
             const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                 this._uiSmokeTimeoutIds = this._uiSmokeTimeoutIds.filter(value => value !== id);
-                if (generation === this._generation && this._indicator)
-                    callback();
+                if (!finished && generation === this._generation && this._indicator)
+                    guarded(callback);
                 return GLib.SOURCE_REMOVE;
             });
             this._uiSmokeTimeoutIds.push(id);
@@ -2899,11 +2912,14 @@ export default class UsageBarExtension extends Extension {
         // devkit runs the smoke with USAGEBAR_UI_SMOKE_SCREENSHOTS=0.
         const screenshots = GLib.getenv('USAGEBAR_UI_SMOKE_SCREENSHOTS') !== '0';
         const finish = (assertions, error = null) => {
+            if (finished)
+                return;
+            finished = true;
             const failures = assertions.filter(assertion => !assertion.ok);
             const result = {
                 ok: !error && failures.length === 0,
                 assertions,
-                ...(error ? {error: error.message ?? String(error)} : {}),
+                ...(error ? {error: error.message ?? String(error), stack: error.stack} : {}),
             };
             if (!screenshots) {
                 GLib.file_set_contents(resultPath, JSON.stringify(result, null, 2));
@@ -2941,7 +2957,8 @@ export default class UsageBarExtension extends Extension {
         };
         const assertion = (name, ok, details = {}) => ({name, ok: Boolean(ok), ...details});
         // Extra full-stage screenshot next to the result; best-effort.
-        const capture = (fileName, callback) => {
+        const capture = (fileName, then) => {
+            const callback = () => guarded(then);
             if (!screenshots) {
                 callback();
                 return;
@@ -3079,7 +3096,9 @@ export default class UsageBarExtension extends Extension {
             };
             serve.answer('GET /health', {status: 'ok', capabilities: ['machineSync']});
             serve.answer('POST /sync/push', {status: 'pushed', uploaded: []});
-            this._connectServe(serve.client({port: () => this._supervisor?.port}));
+            // The canned answers need no serve, so they also come while the
+            // real one is restarting and has no port.
+            this._connectServe(serve.client({port: () => this._supervisor?.port || 1}));
             setSync({
                 paired: true,
                 refreshedAt: iso,
@@ -4759,7 +4778,7 @@ export default class UsageBarExtension extends Extension {
         later(800, () => {
             const menuLabels = this._indicator.menu._getMenuItems()
                 .map(item => item.label?.text ?? '');
-            const assertions = [
+            const assertions = progress = [
                 assertion('menu has no update item', menuLabels.length > 0 &&
                     !menuLabels.some(text => /update/i.test(text)), {menuLabels}),
             ];
