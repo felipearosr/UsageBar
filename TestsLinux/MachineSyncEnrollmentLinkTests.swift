@@ -92,7 +92,7 @@ struct MachineSyncEnrollmentLinkTests {
         [Self.link, Self.link],
     ])
     func `missing or conflicting sources are argument errors`(arguments: [String]) {
-        #expect(throws: (any Error).self) { try Self.source(arguments) }
+        #expect(throws: SyncCreateArgumentError.self) { try Self.source(arguments) }
     }
 
     @Test

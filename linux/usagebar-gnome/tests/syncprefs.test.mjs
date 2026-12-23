@@ -224,7 +224,10 @@ test('anything with a Machine Sync scheme is never taken for a server URL', () =
     for (const text of ['codexbar-sync:', 'codexbar-sync:/sync.example.com#key', 'CODEXBAR-SYNC-ENROLL:x',
         'codexbar-sync-other://sync.example.com#key', 'codexbar-sync+https://sync.example.com#key'])
         assert.deepEqual(parseEnrollmentLink(text), {reason: 'invalid_enrollment_link'}, text);
-    for (const text of [LINK, HTTP_LINK, LINK.toUpperCase(), 'codexbar-sync://'])
+    for (const text of [`'${ENROLL_LINK}'`, `codexbar sync create '${ENROLL_LINK}'`])
+        assert.deepEqual(parseEnrollmentLink(text), {reason: 'invalid_enrollment_link'}, text);
+    for (const text of [LINK, HTTP_LINK, LINK.toUpperCase(), 'codexbar-sync://', `'${LINK}'`,
+        `codexbar sync pair '${LINK}'`])
         assert.deepEqual(parseEnrollmentLink(text), {reason: 'is_pairing_link'}, text);
     for (const text of ['', null, 'https://s.test', 'codexbar-sync', 'codexbar-sync.example.com/base'])
         assert.equal(parseEnrollmentLink(text), null, String(text));

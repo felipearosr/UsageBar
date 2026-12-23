@@ -138,11 +138,12 @@ function serverURL(transport, address) {
 
 // Text pasted into the server field: null when it isn't a Machine Sync link
 // (treat it as a server URL), {server, token} for an Enrollment Link, else
-// {reason}. Anything with a Machine Sync scheme gets a non-null answer, even
-// when malformed: it may hold a Sync Group's key.
+// {reason}. Anything with a Machine Sync scheme in it gets a non-null answer,
+// even when malformed, quoted or inside a pasted command: it may hold a Sync
+// Group's key.
 export function parseEnrollmentLink(text) {
     const link = String(text ?? '').trim();
-    const scheme = /^(codexbar-sync[a-z0-9+.-]*):(\/\/)?/i.exec(link);
+    const scheme = /(codexbar-sync[a-z0-9+.-]*):(\/\/)?/i.exec(link);
     if (!scheme)
         return null;
     const transport = {
@@ -155,6 +156,8 @@ export function parseEnrollmentLink(text) {
         return {reason: 'invalid_enrollment_link'};
     if (transport === 'pairing')
         return {reason: 'is_pairing_link'};
+    if (scheme.index > 0)
+        return {reason: 'invalid_enrollment_link'};
 
     const rest = link.slice(scheme[0].length);
     const hash = rest.indexOf('#');

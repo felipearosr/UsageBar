@@ -279,6 +279,7 @@ export class MachineSyncPage {
             group.add(row);
 
         let info = null;
+        let linked = null; // the pasted Enrollment Link behind both rows
         let checkSeq = 0;
         let busy = false;
         const update = () => {
@@ -295,10 +296,11 @@ export class MachineSyncPage {
         const check = async () => {
             const link = parseEnrollmentLink(serverRow.text);
             if (link?.server) {
-                tokenRow.text = link.token;
                 serverRow.text = link.server;
                 // That emitted `changed`; this pass already checks the server.
                 cancelCheck();
+                tokenRow.text = link.token;
+                linked = link;
             }
             const server = serverRow.text.trim();
             const seq = ++checkSeq;
@@ -330,6 +332,12 @@ export class MachineSyncPage {
             update();
         };
         serverRow.connect('changed', () => {
+            // The link's token is for the link's server only.
+            if (linked && serverRow.text.trim() !== linked.server) {
+                if (tokenRow.text === linked.token)
+                    tokenRow.text = '';
+                linked = null;
+            }
             info = null;
             checkSeq++;
             update();

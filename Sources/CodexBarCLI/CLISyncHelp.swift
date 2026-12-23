@@ -143,7 +143,7 @@ extension CodexBarCLI {
 
         Examples:
           codexbar sync create --server https://sync.example.com --token tok_123 --name laptop
-          codexbar sync create 'codexbar-sync-enroll://sync.example.com#tok_123'
+          codexbar sync create -   # then paste the Enrollment Link, press Enter, then Ctrl-D
           codexbar sync pair 'codexbar-sync://sync.example.com#<key>' --name desk
           codexbar sync push
           codexbar sync status --timezone America/Los_Angeles --day-start 4
