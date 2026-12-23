@@ -10,6 +10,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Workaround:** if this is the only test red and the diff leaves plugin code alone, re-run the failed jobs once. If it fails again on the same head, investigate it.
 - **Fix:** no issue yet
 - **Seen again:** 2026-12-23
+- **Seen again:** 2026-12-23
 
 ### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
 <!-- learning: github-macos-runner-capacity-reds-ci -->
