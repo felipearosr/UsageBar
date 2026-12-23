@@ -4,6 +4,14 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ## Open: fix these
 
+### Two GNOME UI smokes on one host change each other's panel settings (2026-12-23)
+<!-- learning: ui-smoke-shared-dconf-database -->
+- **Seen:** #145 / PR #218, 2026-12-23 23:56Z. `make test-linux-ui` failed "panel position left-start places the indicator" and "opencodego panel chip shows its name" in its no-logos pass (20:56:56 to 20:57:14 local) while another loop's default pass ran (20:56:55 to 20:57:13). `linux/test-devkit-ui.sh:64` gives every run the same `user-db:codexbar_ui_smoke`, so both shells read and write `~/.config/dconf/codexbar_ui_smoke`. With a separate `XDG_CONFIG_HOME` per pass, all passes were green, five at a time. The overlap and the shared file are observed; the failure was not reproduced on purpose. It may also explain the one "left-start popover" failure journalled for #224.
+- **Workaround:** run the smoke as `XDG_CONFIG_HOME=$(mktemp -d) CODEXBAR_BIN=linux/usagebar-gnome/tests/stub-codexbar make test-linux-ui`. A panel-position or panel-chip failure without it, while another smoke runs, is not evidence about the diff.
+- **Fix:** https://github.com/felipearosr/UsageBar/issues/227
+- **Change:** in `linux/test-devkit-ui.sh`, export an `XDG_CONFIG_HOME` inside the run's own artifact directory, as it already does for `XDG_DATA_HOME`.
+- **Verify:** two `linux/test-devkit-ui.sh` runs started together both pass, and `~/.config/dconf/codexbar_ui_smoke` is not modified by either.
+
 ### A real-sleep plugin test fails on the arm64 Linux CI job under load (2026-12-23)
 <!-- learning: plugin-optional-request-timing-flake -->
 - **Seen:** two tests, on both Linux jobs (linux-arm64 and linux-x64), all 2026-12-23 unless noted. (1) `ProviderPluginOptionalRequestTests.swift:60`, "slow primary keeps a secondary that completed after the collection budget" (.quickJS), expected `ready`: linux-arm64 on PR #218 run 51411097823 attempts 1 and 2 (6.9 s and 7.7 s), `remi/139-status-snapshot` run 51413853148 (6.7 s), `rafa/146-hook-budget` run 51405785137 (5.0 s); linux-x64 on PR #226 run 51444509419 attempt 2 (5.9 s). (2) `SakanaPluginTests.swift:76`, "quick optional response can arrive after primary within shared budget" (.quickJS), Balance nil: linux-x64 on PR #226 run 51444509419 attempt 1 (9.3 s), and linux-arm64 on `felipearosr/fresnel-setup` run 51079646847, together with test 1. Neither #218 nor #226 touches plugin code. Test 1 needs a 1 s optional sleep to finish before a 2 s primary sleep; the two start in separate tasks, so a late start or wake-up under the full parallel run can swap them. Test 2 needs a 500 ms delay to fit a shared budget. Both mechanisms are read from the code, not reproduced.
