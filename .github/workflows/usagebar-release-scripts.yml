@@ -16,6 +16,7 @@ on:
       - 'linux/usagebar-gnome/usagebar@felipearosr.github.io/logopack.js'
       - 'linux/usagebar-gnome/usagebar@felipearosr.github.io/icons/**'
       - 'linux/INSTALL.md'
+      - 'linux/RELEASING.md'
       - '.github/workflows/release-usagebar.yml'
       - '.github/workflows/usagebar-release-scripts.yml'
   push:
@@ -27,6 +28,7 @@ on:
       - 'linux/usagebar-gnome/usagebar@felipearosr.github.io/logopack.js'
       - 'linux/usagebar-gnome/usagebar@felipearosr.github.io/icons/**'
       - 'linux/INSTALL.md'
+      - 'linux/RELEASING.md'
       - '.github/workflows/release-usagebar.yml'
       - '.github/workflows/usagebar-release-scripts.yml'
 

@@ -87,6 +87,8 @@ copy it over and run `sh clean-machine-check.sh <version>-rc.N`.
 - [ ] Download every asset with
   `gh release download usagebar-v<version>-rc.N -R felipearosr/UsageBar -D <dir>`,
   then run `sha256sum -c ./*.sha256` inside `<dir>`. Every file must say `OK`.
+  Without `gh`, `clean-machine-check.sh` does the same download and check
+  with `curl`.
 - [ ] Install the CLI with the version named, because without one the
   script installs the latest *final* release:
   `curl -fsSL https://raw.githubusercontent.com/felipearosr/UsageBar/usagebar-v<version>-rc.N/linux/packaging/install-cli.sh | sh -s -- <version>-rc.N`.

@@ -193,9 +193,9 @@ Every file has a \`<file>.sha256\` next to it.
 Download every file with the [GitHub CLI](https://cli.github.com) and check them all:
 
 \`\`\`sh
-gh release download $tag -R $repo -D usagebar-$version
-cd usagebar-$version
-sha256sum -c ./*.sha256
+gh release download $tag -R $repo -D usagebar-$version &&
+  cd usagebar-$version &&
+  sha256sum -c ./*.sha256
 \`\`\`
 
 If you took only some files, check each by its own name with \`sha256sum -c <file>.sha256\`, which fails if the file is missing or was saved under another name. \`curl -O\` saves the extension zip as \`usagebar%40…\`, so use the \`curl -fL -o\` commands above for it.

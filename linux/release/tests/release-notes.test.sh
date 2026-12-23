@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for linux/release/release-notes.sh: notes for a final release, a
 # pre-release and a first release, built from a scratch git repository with
-# PR merge commits and usagebar-v* tags.
+# PR merge commits and usagebar-v* tags. Also runs the download steps in the
+# notes and linux/INSTALL.md, and checks linux/RELEASING.md's.
 #
 #   linux/release/tests/release-notes.test.sh
 set -euo pipefail
@@ -154,8 +155,9 @@ download_steps() {
     has "$name: checksum URL at the tag, with %40" "$file" "    $url.sha256"
     has "$name: checks the zip by name" "$file" "sha256sum -c $zip.sha256"
     has "$name: downloads every asset with gh" "$file" \
-        "gh release download usagebar-v$v -R felipearosr/UsageBar -D usagebar-$v"
-    has "$name: checks every asset strictly" "$file" "sha256sum -c ./*.sha256"
+        "gh release download usagebar-v$v -R felipearosr/UsageBar -D usagebar-$v &&"
+    has "$name: checks every asset strictly" "$file" "  sha256sum -c ./*.sha256"
+    has "$name: a failed cd can't reach the check" "$file" "  cd usagebar-$v &&"
     has "$name: checks some files one by one" "$file" "\`sha256sum -c <file>.sha256\`"
     has "$name: warns about curl -O" "$file" "\`curl -O\` saves the extension zip as \`usagebar%40"
     lacks "$name: no check skips missing files" "$file" "--ignore-missing"
@@ -239,6 +241,8 @@ git_ checkout -q main
 # ---------- the docs ----------
 zip_steps_work "INSTALL.md" "$install_md" "## The extension from extensions.gnome.org" 1.1.0
 lacks "INSTALL.md: no check skips missing files" "$install_md" "--ignore-missing"
+has "RELEASING.md: downloads every asset with gh" "$releasing_md" "gh release download usagebar-v<version>-rc.N -R felipearosr/UsageBar -D <dir>"
+has "RELEASING.md: checks every asset strictly" "$releasing_md" "\`sha256sum -c ./*.sha256\`"
 lacks "RELEASING.md: no check skips missing files" "$releasing_md" "--ignore-missing"
 
 # ---------- refusals ----------

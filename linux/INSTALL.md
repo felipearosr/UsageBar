@@ -62,7 +62,8 @@ same zip extensions.gnome.org will get from a release:
 
 1. Pick a version from
    [Releases](https://github.com/felipearosr/UsageBar/releases) and set `v` to
-   it, then download the zip and its `.sha256` and check the zip:
+   it (1.1.0-rc.1 or newer; 1.0.0 has no zip), then download the zip and its
+   `.sha256` and check the zip:
 
    ```sh
    v=1.1.0-rc.5
