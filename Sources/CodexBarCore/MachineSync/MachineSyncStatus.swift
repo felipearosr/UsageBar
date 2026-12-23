@@ -118,24 +118,17 @@ public enum MachineSyncReader {
     /// Pulls every blob written since the cached cursor (§6.5), decrypts it into the local cache, and saves it.
     /// A blob that fails to decrypt or parse is dropped from the cache and recorded in `errors`.
     public static func refresh(environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult {
-        guard let settings = try environment.store.loadSettings(), let rawLink = settings.pairingLink else {
-            throw MachineSyncError.notPaired
-        }
-        let link = try MachineSyncPairingLink(parsing: rawLink)
-        let keys = link.keys
-        let client = MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport)
+        let session = try MachineSyncSession.open(environment: environment)
+        let keys = session.keys
 
         // A missing, unreadable, or other-group cache is rebuilt from scratch.
-        var cache = MachineSyncCache(groupID: keys.groupIDBase64URL)
-        if let saved = try? environment.store.loadCache(), saved.groupID == keys.groupIDBase64URL {
-            cache = saved
-        }
+        var cache = session.loadCache() ?? MachineSyncCache(groupID: keys.groupIDBase64URL)
 
         var fetched = 0
         var listed: Set<String> = []
         var lastSeen: [String: Date] = [:]
         repeat {
-            let page = try await client.changes(keys: keys, since: cache.cursor, limit: Self.pageLimit)
+            let page = try await session.client.changes(keys: keys, since: cache.cursor, limit: Self.pageLimit)
             if let retentionDays = page.limits?.retentionDays {
                 cache.retentionDays = retentionDays
             }
