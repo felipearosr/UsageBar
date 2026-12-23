@@ -51,6 +51,9 @@ read -r -a arches <<< "${resolved[cli_arches]}"
 github=https://github.com/$repo
 install_doc="$github/blob/$ref/linux/INSTALL.md"
 install_script="https://raw.githubusercontent.com/$repo/$ref/linux/packaging/install-cli.sh"
+# GitHub's download URLs spell the zip's @ as %40.
+extension_zip=${resolved[extension_asset]}
+extension_url=$github/releases/download/$tag/${extension_zip/@/%40}
 upstream_url=https://github.com/steipete/CodexBar/releases/tag/${resolved[upstream_tag]}
 
 # ---------- changes ----------
@@ -164,7 +167,17 @@ if [[ "${resolved[distro_packages]}" == true ]]; then
 fi
 cat << EOF
 - **The CLI on any distro**, in upstream's layout (\`CodexBarCLI\`, the \`codexbar\` symlink, \`VERSION\`, the resource bundle) under \`~/.local/lib/usagebar-cli\`: \`curl -fsSL $install_script | sh -s -- $version\`. The script downloads this release's tarball and checks its \`.sha256\` before installing.
-- **The extension from the zip:** \`gnome-extensions install --force ${resolved[extension_asset]}\`, log out and back in, then \`gnome-extensions enable usagebar@felipearosr.github.io\`. It needs the CLI.
+- **The extension from the zip:** download it and its \`.sha256\`, and check it:
+
+  \`\`\`sh
+  curl -fL -o $extension_zip \\
+    $extension_url
+  curl -fL -o $extension_zip.sha256 \\
+    $extension_url.sha256
+  sha256sum -c $extension_zip.sha256
+  \`\`\`
+
+  Then \`gnome-extensions install --force $extension_zip\`, log out and back in, then \`gnome-extensions enable usagebar@felipearosr.github.io\`. It needs the CLI.
 - **The tray app** (KDE, Cinnamon, XFCE…): unpack the \`UsageBarTray\` tarball for your architecture and run \`codexbar-tray\`. It needs the CLI too.
 
 ## Assets
@@ -177,8 +190,19 @@ Every file has a \`<file>.sha256\` next to it.
 
 ## Verify
 
+Download every file with the [GitHub CLI](https://cli.github.com) and check them all:
+
 \`\`\`sh
-sha256sum --ignore-missing -c ./*.sha256   # in the folder you downloaded to
+gh release download $tag -R $repo -D usagebar-$version
+cd usagebar-$version
+sha256sum -c ./*.sha256
+\`\`\`
+
+If you took only some files, check each by its own name with \`sha256sum -c <file>.sha256\`, which fails if the file is missing or was saved under another name. \`curl -O\` saves the extension zip as \`usagebar%40…\`, so use the \`curl -fL -o\` commands above for it.
+
+Once the CLI is installed:
+
+\`\`\`sh
 codexbar --version      # CodexBar ${resolved[cli_version]}
 codexbar sync --help    # lists the Machine Sync commands
 \`\`\`

@@ -84,8 +84,9 @@ Use a Fedora GNOME machine with no checkout and no Swift toolchain (#49).
 half (assets, checksums, CLI, extension zip, tray version) and lists the rest:
 copy it over and run `sh clean-machine-check.sh <version>-rc.N`.
 
-- [ ] Download every asset, then
-  `sha256sum --ignore-missing -c ./*.sha256`.
+- [ ] Download every asset with
+  `gh release download usagebar-v<version>-rc.N -R felipearosr/UsageBar -D <dir>`,
+  then run `sha256sum -c ./*.sha256` inside `<dir>`. Every file must say `OK`.
 - [ ] Install the CLI with the version named, because without one the
   script installs the latest *final* release:
   `curl -fsSL https://raw.githubusercontent.com/felipearosr/UsageBar/usagebar-v<version>-rc.N/linux/packaging/install-cli.sh | sh -s -- <version>-rc.N`.
