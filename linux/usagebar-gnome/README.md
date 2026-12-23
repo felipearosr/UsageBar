@@ -101,7 +101,8 @@ its share, the top provider/model split, and Coverage. It reads the Sync
 Server (`GET /sync/status?refresh=1`) on the push cadence while the tab is
 open, and otherwise only once its data is older than 5 minutes. When a read
 fails or serve stops answering, the last good data stays on screen, greyed,
-under a banner. Unpaired Machines never see the tab strip.
+under a banner that says why (`syncErrorText` maps the `reason` serve sends: an
+unreachable Sync Server, a Machine that has to be paired again, …). Unpaired Machines never see the tab strip.
 
 Settings → **Machine Sync** sets it up without a terminal. Unpaired, it offers
 two paths: create a Sync Group (type the server URL; the page asks the server's
@@ -204,7 +205,14 @@ download as its last pass, clicking Not now and then Download.
   builds serve URLs: one method per route, request sharing (`inflight.js`)
   and typed errors, over an injected transport. Tested in
   `tests/serveclient.test.mjs`. `httptransport.js` is that transport over
-  Soup 3.
+  Soup 3. It also holds serve's capability report, and for a CLI without one
+  the 404 probe on `/sync/status`; without Machine Sync no `/sync/*` request
+  leaves it.
+- `usagebar@felipearosr.github.io/syncmonitor.js`: the Machine Sync state and
+  tick: when to ask `/health`, read the status, push, and what a failure
+  keeps on screen. Tested in `tests/syncmonitor.test.mjs`.
+- `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
+  Node tests and the UI smoke, which connects it with `_connectServe`.
 - `usagebar@felipearosr.github.io/clirunner.js`: the only way the extension
   and Settings run a single CLI command, apart from those opened in a
   terminal: takes a verb (arguments, timeout,
