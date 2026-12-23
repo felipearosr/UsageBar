@@ -7,7 +7,7 @@ import {
     addKeyRequest,
     removeRequest,
 } from '../usagebar@felipearosr.github.io/accountactions.js';
-import {ServeClient, ServeError} from '../usagebar@felipearosr.github.io/serveclient.js';
+import {REASON_NOT_PAIRED, REASON_UNSUPPORTED, ServeClient, ServeError} from '../usagebar@felipearosr.github.io/serveclient.js';
 
 // A client on a fake transport: `sent` holds each request with its answer().
 function harness() {
@@ -268,6 +268,119 @@ test('a callback that closes the client silences the other sharers', () => {
     h.client.usage({}, cb);
     h.sent[0].json([]);
     assert.deepEqual(calls, []);
+});
+
+// ---------- capabilities ----------
+
+const WITH_SYNC = {status: 'ok', capabilities: ['machineSync']};
+const WITHOUT_SYNC = {status: 'ok', capabilities: []};
+
+test('the report and support are up to date before the caller hears', () => {
+    const h = harness();
+    const seen = [];
+    assert.deepEqual([h.client.report, h.client.syncSupport], [null, 'unknown']);
+    h.client.health(report => seen.push([h.client.report === report, h.client.syncSupport]));
+    h.sent[0].json(WITH_SYNC);
+    h.client.health(report => seen.push([h.client.report === report, h.client.syncSupport]));
+    h.sent[1].json(WITHOUT_SYNC);
+    assert.deepEqual(seen, [[true, 'available'], [true, 'needs-upgrade']]);
+});
+
+test('a failed health keeps the last report, a CLI that sends none clears it', () => {
+    const h = harness();
+    h.client.health(() => {});
+    h.sent[0].json(WITH_SYNC);
+    h.client.health(() => {});
+    h.sent[1].json({error: 'busy'}, 503);
+    assert.equal(h.client.syncSupport, 'available');
+    h.client.health(() => {});
+    h.sent[2].json({status: 'ok'});
+    assert.deepEqual([h.client.report, h.client.syncSupport], [null, 'unknown']);
+});
+
+test('without a report /sync/status probes, and a 404 ends all sync requests', () => {
+    const h = harness();
+    const {calls, cb} = recorder();
+    h.client.syncStatus({}, cb);
+    h.sent[0].json({error: 'busy'}, 503);
+    assert.equal(h.client.syncSupport, 'unknown');
+    h.client.syncStatus({}, cb);
+    h.sent[1].json({paired: false});
+    assert.equal(h.client.syncSupport, 'available');
+    h.client.syncStatus({}, (_result, error) => calls.push([h.client.syncSupport, error.status, error.reason]));
+    h.sent[2].json({error: 'Not found'}, 404);
+    assert.deepEqual(calls[2], ['needs-upgrade', 404, REASON_UNSUPPORTED]);
+    h.client.syncStatus({refresh: true}, cb);
+    h.client.syncPush(cb);
+    assert.equal(h.sent.length, 3);
+    assert.equal(calls.length, 5);
+    for (const call of calls.slice(3))
+        assertServeError(call, {message: 'This codexbar has no Machine Sync.', reason: REASON_UNSUPPORTED});
+});
+
+test('a report beats the probe', () => {
+    const h = harness();
+    const {calls, cb} = recorder();
+    h.client.health(() => {});
+    h.sent[0].json(WITH_SYNC);
+    h.client.syncStatus({}, cb);
+    h.sent[1].json({error: 'Not found'}, 404);
+    assert.equal(h.client.syncSupport, 'available');
+    assertServeError(calls[0], {message: 'Not found', status: 404});
+});
+
+test('a push answered 409 without a reason means not paired', () => {
+    const h = harness();
+    const {calls, cb} = recorder();
+    h.client.syncPush(cb);
+    h.sent[0].json({error: 'Machine Sync is off.'}, 409);
+    h.client.syncPush(cb);
+    h.sent[1].json({error: 'Later.', reason: 'push_in_progress'}, 409);
+    h.client.syncPush(cb);
+    h.sent[2].json({error: 'Failed.'}, 502);
+    assertServeError(calls[0], {message: 'Machine Sync is off.', status: 409, reason: REASON_NOT_PAIRED});
+    assertServeError(calls[1], {message: 'Later.', status: 409, reason: 'push_in_progress'});
+    assertServeError(calls[2], {message: 'Failed.', status: 502});
+});
+
+test('a restart forgets the probe and keeps the report', () => {
+    const h = harness();
+    h.client.syncStatus({}, () => {});
+    h.sent[0].json({error: 'Not found'}, 404);
+    h.client.serveRestarted();
+    assert.equal(h.client.syncSupport, 'unknown');
+    h.client.health(() => {});
+    h.sent[1].json(WITH_SYNC);
+    h.client.serveRestarted();
+    assert.equal(h.client.syncSupport, 'available');
+});
+
+test('answers from before a restart set nothing and are not shared', () => {
+    const h = harness();
+    const old = recorder();
+    const fresh = recorder();
+    h.client.health(old.cb);
+    h.client.syncStatus({}, old.cb);
+    h.client.serveRestarted();
+    h.client.health(fresh.cb);
+    h.client.syncStatus({}, fresh.cb);
+    assert.equal(h.sent.length, 4);
+    h.sent[0].json(WITHOUT_SYNC);
+    h.sent[1].json({error: 'Not found'}, 404);
+    assert.equal(old.calls.length, 2);
+    assert.equal(fresh.calls.length, 0);
+    assert.deepEqual([h.client.report, h.client.syncSupport], [null, 'unknown']);
+    h.sent[2].json(WITH_SYNC);
+    h.sent[3].json({paired: true});
+    assert.equal(fresh.calls.length, 2);
+    assert.equal(h.client.syncSupport, 'available');
+});
+
+test('running follows the port', () => {
+    const h = harness();
+    assert.equal(h.client.running, true);
+    h.port = 0;
+    assert.equal(h.client.running, false);
 });
 
 test('extension.js spells no serve address or route of its own', () => {

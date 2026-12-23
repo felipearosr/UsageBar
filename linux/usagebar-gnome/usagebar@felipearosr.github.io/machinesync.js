@@ -108,17 +108,48 @@ export function coverageText(coverage) {
     return from === to ? `Coverage ${from}` : `Coverage ${from} – ${to}`;
 }
 
+const BAD_PAIRING_LINK = "This Machine's Pairing Link doesn't work. Pair it again in Settings.";
+
+const SYNC_ERROR_TEXTS = {
+    network: "Can't reach the Sync Server.",
+    group_not_found: "The Sync Server doesn't know this Sync Group. Pair this Machine again in Settings.",
+    invalid_key: BAD_PAIRING_LINK,
+    invalid_address: BAD_PAIRING_LINK,
+    not_paired: "This Machine isn't in a Sync Group.",
+    rate_limited: 'The Sync Server is getting too many requests.',
+    enrollment_expired: 'The Enrollment Token or this Sync Group has expired.',
+    unsupported_server: "This Sync Server doesn't support this version of Machine Sync.",
+    invalid_response: "The Sync Server sent an answer UsageBar can't read.",
+};
+
+// What a failed Machine Sync read means, for the popover, in fewer words than
+// Settings has room for (REASONS in syncprefs.js). `reason` is serve's
+// machine-readable one (MachineSyncError.reason); a serve that sends none
+// reads as an unreachable server.
+export function syncErrorText(reason) {
+    if (!reason)
+        return SYNC_ERROR_TEXTS.network;
+    if (Object.hasOwn(SYNC_ERROR_TEXTS, reason))
+        return SYNC_ERROR_TEXTS[reason];
+    if (/^http_5\d\d$/.test(reason))
+        return 'The Sync Server is having problems.';
+    return 'The last Machine Sync read failed.';
+}
+
 // Why the shown data may be out of date, or null when it is current.
 //   payload     last good GET /sync/status answer
-//   fetchError  the last request to serve failed (serve down or restarting)
+//   fetchError  the last request to serve failed: with a `reason` serve told
+//               why, without one it is down or restarting
 function staleBanner(payload, now, fetchError) {
     const refreshedAt = payload?.refreshedAt ? Date.parse(payload.refreshedAt) : NaN;
     const age = Number.isFinite(refreshedAt) ? Math.max(0, (now - refreshedAt) / 1000) : null;
     const from = age === null ? '' : ` Showing data from ${syncAgoText(age)}.`;
+    if (fetchError?.reason)
+        return `${syncErrorText(fetchError.reason)}${from}`;
     if (fetchError)
         return `codexbar serve isn't answering.${from}`;
     if (payload?.error)
-        return `Can't reach the Sync Server.${from}`;
+        return `${syncErrorText(payload.reason)}${from}`;
     if (age !== null && age >= SYNC_STALE_SECS)
         return `Machine data is out of date.${from}`;
     return null;
