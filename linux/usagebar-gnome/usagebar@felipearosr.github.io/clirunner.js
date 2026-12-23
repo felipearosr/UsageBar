@@ -92,11 +92,11 @@ export class CliRunner {
     }
 
     // Never rejects. A verb is {args, stdin, timeoutSecs, write, parse}; a null
-    // timeoutSecs means no timeout. Resolves with {ok, status, stdout, stderr,
+    // timeoutSecs means no timeout, the default for a write. Resolves with {ok, status, stdout, stderr,
     // json, failure, message}, or with what the verb's parse makes of that.
     // failure is null for any run that ended by itself, else a key of
     // FAILURE_MESSAGES.
-    run({args, stdin = null, timeoutSecs = 60, write = false, parse = null}) {
+    run({args, stdin = null, write = false, timeoutSecs = write ? null : 60, parse = null}) {
         return new Promise(resolve => {
             let binary = null;
             try {

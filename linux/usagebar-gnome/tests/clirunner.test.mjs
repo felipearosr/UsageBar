@@ -212,7 +212,7 @@ test('parse shapes the answer, failures included, and may throw', async () => {
 test('close cancels reads, lets writes finish, and refuses later runs', async () => {
     const h = harness();
     const read = h.runner.run({args: ['read']});
-    const write = h.runner.run({args: ['write'], write: true});
+    const write = h.runner.run({args: ['write'], write: true, timeoutSecs: 60});
     h.runner.close();
     assert.deepEqual(h.timers.map(t => t.cancelled), [1, 1]);
     assertFailure(await read, 'cancelled');
@@ -248,7 +248,7 @@ test('each verb runs its own command', () => {
         '--version --json',
         '--version',
     ]);
-    assert.deepEqual(h.timers.map(t => t.secs), [60, 60, 60, 120, 20, 20]);
+    assert.deepEqual(h.timers.map(t => t.secs), [60, 120, 20, 20], 'the two writes have no timeout');
     assert.deepEqual(verbs.map(v => v.write ?? false), [false, true, true, false, false, false]);
 });
 
@@ -267,12 +267,21 @@ test('providers are the raw entries, or null when there is no list', async () =>
 
 test('usage answers the first row’s source and error', async () => {
     const verb = usageVerb('claude');
-    assert.deepEqual(await runWith(verb, 0, '[{"source":"web"},{"source":"local"}]'), {source: 'web', error: null});
+    assert.deepEqual(await runWith(verb, 0, '[{"source":"web"},{"source":"local"}]'),
+        {source: 'web', error: null, failure: null});
     assert.deepEqual(await runWith(verb, 1, '[{"source":"web","error":{"message":"expired"}}]'),
-        {source: 'web', error: 'expired'});
-    assert.deepEqual(await runWith(verb, 1, 'log\n[{"error":"expired"}]'), {source: null, error: 'expired'});
+        {source: 'web', error: 'expired', failure: null});
+    assert.deepEqual(await runWith(verb, 1, 'log\n[{"error":"expired"}]'),
+        {source: null, error: 'expired', failure: null});
     for (const stdout of ['[]', '{"source":"web"}', 'garbage', ''])
-        assert.deepEqual(await runWith(verb, 0, stdout), {source: null, error: null}, stdout);
+        assert.deepEqual(await runWith(verb, 0, stdout), {source: null, error: null, failure: null}, stdout);
+});
+
+test('a usage check that timed out says so instead of blaming the cookie', async () => {
+    const h = harness();
+    const running = h.runner.run(usageVerb('claude'));
+    h.timers[0].fire();
+    assert.deepEqual(await running, {source: null, error: null, failure: 'timeout'});
 });
 
 // ---------- readCliVersion ----------
@@ -293,6 +302,8 @@ test('the version comes from the JSON form, else from plain text', async () => {
     const broken = versionHarness([2, ''], [1, 'CodexBar 0.68.0\n']);
     assert.equal(await readCliVersion(broken.runner), null);
     assert.equal(broken.spawned.length, 2);
+    const unversioned = versionHarness([0, '{"capabilities":[]}'], [0, 'CodexBar\n']);
+    assert.equal(await readCliVersion(unversioned.runner), null);
 });
 
 test('the version is not asked twice without a CLI or after close', async () => {

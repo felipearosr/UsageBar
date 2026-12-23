@@ -2337,9 +2337,9 @@ export default class UsageBarExtension extends Extension {
         });
         dialog.contentLayout.add_child(content);
         if (this._binary) {
-            readCliVersion(this._cli).then(cli => {
+            readCliVersion(this._cli).then(found => {
                 if (this._aboutDialog === dialog)
-                    content.description = describe(cli ?? 'unknown');
+                    content.description = describe(found ?? 'unknown');
             });
         }
         const link = (label, url) => ({

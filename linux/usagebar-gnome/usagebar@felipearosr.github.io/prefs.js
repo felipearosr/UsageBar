@@ -100,9 +100,9 @@ function cliRow(cli) {
     return row;
 }
 
-// Every provider the CLI knows, enabled state included. Falls back to the
-// two bootstrap providers when the CLI is missing (the Providers page is
-// then read-only anyway).
+// Every provider the CLI knows, enabled state included. Without a list, `known`
+// is false and the two bootstrap providers stand in: their enabled state is a
+// guess, so their switches must not work.
 async function allProviders(cli) {
     const list = (await cli.run(providersVerb()) ?? [])
         .filter(p => typeof p?.provider === 'string')
@@ -111,10 +111,12 @@ async function allProviders(cli) {
             name: p.displayName ?? PROVIDER_META[p.provider]?.name ?? p.provider,
             enabled: !!p.enabled,
         }));
-    return list.length ? list : [
+    if (list.length)
+        return {known: true, providers: list};
+    return {known: false, providers: [
         {id: 'codex', name: 'Codex', enabled: true},
         {id: 'claude', name: 'Claude', enabled: true},
-    ];
+    ]};
 }
 
 // Which slice of the public status page the popover's incident-history
@@ -981,31 +983,34 @@ export default class UsageBarPreferences extends ExtensionPreferences {
         });
         showRequestedPage();
 
-        allProviders(cli).then(providers => {
+        allProviders(cli).then(({known, providers}) => {
             if (closed)
                 return;
-            catalog.remove(loadingRow);
-            claudeFeedRow = this._addProviders({window, settings, cli, page, catalog, providers});
+            if (known || !cli.binary)
+                catalog.remove(loadingRow);
+            else
+                loadingRow.title = 'Couldn’t read the provider list. Reopen Settings to try again.';
+            claudeFeedRow = this._addProviders({window, settings, cli, page, catalog, known, providers});
             showRequestedFeed();
         }).catch(e => console.warn(`UsageBar: couldn’t fill the Providers page: ${e.message}`));
     }
 
     // The parts of the Providers page that need the provider list. Returns the
     // Claude feed row, or null when Claude is off.
-    _addProviders({window, settings, cli, page, catalog, providers}) {
+    _addProviders({window, settings, cli, page, catalog, known, providers}) {
         const byName = (a, b) => a.name.localeCompare(b.name);
         const enabledInConfigOrder = providers.filter(p => p.enabled);
         const enabled = [...enabledInConfigOrder].sort(byName);
         const disabled = providers.filter(p => !p.enabled).sort(byName);
         for (const p of enabled)
-            catalog.add(this._providerToggleRow(cli, p));
+            catalog.add(this._providerToggleRow(cli, p, known));
         if (disabled.length) {
             const more = new Adw.ExpanderRow({
                 title: 'More providers',
                 subtitle: `${disabled.length} available`,
             });
             for (const p of disabled)
-                more.add_row(this._providerToggleRow(cli, p));
+                more.add_row(this._providerToggleRow(cli, p, known));
             catalog.add(more);
         }
         page.add(providerOrderGroup(settings, enabledInConfigOrder));
@@ -1274,9 +1279,13 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             expander.subtitle = 'Checking the saved cookie…';
             // "web" means the cookie worked; auto mode falls back to "local"
             // estimates when it's missing or rejected.
-            cli.run(usageVerb(id)).then(({source, error}) => {
+            cli.run(usageVerb(id)).then(({source, error, failure}) => {
                 if (!alive)
                     return;
+                if (failure) {
+                    expander.subtitle = 'Cookie saved, but it couldn’t be checked. Reopen Settings to try again.';
+                    return;
+                }
                 expander.subtitle = source === 'web'
                     ? `Working — bars show exact usage from ${host}`
                     : `Cookie not accepted${error ? ` (${error})` : ''} — it may have ` +
@@ -1364,11 +1373,11 @@ export default class UsageBarPreferences extends ExtensionPreferences {
     // Enable/disable switch backed by `codexbar config enable|disable`;
     // reverts on failure. The extension notices success by itself — it
     // watches the CLI's config.json for changes.
-    _providerToggleRow(cli, provider) {
+    _providerToggleRow(cli, provider, known) {
         // CLI display names are plain text ("ai&").
         const row = plainSwitchRow(provider.name, provider.id, {
             active: provider.enabled,
-            sensitive: !!cli.binary,
+            sensitive: known,
         });
         let alive = true;
         row.connect('destroy', () => {
@@ -1382,7 +1391,7 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             reverting = false;
         };
         row.connect('notify::active', () => {
-            if (reverting || !cli.binary)
+            if (reverting)
                 return;
             row.sensitive = false;
             cli.run(setEnabledVerb(provider.id, row.active)).then(({ok}) => {

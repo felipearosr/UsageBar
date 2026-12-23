@@ -1,5 +1,6 @@
 // The codexbar CLI the extension drives: where it is looked up, how its
-// version is read, and the first-run provider setup. The extension never
+// version is read, the first-run provider setup, and the commands
+// clirunner.js runs. The extension never
 // installs or updates the CLI; the user installs it (onboarding.js's
 // INSTALL_URL links to the instructions).
 // Dependency-free so the Node tests can exercise it without GJS.
@@ -79,15 +80,17 @@ export function setEnabledVerb(provider, enabled) {
 }
 
 // Which source the CLI actually used for a provider, and its error if any.
+// failure is set when the CLI never answered, which says nothing about either.
 export function usageVerb(provider) {
     return {
         args: ['usage', '--provider', provider, '--json'],
         timeoutSecs: 120,
-        parse: ({json}) => {
+        parse: ({json, failure}) => {
             const row = Array.isArray(json) ? json[0] : null;
             return {
                 source: row?.source ?? null,
                 error: row?.error?.message ?? (typeof row?.error === 'string' ? row.error : null),
+                failure,
             };
         },
     };
@@ -112,5 +115,7 @@ export async function readCliVersion(runner) {
     if (result.failure === 'missing' || result.failure === 'cancelled')
         return null;
     const text = await runner.run(versionTextVerb());
-    return text.ok ? parseCliVersion(text.stdout) : null;
+    const found = text.ok ? parseCliVersion(text.stdout) : null;
+    // A local build without a VERSION file prints only its name.
+    return /\d/.test(found ?? '') ? found : null;
 }
