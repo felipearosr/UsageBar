@@ -59,8 +59,8 @@ When an isolation ticket (#53–#60) removes an edit, delete its line in the sam
 A hook that adds more lines than its budget fails the check, so a one-line hook can't quietly grow into a block of fork
 code. Only added lines count; deletions don't.
 
-- **Over budget:** move the new code into a fork-owned file and call it from the hook. If the upstream file really has to
-  grow, raise the budget in the same PR and give the reason in its description.
+- **Over budget:** move the new code into a fork-owned file and call it from the hook. If the upstream file really has
+  to grow, raise the budget in the same PR and give the reason in its description.
 - **Shrinking a hook:** lower its budget to the new `+N` in the same PR. The report doesn't fail on slack, so nothing
   reminds you.
 

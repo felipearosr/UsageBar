@@ -20,12 +20,11 @@
 #   --head <rev>        compare this commit instead of the working tree
 #   --allowlist <path>  repo-relative allowlist (default: linux/upstream/hook-allowlist.tsv)
 #   --allow-stale       report stale allowlist entries without failing (the merge rehearsal
-#                       uses it, since taking upstream's side there drops fork hooks); going over budget still fails
+#                       uses it, since taking upstream's side there drops fork hooks);
+#                       going over budget still fails
 #   --verbose           also list every fork-owned file
 #
-# The allowlist is tab-separated: <upstream path> <TAB> <fork feature> <TAB> <budget> [<TAB> note].
-# The budget is the most lines the fork may add to that file; deletions don't count.
-# parse-allowlist.sh reads and validates it.
+# parse-allowlist.sh reads the allowlist and documents its format.
 
 set -euo pipefail
 
@@ -195,7 +194,8 @@ printf '\n'
 if [[ "$n_unlisted" -gt 0 ]]; then
   printf 'FAIL: %d upstream file(s) edited without an allowlist entry. Move the change into a fork-owned file,\n' \
     "$n_unlisted"
-  printf '      or add "<path><TAB><fork feature><TAB><budget>" to %s (see linux/upstream/FORK-DELTA.md).\n' "$ALLOWLIST"
+  printf '      or add "<path><TAB><fork feature><TAB><budget>" to %s (see linux/upstream/FORK-DELTA.md).\n' \
+    "$ALLOWLIST"
   status=1
 fi
 if [[ "$n_over" -gt 0 ]]; then

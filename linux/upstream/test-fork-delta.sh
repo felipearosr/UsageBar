@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests fork-delta.sh against a throwaway repo with an "upstream" and a "fork"
 # branch: linux/, a fork-owned addition, an allowlisted hook, an unlisted edit
-# (failure), an upstream deletion, stale and malformed allowlist entries, line budgets, and
-# upstream commits made after the merge-base (never part of the delta).
+# (failure), an upstream deletion, stale and malformed allowlist entries, line
+# budgets, and upstream commits made after the merge-base (never part of the delta).
 
 set -euo pipefail
 
@@ -82,7 +82,8 @@ expect_contains "$WORK/out" "  Machine Sync (1)"
 expect_contains "$WORK/out" "    M Hook.swift  +1 -1  (budget 1)"
 expect_contains "$WORK/out" "  Repo plumbing (1)"
 expect_contains "$WORK/out" "    D Removed.swift  +0 -1  (budget 0)"
-expect_contains "$WORK/out" "OK: every upstream file the fork edits is on the allowlist, and every hook is within budget."
+expect_contains "$WORK/out" \
+  "OK: every upstream file the fork edits is on the allowlist, and every hook is within budget."
 expect_lacks "$WORK/out" "Later.swift"
 expect_lacks "$WORK/out" "ForkOwned.swift"
 
@@ -133,7 +134,8 @@ g checkout -q -- linux/upstream/hook-allowlist.tsv
 printf 'NoFeature.swift\n' >> linux/upstream/hook-allowlist.tsv
 run --upstream upstream
 expect_rc 2
-expect_contains "$WORK/out" "hook-allowlist.tsv:4: want <path><TAB><fork feature><TAB><budget>[<TAB>note], got: NoFeature.swift"
+expect_contains "$WORK/out" \
+  "hook-allowlist.tsv:4: want <path><TAB><fork feature><TAB><budget>[<TAB>note], got: NoFeature.swift"
 g checkout -q -- linux/upstream/hook-allowlist.tsv
 printf 'Hook.swift\tAgain\t1\nlinux/extension.js\tLinux\t1\n' >> linux/upstream/hook-allowlist.tsv
 run --upstream upstream
