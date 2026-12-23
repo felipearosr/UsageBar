@@ -10,6 +10,7 @@ import {
     needsCliNote,
     parseVersion,
     readReport,
+    reportStates,
     supportSummary,
     syncProbeFromHttpStatus,
 } from '../usagebar@felipearosr.github.io/clicompat.js';
@@ -40,16 +41,18 @@ test('compareVersions follows semver precedence and ignores build metadata', () 
 });
 
 test('meetsMinimum compares against a minimum version', () => {
-    assert.equal(meetsMinimum('0.69.0+usagebar.1.1.0', FEATURES.machineSync.minVersion), true);
-    assert.equal(meetsMinimum('0.68.0-fork.f05433b', '0.69.0'), false);
-    assert.equal(meetsMinimum(null, '0.69.0'), false);
+    for (const [name, {minVersion}] of Object.entries(FEATURES))
+        assert.equal(meetsMinimum('1.1.0-rc.5', minVersion), true, name);
+    assert.equal(meetsMinimum('1.1.0-rc.3', '1.1.0-rc.4'), false);
+    assert.equal(meetsMinimum('1.0.0', '1.1.0-rc.4'), false);
+    assert.equal(meetsMinimum(null, '1.0.0'), false);
 });
 
 // ---------- capability report ----------
 
 test('no report means no capability report at all', () => {
     assert.equal(readReport(null), null);
-    assert.equal(readReport({status: 'ok', version: '0.69.0'}), null);
+    assert.equal(readReport({status: 'ok', version: '0.73.0'}), null);
     assert.equal(readReport({capabilities: 'machineSync'}), null);
 });
 
@@ -57,13 +60,19 @@ test('readReport keeps known capabilities and ignores unknown ones', () => {
     const report = readReport({
         status: 'ok',
         capabilities: ['machineSync', 'teleport', 42],
-        usagebarVersion: '0.69.0+usagebar.1.1.0',
-        upstreamVersion: '0.69.0',
+        version: '0.73.0+usagebar.1.1.0',
+        usagebarVersion: '1.1.0',
+        upstreamBase: '0.73.0',
     });
     assert.deepEqual([...report.capabilities], ['machineSync']);
-    assert.equal(report.version, '0.69.0+usagebar.1.1.0');
-    assert.equal(report.upstream, '0.69.0');
+    assert.equal(report.version, '1.1.0');
+    assert.equal(report.upstream, '0.73.0');
     assert.deepEqual([...readReport({capabilities: ['teleport']}).capabilities], []);
+});
+
+test('readReport takes no other field for the UsageBar version or the upstream base', () => {
+    assert.equal(readReport({capabilities: [], version: '0.73.0'}).version, null);
+    assert.equal(readReport({capabilities: [], upstreamVersion: '0.73.0'}).upstream, null);
 });
 
 // ---------- probes and feature state ----------
@@ -86,9 +95,9 @@ test('featureState: a report decides, unknown capabilities change nothing', () =
     const withSync = readReport({capabilities: ['machineSync', 'teleport']});
     const without = readReport({capabilities: ['teleport']});
     assert.deepEqual(featureState('machineSync', {report: withSync}),
-        {state: 'available', minVersion: '0.69.0'});
+        {state: 'available', minVersion: FEATURES.machineSync.minVersion});
     assert.deepEqual(featureState('machineSync', {report: without}),
-        {state: 'needs-upgrade', minVersion: '0.69.0'});
+        {state: 'needs-upgrade', minVersion: FEATURES.machineSync.minVersion});
     // The report wins over a contradicting probe.
     assert.equal(featureState('machineSync', {report: without, probe: true}).state, 'needs-upgrade');
 });
@@ -101,12 +110,21 @@ test('featureState without a report falls back to the probe', () => {
     assert.equal(featureState('teleport', {probe: true}).state, 'needs-upgrade');
 });
 
+test('reportStates answers for every feature', () => {
+    const states = reportStates(readReport({capabilities: ['machineSync']}));
+    assert.deepEqual(Object.keys(states), Object.keys(FEATURES));
+    for (const [name, {minVersion}] of Object.entries(FEATURES)) {
+        const state = name === 'machineSync' ? 'available' : 'needs-upgrade';
+        assert.deepEqual(states[name], {state, minVersion});
+    }
+});
+
 // ---------- plain language ----------
 
 test('needsCliNote names the feature, the minimum version and the install page', () => {
     const note = needsCliNote('machineSync');
     assert.equal(note.title, 'Machine Sync needs the UsageBar CLI');
-    assert.match(note.body, /0\.69\.0 or newer/);
+    assert.ok(note.body.includes(`version ${FEATURES.machineSync.minVersion} or newer`));
     assert.doesNotMatch(note.body, /Unknown command/i);
     assert.equal(note.url, INSTALL_URL);
     assert.equal(note.button, 'Install instructions');
@@ -117,4 +135,20 @@ test('supportSummary says which features the CLI lacks', () => {
     assert.equal(supportSummary({machineSync: {state: 'needs-upgrade'}}),
         'no Machine Sync (needs the UsageBar CLI)');
     assert.equal(supportSummary({machineSync: {state: 'unknown'}}), 'checking features…');
+});
+
+test('supportSummary names a version only when the CLI is older than it', () => {
+    const missing = {state: 'needs-upgrade'};
+    const states = {providerAccountRows: missing, machineSync: missing};
+    const minimum = FEATURES.providerAccountRows.minVersion;
+    const labels = 'no Several accounts per provider, Machine Sync';
+    // The highest minimum counts, wherever it is in the list.
+    assert.equal(supportSummary(states, {version: '0.9.0'}), `${labels} (needs version ${minimum} or newer)`);
+    assert.equal(supportSummary({machineSync: missing, providerAccountRows: missing}, {version: '1.0.0'}),
+        `no Machine Sync, Several accounts per provider (needs version ${minimum} or newer)`);
+    // New enough, or no UsageBar version at all: an upgrade isn't the answer.
+    for (const version of [minimum, '99.0.0', null, 'garbage'])
+        assert.equal(supportSummary(states, {version}), `${labels} (needs the UsageBar CLI)`);
+    assert.equal(supportSummary({machineSync: {state: 'available'}}, {version: '0.9.0'}),
+        'supports every UsageBar feature');
 });

@@ -4,30 +4,12 @@
 // points to the install page instead of showing a raw CLI error.
 // Dependency-free so the Node tests can exercise it without GJS.
 
+import {FEATURES} from './clifeatures.js';
 import {INSTALL_URL} from './onboarding.js';
 
-// Every fork-only feature this extension uses, with the first UsageBar CLI
-// version that has it. Declared once; the note and the Settings summary read
-// it from here.
-export const FEATURES = {
-    machineSync: {label: 'Machine Sync', minVersion: '0.69.0'},
-    // serve's /usage?accounts=all (accounts.js). No version gate: a CLI
-    // without it just keeps single-account cards.
-    providerAccountRows: {label: 'Several accounts per provider', minVersion: null},
-    // serve's /accounts/* routes (accountactions.js). No version gate: a CLI
-    // without them just shows no Add account…, Rename or Remove.
-    providerAccountKinds: {label: 'Adding accounts', minVersion: null},
-    providerAccountAddKey: {label: 'Adding key accounts', minVersion: null},
-    providerAccountAddCliLogin: {label: 'Adding Codex accounts', minVersion: null},
-    providerAccountRename: {label: 'Renaming accounts', minVersion: null},
-    providerAccountRemove: {label: 'Removing accounts', minVersion: null},
-    // serve's /accounts/claude-swap/detect and `codexbar claude add-account`
-    // (claudeswapadd.js).
-    providerAccountAddClaudeSwap: {label: 'Adding Claude accounts', minVersion: null},
-    // serve's POST /accounts/switch (accountswitch.js): Switch on inactive
-    // claude-swap rows. A CLI without it shows no Switch.
-    providerAccountSwitch: {label: 'Switching Claude accounts', minVersion: null},
-};
+// Every fork-only feature this extension uses, with the first UsageBar version
+// that has it. Generated from the CLI's own list; import it from here.
+export {FEATURES};
 
 // ---------- versions ----------
 
@@ -90,15 +72,17 @@ export function meetsMinimum(version, minimum) {
 // A capability report (serve's /health JSON, or the CLI's JSON capability
 // command) → {capabilities, version, upstream}, or null when the CLI sent
 // none (upstream's CLI, older fork builds, a failed probe). Capabilities
-// this extension doesn't know are dropped.
+// this extension doesn't know are dropped. `version` is the UsageBar version,
+// the scale FEATURES' minimums are on; the payload's own `version` is
+// upstream's and never stands in for it.
 export function readReport(json) {
     if (!json || typeof json !== 'object' || !Array.isArray(json.capabilities))
         return null;
     return {
         capabilities: new Set(json.capabilities.filter(name =>
             typeof name === 'string' && Object.hasOwn(FEATURES, name))),
-        version: stringOrNull(json.usagebarVersion ?? json.version),
-        upstream: stringOrNull(json.upstreamVersion ?? json.upstreamBase),
+        version: stringOrNull(json.usagebarVersion),
+        upstream: stringOrNull(json.upstreamBase),
     };
 }
 
@@ -144,6 +128,12 @@ export function featureState(feature, {report = null, probe = null} = {}) {
     return {state: available ? 'available' : 'needs-upgrade', minVersion};
 }
 
+// Every feature's state from one capability report.
+export function reportStates(report) {
+    return Object.fromEntries(Object.keys(FEATURES).map(feature =>
+        [feature, featureState(feature, {report})]));
+}
+
 // ---------- plain language ----------
 
 // The note shown in place of a feature this CLI lacks.
@@ -163,16 +153,24 @@ export function needsCliNote(feature) {
 
 // One line for Settings' "codexbar CLI" row: which fork-only features the
 // installed CLI lacks. `states` maps feature → featureState(); unknown ones
-// are left out until they resolve.
-export function supportSummary(states) {
+// are left out until they resolve. `version` is the CLI's UsageBar version, or
+// null when it has none (upstream's CLI) or it isn't known.
+export function supportSummary(states, {version = null} = {}) {
     const entries = Object.entries(states ?? {});
     if (entries.some(([, s]) => s?.state === 'unknown') &&
         !entries.some(([, s]) => s?.state === 'needs-upgrade'))
         return 'checking features…';
     const missing = entries
         .filter(([, s]) => s?.state === 'needs-upgrade')
-        .map(([name]) => FEATURES[name]?.label ?? name);
+        .map(([name]) => name);
     if (!missing.length)
         return 'supports every UsageBar feature';
-    return `no ${missing.join(', ')} (needs the UsageBar CLI)`;
+    const labels = missing.map(name => FEATURES[name]?.label ?? name);
+    // The highest minimum among the missing features brings all of them.
+    const minimum = missing
+        .map(name => FEATURES[name]?.minVersion ?? null)
+        .reduce((a, b) => compareVersions(a, b) < 0 ? b : a);
+    const outdated = parseVersion(version) && parseVersion(minimum) && !meetsMinimum(version, minimum);
+    const needs = outdated ? `version ${minimum} or newer` : 'the UsageBar CLI';
+    return `no ${labels.join(', ')} (needs ${needs})`;
 }

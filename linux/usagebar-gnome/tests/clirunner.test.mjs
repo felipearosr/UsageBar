@@ -5,8 +5,11 @@ import {chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
+import {FEATURES, readReport, reportStates} from '../usagebar@felipearosr.github.io/clicompat.js';
 import {
+    capabilityReportVerb,
     providersVerb,
+    readCliInfo,
     readCliVersion,
     setEnabledVerb,
     usageVerb,
@@ -24,6 +27,8 @@ import {
     pairArgs,
     pairStdin,
     pushArgs,
+    readFeatureStates,
+    readSyncSettings,
     renameArgs,
     retireArgs,
     settingsArgs,
@@ -315,6 +320,93 @@ test('the version is not asked twice without a CLI or after close', async () => 
     h.runner.close();
     assert.equal(await reading, null);
     assert.equal(h.spawned.length, 1);
+});
+
+// ---------- capability report ----------
+
+const PAYLOAD = {
+    version: '0.73.0+usagebar.1.1.0',
+    usagebarVersion: '1.1.0',
+    upstreamBase: '0.73.0',
+    capabilities: ['machineSync', 'teleport'],
+};
+const REPORT = {capabilities: new Set(['machineSync']), version: '1.1.0', upstream: '0.73.0'};
+
+test('the capability verb answers the report, or null without a payload', async () => {
+    const {args, timeoutSecs} = capabilityReportVerb();
+    assert.deepEqual({args, timeoutSecs}, versionJsonVerb());
+    assert.deepEqual(await runWith(capabilityReportVerb(), 0, JSON.stringify(PAYLOAD)), REPORT);
+    assert.equal(await runWith(capabilityReportVerb(), 0, 'CodexBar 0.73.0'), null);
+    assert.equal(await harness({binary: null}).runner.run(capabilityReportVerb()), null);
+});
+
+test('readCliInfo reads version and report from one payload', async () => {
+    const h = versionHarness([0, JSON.stringify(PAYLOAD)], [0, 'CodexBar 9.9.9']);
+    assert.deepEqual(await readCliInfo(h.runner), {version: PAYLOAD.version, report: REPORT});
+    assert.equal(h.spawned.length, 1);
+});
+
+test('readCliInfo has no report from a CLI that prints plain text', async () => {
+    const h = versionHarness([0, 'CodexBar 0.73.0\n'], [0, 'CodexBar 0.73.0\n']);
+    assert.deepEqual(await readCliInfo(h.runner), {version: '0.73.0', report: null});
+    assert.deepEqual(await readCliInfo(harness({binary: null}).runner), {version: null, report: null});
+});
+
+test('readCliInfo keeps the report of a payload without a version', async () => {
+    const json = [0, '{"capabilities":["machineSync"]}'];
+    const report = {capabilities: new Set(['machineSync']), version: null, upstream: null};
+    const unversioned = versionHarness(json, [0, 'CodexBar\n']);
+    assert.deepEqual(await readCliInfo(unversioned.runner), {version: null, report});
+    assert.equal(unversioned.spawned.length, 2);
+    assert.deepEqual(await readCliInfo(versionHarness(json, [0, 'CodexBar 0.73.0\n']).runner),
+        {version: '0.73.0', report});
+});
+
+const WITH_SYNC = readReport({capabilities: ['machineSync']});
+const WITHOUT_SYNC = readReport({capabilities: []});
+const NO_SYNC_ANSWER = {ok: false, reason: CLI_WITHOUT_SYNC, message: ''};
+
+function answering(status, stdout, stderr = '') {
+    return harness({onSpawn: child => child.exit(status, stdout, stderr)});
+}
+
+test('sync settings are not read from a CLI that reports no Machine Sync', async () => {
+    const h = harness();
+    assert.deepEqual(await readSyncSettings(h.runner, WITHOUT_SYNC), NO_SYNC_ANSWER);
+    assert.equal(h.spawned.length, 0);
+});
+
+test('sync settings are read with Machine Sync reported, or without a report', async () => {
+    for (const report of [WITH_SYNC, null]) {
+        const h = answering(0, '{"paired":false}');
+        assert.deepEqual(await readSyncSettings(h.runner, report), {ok: true, data: {paired: false}});
+        assert.deepEqual(h.spawned.map(c => c.argv.slice(1)), [settingsArgs()]);
+    }
+    const older = answering(1, '', "Unknown command 'sync'");
+    assert.deepEqual(await readSyncSettings(older.runner, null), NO_SYNC_ANSWER);
+    assert.equal(older.spawned.length, 1);
+});
+
+test('feature states come from the report without running anything', async () => {
+    const h = harness();
+    for (const report of [WITH_SYNC, WITHOUT_SYNC])
+        assert.deepEqual(await readFeatureStates(h.runner, report), reportStates(report));
+    assert.equal(h.spawned.length, 0);
+});
+
+test('without a report only Machine Sync is probed', async () => {
+    const {minVersion} = FEATURES.machineSync;
+    const probed = async h => {
+        const states = await readFeatureStates(h.runner, null);
+        assert.deepEqual(h.spawned.map(c => c.argv.slice(1)), [settingsArgs()]);
+        return states;
+    };
+    assert.deepEqual(await probed(answering(0, '{"paired":false}')),
+        {machineSync: {state: 'available', minVersion}});
+    assert.deepEqual(await probed(answering(1, '', "Unknown command 'sync'")),
+        {machineSync: {state: 'needs-upgrade', minVersion}});
+    assert.deepEqual(await probed(answering(1, '[{"error":{"message":"Broken."}}]')),
+        {machineSync: {state: 'unknown', minVersion}});
 });
 
 // ---------- syncVerb ----------

@@ -3,7 +3,9 @@
 // clirunner.js runs. The extension never
 // installs or updates the CLI; the user installs it (onboarding.js's
 // INSTALL_URL links to the instructions).
-// Dependency-free so the Node tests can exercise it without GJS.
+// Free of GJS so the Node tests can exercise it.
+
+import {readReport} from './clicompat.js';
 
 // The .deb/.rpm ship the fork's CLI (upstream + `codexbar sync`) here, so a
 // separate upstream `codexbar` on PATH never shadows it.
@@ -104,18 +106,29 @@ export function versionTextVerb() {
     return {args: ['--version'], timeoutSecs: 20};
 }
 
-// The installed CLI's version, or null. An older or upstream CLI prints plain
-// text for the JSON form or fails on it, so the text form is asked next.
-export async function readCliVersion(runner) {
+// The CLI's capability report (clicompat.js), or null from a CLI without one.
+export function capabilityReportVerb() {
+    return {...versionJsonVerb(), parse: ({json}) => readReport(json)};
+}
+
+// The installed CLI's version and capability report, each null when unknown.
+// An older or upstream CLI prints plain text for the JSON form or fails on it,
+// so the text form is asked next, for the version only.
+export async function readCliInfo(runner) {
     const result = await runner.run(versionJsonVerb());
+    const report = readReport(result.json);
     const version = typeof result.json?.version === 'string' ? parseCliVersion(result.json.version) : null;
     if (version)
-        return version;
+        return {version, report};
     // Asking again can't help without a CLI or after close().
     if (result.failure === 'missing' || result.failure === 'cancelled')
-        return null;
+        return {version: null, report};
     const text = await runner.run(versionTextVerb());
     const found = text.ok ? parseCliVersion(text.stdout) : null;
     // A local build without a VERSION file prints only its name.
-    return /\d/.test(found ?? '') ? found : null;
+    return {version: /\d/.test(found ?? '') ? found : null, report};
+}
+
+export async function readCliVersion(runner) {
+    return (await readCliInfo(runner)).version;
 }
