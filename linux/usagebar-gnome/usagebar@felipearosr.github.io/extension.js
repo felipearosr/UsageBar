@@ -2896,7 +2896,6 @@ export default class UsageBarExtension extends Extension {
             try {
                 callback();
             } catch (error) {
-                console.log(`usagebar-ui-smoke: ${error}\n${error.stack}`);
                 finish(progress, error);
             }
         };
@@ -2920,7 +2919,7 @@ export default class UsageBarExtension extends Extension {
             const result = {
                 ok: !error && failures.length === 0,
                 assertions,
-                ...(error ? {error: error.message ?? String(error)} : {}),
+                ...(error ? {error: error.message ?? String(error), stack: error.stack} : {}),
             };
             if (!screenshots) {
                 GLib.file_set_contents(resultPath, JSON.stringify(result, null, 2));
