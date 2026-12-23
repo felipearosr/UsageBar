@@ -3820,8 +3820,13 @@ export default class UsageBarExtension extends Extension {
                     });
                 });
             };
-            // Opening refetches from the CLI; install the fixtures after that.
-            later(500, () => {
+            // Opening refetches from the CLI; install the fixtures after that
+            // has landed.
+            const installRows = (attempt = 0) => {
+                if (this._fetchInFlight && attempt < 50) {
+                    later(100, () => installRows(attempt + 1));
+                    return;
+                }
                 this._rows = [
                     // Pace splits both bars: the session over pace, the week under.
                     {provider: 'claude', usage: {primary: {usedPercent: 42}, secondary: {usedPercent: 18},
@@ -3846,7 +3851,8 @@ export default class UsageBarExtension extends Extension {
                 this._selectedProvider = null;
                 this._render();
                 later(300, () => allTab());
-            });
+            };
+            later(500, () => installRows());
         };
 
         // Run with USAGEBAR_UI_SMOKE_NO_CLI=1: the popover shows

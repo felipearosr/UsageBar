@@ -232,8 +232,13 @@ export class SyncMonitor {
             const justPaired = !this._paired;
             this._paired = true;
             this._fetchError = null;
-            this._payload = refresh ? payload : keepReadError(payload, this._payload);
-            callConsumer(this._onCatalog, []);
+            const next = refresh ? payload : keepReadError(payload, this._payload);
+            // The same data keeps the same object: the views rebuild the cost
+            // dashboard for a new one, and most reads bring nothing new.
+            if (JSON.stringify(next) !== JSON.stringify(this._payload)) {
+                this._payload = next;
+                callConsumer(this._onCatalog, []);
+            }
             // Just paired (or the extension just started): push and read right away.
             if (justPaired && !refresh && epoch === this._epoch)
                 this._pushAndRead({cheapRead: false});

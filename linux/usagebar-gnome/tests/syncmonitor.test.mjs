@@ -88,6 +88,20 @@ test('pushes keep their cadence and refreshes wait for old data or the open tab'
     assert.deepEqual(h.tick(SYNC_PUSH_SECS), [PUSH, REFRESH]);
 });
 
+test('a read that brings nothing new keeps the payload object', () => {
+    const h = harness();
+    h.tick();
+    const {payload} = h.monitor;
+    const {catalogs} = h;
+    h.tick(15);
+    assert.equal(h.monitor.payload, payload);
+    assert.equal(h.catalogs, catalogs);
+    h.refreshedAt = new Date(h.now).toISOString();
+    h.tick(15);
+    assert.equal(h.monitor.payload.refreshedAt, h.refreshedAt);
+    assert.equal(h.catalogs, catalogs + 1);
+});
+
 test('unpaired: only the cheap read, and pairing done in Settings is noticed', () => {
     const h = harness({paired: false});
     h.tabVisible = true;
