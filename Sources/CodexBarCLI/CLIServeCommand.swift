@@ -276,6 +276,8 @@ actor CLIServeResponseCache {
 
     private struct UsageMergeResult {
         let response: CLILocalHTTPResponse
+        /// UsageBar: when the oldest row restored from the cache was fetched; nil without one (#176).
+        var oldestRestoredAt: Date?
     }
 
     private struct LastGoodCostItem {
@@ -383,8 +385,14 @@ actor CLIServeResponseCache {
             delivered = usageMerge.response
             // UsageBar: stale-while-revalidate answers with this body next, so one account's error doesn't freeze the
             // other accounts at the last response without any error (CLIServeProviderAccounts.swift, #176).
-            if self.lastGood[key] != nil {
-                self.lastGood[key] = LastGoodEntry(recordedAt: now, response: delivered)
+            if let previous = self.lastGood[key] {
+                let next = CodexBarCLI.serveRevalidationResponse(
+                    delivered,
+                    previous: now.timeIntervalSince(previous.recordedAt) <= policy.staleTTL ? previous.response : nil)
+                let ages = [usageMerge.oldestRestoredAt, next.usesPrevious ? previous.recordedAt : nil]
+                self.lastGood[key] = LastGoodEntry(
+                    recordedAt: ages.compactMap(\.self).min() ?? now,
+                    response: next.response)
             }
         } else if let costMerge {
             delivered = costMerge.response
@@ -450,6 +458,7 @@ actor CLIServeResponseCache {
             cachedItems[duplicateKey] = nil
         }
         var replacedError = false
+        var oldestRestoredAt: Date?
 
         for index in items.indices {
             let item = items[index]
@@ -469,6 +478,7 @@ actor CLIServeResponseCache {
                 {
                     items[index] = cachedItem
                     replacedError = true
+                    oldestRestoredAt = min(oldestRestoredAt ?? cached.recordedAt, cached.recordedAt)
                 }
             } else {
                 if let data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]) {
@@ -488,7 +498,8 @@ actor CLIServeResponseCache {
                 status: response.status,
                 body: body,
                 contentType: response.contentType,
-                usageCacheKeys: response.usageCacheKeys))
+                usageCacheKeys: response.usageCacheKeys),
+            oldestRestoredAt: oldestRestoredAt)
     }
 
     private static func usageItemKey(_ item: [String: Any], accountID: String?) -> UsageItemKey? {

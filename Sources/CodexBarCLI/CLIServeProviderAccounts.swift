@@ -354,6 +354,51 @@ extension CodexBarCLI {
         return rows
     }
 
+    /// The body stale-while-revalidate answers with after a refresh that had errors: `response`, whose account rows the
+    /// last-good merge already restored, with one more repair. A provider without Provider Accounts has a row that
+    /// merge can't restore, so while `previous` (the body before this one, nil once too old) has a good row for it,
+    /// that row stays: a refresh that failed once never shows. `usesPrevious` says a row came from there.
+    static func serveRevalidationResponse(
+        _ response: CLILocalHTTPResponse,
+        previous: CLILocalHTTPResponse?) -> (response: CLILocalHTTPResponse, usesPrevious: Bool)
+    {
+        func rows(_ response: CLILocalHTTPResponse) -> [[String: Any]]? {
+            try? JSONSerialization.jsonObject(with: response.body) as? [[String: Any]]
+        }
+        func hasError(_ row: [String: Any]) -> Bool {
+            row["error"].map { !($0 is NSNull) } ?? false
+        }
+        /// The provider's row when it is its only one and belongs to no Provider Account.
+        func soleRow(_ provider: String, in rows: [[String: Any]]) -> [String: Any]? {
+            let matching = rows.filter { $0["provider"] as? String == provider }
+            guard matching.count == 1, matching[0]["accountId"] == nil else { return nil }
+            return matching[0]
+        }
+        guard let previous, var items = rows(response), let previousItems = rows(previous) else {
+            return (response, false)
+        }
+        var usesPrevious = false
+        for index in items.indices where hasError(items[index]) {
+            guard let provider = items[index]["provider"] as? String,
+                  soleRow(provider, in: items) != nil,
+                  let good = soleRow(provider, in: previousItems),
+                  !hasError(good)
+            else { continue }
+            items[index] = good
+            usesPrevious = true
+        }
+        guard usesPrevious,
+              let body = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])
+        else { return (response, false) }
+        return (
+            CLILocalHTTPResponse(
+                status: response.status,
+                body: body,
+                contentType: response.contentType,
+                usageCacheKeys: response.usageCacheKeys),
+            true)
+    }
+
     /// Upstream's private `serveProviderSelection`: the `provider` query, or the enabled providers; nil for an
     /// unknown provider (the route has already answered that with upstream's 400).
     private static func serveProviderAccountSelection(

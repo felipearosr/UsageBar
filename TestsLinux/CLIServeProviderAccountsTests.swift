@@ -385,6 +385,77 @@ struct CLIServeProviderAccountsTests {
         #expect(try await poll(after: 700) == [nil, 14])
     }
 
+    /// A body's rows as `<provider or account>:<used percent, or error>`.
+    private static func summary(_ response: CLILocalHTTPResponse?) throws -> [String] {
+        try Self.rows(#require(response)).map { row in
+            let name = row["accountId"] as? String ?? row["provider"] as? String ?? ""
+            return "\(name):" + ((row["usage"] as? Int).map(String.init) ?? "error")
+        }
+    }
+
+    /// A `/usage?accounts=all` body with one keyed account row and one row without a cache key; nil is an error.
+    private static func body(account: Int?, untagged: Int?) throws -> CLILocalHTTPResponse {
+        func row(_ fields: [String: Any], _ usage: Int?) -> [String: Any] {
+            fields.merging(usage.map { ["usage": $0] } ?? ["error": ["message": "failed"]]) { first, _ in first }
+        }
+        return try CLILocalHTTPResponse(
+            status: .ok,
+            body: JSONSerialization.data(withJSONObject: [
+                row(["provider": "openrouter", "accountId": "a"], account),
+                row(["provider": "zai"], untagged),
+            ]),
+            usageCacheKeys: ["a", nil])
+    }
+
+    @Test
+    func `a failed refresh of an untagged row keeps its last good one while the accounts move on`() async throws {
+        let cache = CLIServeResponseCache()
+        let start = Date(timeIntervalSince1970: 1_790_000_000)
+        func refresh(at seconds: TimeInterval, account: Int?, untagged: Int?) async throws {
+            let response = try Self.body(account: account, untagged: untagged)
+            _ = await cache.completeFetch(
+                response,
+                for: "usage:all:accounts",
+                policy: CLIServeResponseCache.CachePolicy(ttl: 60, staleTTL: 600),
+                now: start.addingTimeInterval(seconds),
+                shouldCache: CodexBarCLI.shouldCacheServeResponse(response))
+        }
+        func stale(at seconds: TimeInterval) async -> CLILocalHTTPResponse? {
+            await cache.staleResponseForRevalidation(
+                for: "usage:all:accounts",
+                staleTTL: 600,
+                now: start.addingTimeInterval(seconds))
+        }
+        try await refresh(at: 0, account: 1, untagged: 1)
+        try await refresh(at: 100, account: 2, untagged: nil)
+        #expect(try await Self.summary(stale(at: 160)) == ["a:2", "zai:1"])
+        // The kept row still ages from its own fetch, so the body expires with it.
+        #expect(await stale(at: 601) == nil)
+        try await refresh(at: 610, account: 3, untagged: nil)
+        #expect(try await Self.summary(stale(at: 670)) == ["a:3", "zai:error"])
+    }
+
+    @Test
+    func `a restored account row keeps its age in the next stale answer`() async throws {
+        let cache = CLIServeResponseCache()
+        let start = Date(timeIntervalSince1970: 1_790_000_000)
+        let policy = CLIServeResponseCache.CachePolicy(ttl: 60, staleTTL: 600)
+        for (seconds, account, untagged) in [(0.0, 1, 1), (590.0, nil, 2)] as [(TimeInterval, Int?, Int?)] {
+            let response = try Self.body(account: account, untagged: untagged)
+            _ = await cache.completeFetch(
+                response,
+                for: "usage:all:accounts",
+                policy: policy,
+                now: start.addingTimeInterval(seconds),
+                shouldCache: CodexBarCLI.shouldCacheServeResponse(response))
+        }
+        let fresh = await cache.staleResponseForRevalidation(
+            for: "usage:all:accounts", staleTTL: 600, now: start.addingTimeInterval(595))
+        #expect(try Self.summary(fresh) == ["a:1", "zai:2"])
+        #expect(await cache.staleResponseForRevalidation(
+            for: "usage:all:accounts", staleTTL: 600, now: start.addingTimeInterval(1180)) == nil)
+    }
+
     @Test
     func `a provider with one account keeps the whole budget`() async throws {
         let only = Self.account(Self.personalID, "Personal")
