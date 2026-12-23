@@ -34,8 +34,11 @@ Run the gates that match what you touched:
    real and blocks the merge.
 3. Swift: this host has no Swift toolchain, so build and test in the container,
    with a filter naming the suites you touched:
-   `podman run --rm --cpus=6 --cpu-shares=128 --security-opt label=disable -v "$PWD:$PWD" -w "$PWD" localhost/codexbar-swift:6.3.3 swift test -j 6 --filter <Suite>`
+   `flock -w 5400 "$HOME/.cache/usagebar-swift.lock" podman run --rm --cpus=6 --cpu-shares=128 --security-opt label=disable -v "$PWD:$PWD" -w "$PWD" localhost/codexbar-swift:6.3.3 swift test -j 6 --filter <Suite>`
    The first build in a worktree is slow; later ones reuse `.build`.
+   Keep the `flock`: the loops on this host share one Swift build slot, so the
+   command may wait for another loop's build before it prints anything. Run it
+   in the background and wait for it; never drop the lock or start a second one.
 
 `make test` and `make check` need macOS tools; CI covers them. A Swift change
 also runs the macOS test jobs there, which take close to an hour. The `ego-zip`
