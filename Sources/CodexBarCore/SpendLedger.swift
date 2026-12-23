@@ -92,7 +92,7 @@ final class SpendLedger {
 private final class ProviderSpend {
     struct Cell {
         /// Rows by sequence number. Sequence order is recording order, which keeps `Double` sums reproducible.
-        var rows: [Int: SpendLedgerEntry] = [:]
+        var rows: [Int: SpendLedgerAmounts] = [:]
         /// `nil` after a row changed, until the next read or save adds the rows up again.
         var totals: CostUsageSpendBucket?
 
@@ -196,7 +196,7 @@ private final class ProviderSpend {
 
     private func upsert(_ row: CostUsageObservedRow) {
         let bucket = CostUsageSpendBucket(observed: row)
-        let entry = SpendLedgerEntry(identity: row.entryID, bucket: bucket)
+        let entry = SpendLedgerAmounts(identity: row.entryID, bucket: bucket)
         if let identity = row.entryID, let held = self.locations[identity] {
             if held.cell == bucket.key {
                 guard self.cells[held.cell]?.rows[held.sequence] != entry else { return }
@@ -212,7 +212,7 @@ private final class ProviderSpend {
         self.hasUnsavedChanges = true
     }
 
-    private func append(_ entry: SpendLedgerEntry, to key: CostUsageSpendBucket.Key) {
+    private func append(_ entry: SpendLedgerAmounts, to key: CostUsageSpendBucket.Key) {
         let sequence = self.nextSequence
         self.nextSequence += 1
         self.cells[key, default: Cell()].rows[sequence] = entry
@@ -255,7 +255,7 @@ private final class ProviderSpend {
             guard let totals = self.totals(for: key), let cell = self.cells[key] else { continue }
             let epochHour = Int(CostUsageSpendBucket.epochHour(of: key.hourStart))
             file.hours[epochHour, default: [:]][key.model] = SpendLedgerFile.Cell(
-                totals: SpendLedgerEntry(identity: nil, bucket: totals),
+                totals: SpendLedgerAmounts(identity: nil, bucket: totals),
                 rows: cell.sequences.compactMap { cell.rows[$0] })
         }
         return file
@@ -268,9 +268,9 @@ private struct SpendLedgerFile: Codable {
     static let currentVersion = 1
 
     struct Cell: Codable {
-        var totals: SpendLedgerEntry
+        var totals: SpendLedgerAmounts
         /// In the order they were first recorded.
-        var rows: [SpendLedgerEntry]
+        var rows: [SpendLedgerAmounts]
     }
 
     var version = Self.currentVersion
@@ -282,7 +282,7 @@ private struct SpendLedgerFile: Codable {
 
 /// One row's contribution, or a cell's totals, which have no identity. The JSON keys are short because a
 /// ledger can hold more than 100k rows.
-private struct SpendLedgerEntry: Codable, Equatable {
+private struct SpendLedgerAmounts: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case identity = "id"
         case costUSD = "c"

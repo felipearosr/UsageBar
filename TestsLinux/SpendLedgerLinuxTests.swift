@@ -124,11 +124,12 @@ struct SpendLedgerLinuxTests {
 
     private static func loadBuckets(
         _ env: SpendBucketTestEnvironment,
+        since: Date? = nil,
         cacheRoot: URL? = nil) throws -> [CostUsageSpendBucket]
     {
         try CostUsageScanner.loadSpendBuckets(
             provider: .codex,
-            since: SpendBucketTestEnvironment.utc(2025, 12, 19, 0),
+            since: since ?? SpendBucketTestEnvironment.utc(2025, 12, 19, 0),
             until: SpendBucketTestEnvironment.utc(2025, 12, 23, 0),
             now: SpendBucketTestEnvironment.utc(2025, 12, 23, 0),
             options: self.options(env, cacheRoot: cacheRoot),
@@ -302,6 +303,22 @@ struct SpendLedgerLinuxTests {
         ledger.record(observed(hours))
         try ledger.record(observed(hours.reversed()), provider: .codex, since: Self.hour(5), until: Self.hour(6))
         #expect(try Self.allBuckets(ledger).map(\.hourStart) == hours)
+    }
+
+    @Test
+    func `a push window after a backfill keeps the older hours in the ledger`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+        try Self.writeSession(env, id: "session-a", startedAt: Self.hour(), events: [
+            CodexEvent(offset: 0, input: 1000, cached: 200, output: 50),
+            CodexEvent(offset: 86400, input: 2500, cached: 900, output: 120),
+        ])
+
+        let backfill = try Self.loadBuckets(env)
+        #expect(try backfill.map(\.hourStart) == [Self.hour(), Self.hour(24)])
+        let push = try Self.loadBuckets(env, since: SpendBucketTestEnvironment.utc(2025, 12, 21, 0))
+        #expect(push == Array(backfill.suffix(1)))
+        #expect(try Self.allBuckets(SpendLedger(cacheRoot: env.cacheRoot)) == backfill)
     }
 
     @Test
