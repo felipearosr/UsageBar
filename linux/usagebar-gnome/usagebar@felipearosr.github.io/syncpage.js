@@ -47,6 +47,7 @@ import {
     runCreate,
     serverSummary,
     settingsArgs,
+    staleStatusNote,
     statusArgs,
     syncVerb,
     timeZoneChoices,
@@ -639,15 +640,17 @@ export class MachineSyncPage {
             }
             for (const listener of this._statusListeners)
                 listener(result.data);
+            const stale = staleStatusNote(result.data);
+            const staleRows = stale ? [new Adw.ActionRow({...stale, use_markup: false})] : [];
             const machines = otherMachines(result.data);
             if (!machines.length) {
-                setRows([new Adw.ActionRow({
+                setRows([...staleRows, new Adw.ActionRow({
                     title: 'No other Machines yet',
                     subtitle: 'Join another Machine with the Pairing Link',
                 })]);
                 return;
             }
-            setRows(machines.map(machine => this._machineRow(machine, load)));
+            setRows([...staleRows, ...machines.map(machine => this._machineRow(machine, load))]);
         };
         refresh.connect('clicked', load);
         load();

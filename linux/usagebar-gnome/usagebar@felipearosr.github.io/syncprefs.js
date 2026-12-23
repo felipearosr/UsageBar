@@ -417,8 +417,17 @@ export function reportingDaySummary(reportingDay) {
 
 // ---------- other Machines ----------
 
-// Rows for retire / forget: every Machine but this one, from a `sync status`
-// payload.
+// What to say when `sync status` answered from its last good read because the
+// Sync Server couldn't be read, or null when the answer is fresh.
+export function staleStatusNote(status) {
+    if (!status?.error)
+        return null;
+    return {
+        title: 'Showing the last synced Machines',
+        subtitle: friendlyError({reason: status.reason, message: status.error}),
+    };
+}
+
 // Rows for the Machine Colors group: every Machine, this one included, in
 // status order with the color the Machines tab gives it.
 export function colorMachines(status, overrides = {}) {
@@ -433,6 +442,8 @@ export function colorMachines(status, overrides = {}) {
     });
 }
 
+// Rows for retire / forget: every Machine but this one, from a `sync status`
+// payload.
 export function otherMachines(status) {
     return (status?.machines ?? [])
         .map((machine, index) => ({machine, index}))
