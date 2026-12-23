@@ -14,4 +14,10 @@ check_machine_sync_vectors() {
   node "${ROOT_DIR}/docs/machine-sync-test-vectors/reference.mjs" --check
 }
 
+# The capability copies must match the CLICapability enum.
+check_capabilities() {
+  python3 "${ROOT_DIR}/linux/usagebar-gnome/tools/gen-capabilities.py" --check
+}
+
 check_machine_sync_vectors
+check_capabilities
