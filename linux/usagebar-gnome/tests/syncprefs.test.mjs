@@ -8,6 +8,8 @@ import {
     cleartextHost,
     createArgs,
     createdText,
+    createLinkArgs,
+    enrollmentLink,
     forgetArgs,
     friendlyError,
     hourLabels,
@@ -18,11 +20,14 @@ import {
     pairArgs,
     pairedText,
     pairStdin,
+    parseEnrollmentLink,
     parseResult,
     pushText,
     redactPairingLinks,
+    refusedLinkArgument,
     renameArgs,
     reportingDaySummary,
+    runCreate,
     serverSummary,
     settingsArgs,
     timeZoneChoices,
@@ -33,6 +38,8 @@ import {needsCliNote} from '../usagebar@felipearosr.github.io/clicompat.js';
 
 const LINK = 'codexbar-sync://sync.example.com/base#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const HTTP_LINK = 'codexbar-sync+http://nas.lan:8080#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const TOKEN = 'Fictional-Token_1.a~b+c/d==';
+const ENROLL_LINK = `codexbar-sync-enroll://sync.example.com/base#${TOKEN}`;
 const EXT = new URL('../usagebar@felipearosr.github.io/', import.meta.url);
 
 function cliError(reason, message) {
@@ -79,9 +86,13 @@ test('the Machine Sync page names, suggests, and preselects no server', () => {
         assert.doesNotMatch(source, /https?:\/\/[a-z0-9]/i);
         assert.doesNotMatch(source, /placeholder/i);
     }
-    // The server field starts empty and is never filled in by the page.
-    assert.doesNotMatch(page, /serverRow\.text\s*=/);
-    assert.doesNotMatch(page, /Sync Server URL'[^)]*text:/);
+    // The server field starts empty, and the page fills it in only from the
+    // Enrollment Link the user pasted there.
+    assert.deepEqual(page.match(/serverRow\.text\s*=[^=].*/g), ['serverRow.text = link.server;']);
+    assert.match(page, /const link = parseEnrollmentLink\(serverRow\.text\);/);
+    assert.doesNotMatch(page, /serverRow\.set_text|serverRow\.set_property/);
+    assert.match(page, /title: 'Sync Server URL or Enrollment Link',/);
+    assert.doesNotMatch(page, /Sync Server URL[^']*'[^)]*text:/);
 });
 
 // ---------- invocations ----------
@@ -100,6 +111,65 @@ test('the Pairing Link goes on stdin, never in argv', () => {
     assert.ok(!args.join(' ').includes('codexbar-sync'));
     assert.deepEqual(pairArgs({allowCleartext: true}), ['sync', 'pair', '-', '--yes', '--json-only']);
     assert.equal(pairStdin(`  ${LINK}\n`), `${LINK}\n`);
+});
+
+// Runs `runCreate` against canned answers and returns the calls it made.
+async function creating(options, ...answers) {
+    const calls = [];
+    const result = await runCreate(async (args, stdin) => {
+        calls.push({args, stdin});
+        return answers[calls.length - 1];
+    }, options);
+    return {calls, result};
+}
+
+test('creating with a token sends it on stdin, never in argv', async () => {
+    assert.deepEqual(createLinkArgs(), ['sync', 'create', '-', '--json-only']);
+    const ok = {ok: true, data: {}};
+    const {calls, result} = await creating(
+        {server: ' http://nas:8787/ ', token: ` ${TOKEN} `, name: ' desk ', allowCleartext: true}, ok);
+    assert.equal(result, ok);
+    assert.deepEqual(calls, [{
+        args: ['sync', 'create', '-', '--name', 'desk', '--yes', '--json-only'],
+        stdin: `codexbar-sync-enroll+http://nas:8787/#${TOKEN}\n`,
+    }]);
+});
+
+test('creating without a token, or with one no link can carry, uses the flags', async () => {
+    const ok = {ok: true, data: {}};
+    const plain = await creating({server: 'https://s.test', token: ' '}, ok);
+    assert.deepEqual(plain.calls,
+        [{args: ['sync', 'create', '--server', 'https://s.test', '--json-only'], stdin: null}]);
+    const odd = await creating({server: 'https://s.test', token: 'a%b'}, ok);
+    assert.deepEqual(odd.calls, [{
+        args: ['sync', 'create', '--server', 'https://s.test', '--token', 'a%b', '--json-only'],
+        stdin: null,
+    }]);
+});
+
+test('only an older CLI refusing the argument gets a second try with the flags', async () => {
+    const options = {server: 'https://s.test', token: TOKEN};
+    const refused = parseResult({success: false, stdout: cliError(undefined, 'Unexpected argument: -')});
+    assert.equal(refusedLinkArgument(refused), true);
+    const ok = {ok: true, data: {}};
+    const retried = await creating(options, refused, ok);
+    assert.equal(retried.result, ok);
+    assert.deepEqual(retried.calls.map(call => call.args), [createLinkArgs(options), createArgs(options)]);
+    // Never more than once.
+    const twice = await creating(options, refused, refused);
+    assert.equal(twice.calls.length, 2);
+
+    // The token is single-use: any other failure is final.
+    for (const failure of [
+        {ok: false, reason: 'network', message: 'offline'},
+        {ok: false, reason: 'enrollment_used', message: 'unexpected argument'},
+        {ok: false, reason: null, message: ''},
+        {ok: false, reason: null, message: 'Something else'},
+    ]) {
+        const {calls, result} = await creating(options, failure);
+        assert.equal(calls.length, 1);
+        assert.equal(result, failure);
+    }
 });
 
 test('destructive actions carry --yes because the page asked first', () => {
@@ -122,6 +192,64 @@ test('cleartext host comes from http links only', () => {
     assert.equal(cleartextHost('codexbar-sync+http://[fd00::1]:80#k'), '[fd00::1]');
     assert.equal(cleartextHost(LINK), null);
     assert.equal(cleartextHost('garbage'), null);
+});
+
+// ---------- Enrollment Links ----------
+
+test('parses every Enrollment Link test vector', () => {
+    const {enrollmentLinks} = JSON.parse(readFileSync(
+        new URL('../../../docs/machine-sync-test-vectors/vectors.json', import.meta.url), 'utf8'));
+    for (const {description, link, result} of enrollmentLinks.valid) {
+        assert.deepEqual(parseEnrollmentLink(` ${link}\n`),
+            {server: result.baseURL, token: result.token}, description);
+    }
+    const reasons = {
+        is_pairing_link: 'is_pairing_link',
+        unsupported_scheme: 'invalid_enrollment_link',
+        missing_token: 'invalid_enrollment_link',
+        invalid_token: 'invalid_enrollment_link',
+        missing_host: 'invalid_address',
+        invalid_host: 'invalid_address',
+        invalid_port: 'invalid_address',
+        unexpected_query: 'invalid_address',
+    };
+    for (const {description, link, error} of enrollmentLinks.invalid) {
+        assert.ok(reasons[error], `unknown vector error ${error}`);
+        const expected = link.startsWith('https:') ? null : {reason: reasons[error]};
+        assert.deepEqual(parseEnrollmentLink(link), expected, description);
+    }
+});
+
+test('anything with a Machine Sync scheme is never taken for a server URL', () => {
+    for (const text of ['codexbar-sync:', 'codexbar-sync:/sync.example.com#key', 'CODEXBAR-SYNC-ENROLL:x',
+        'codexbar-sync-other://sync.example.com#key', 'codexbar-sync+https://sync.example.com#key'])
+        assert.deepEqual(parseEnrollmentLink(text), {reason: 'invalid_enrollment_link'}, text);
+    for (const text of [LINK, HTTP_LINK, LINK.toUpperCase(), 'codexbar-sync://'])
+        assert.deepEqual(parseEnrollmentLink(text), {reason: 'is_pairing_link'}, text);
+    for (const text of ['', null, 'https://s.test', 'codexbar-sync', 'codexbar-sync.example.com/base'])
+        assert.equal(parseEnrollmentLink(text), null, String(text));
+});
+
+test('an Enrollment Link is built only when it parses back to the same token', () => {
+    const server = 'https://sync.example.com/base';
+    assert.equal(enrollmentLink({server, token: TOKEN}), ENROLL_LINK);
+    assert.equal(enrollmentLink({server: 'HTTP://[fd00::1]:80', token: 't'}),
+        'codexbar-sync-enroll+http://[fd00::1]:80#t');
+    for (const token of ['', ' ', 'a b', 'a#b', 'a%2Db', 'é'])
+        assert.equal(enrollmentLink({server, token}), null, token);
+    for (const bad of ['', 'sync.example.com', 'https://s.test?x=1', 'https://s.test#x', 'https://s.test:0'])
+        assert.equal(enrollmentLink({server: bad, token: TOKEN}), null, bad);
+});
+
+test('a wrong or damaged link reads as plain language', () => {
+    const pairing = friendlyError(parseEnrollmentLink(LINK));
+    assert.match(pairing, /is a Pairing Link/);
+    assert.match(pairing, /already exists/);
+    assert.match(pairing, /“Join a Sync Group” below/);
+    assert.match(pairing, /Enrollment Link/);
+    const damaged = friendlyError(parseEnrollmentLink('codexbar-sync-enroll://sync.example.com'));
+    assert.match(damaged, /incomplete or damaged/);
+    assert.match(damaged, /whole link again, including the part after “#”/);
 });
 
 // ---------- answers ----------
@@ -179,6 +307,14 @@ test('Pairing Links are redacted from every error and status text', () => {
     assert.ok(!friendlyError({message: `oops ${LINK}`}).includes('codexbar-sync'));
     assert.ok(!createdText({server: 'https://s.test', pushError: `x ${LINK}`}).includes('codexbar-sync'));
     assert.ok(!pairedText({pushError: `x ${LINK}`}).includes('codexbar-sync'));
+});
+
+test('Enrollment Links are redacted under their own name', () => {
+    assert.equal(redactPairingLinks(`bad ${ENROLL_LINK} and ${LINK} here`),
+        'bad [Enrollment Link] and [Pairing Link] here');
+    assert.equal(redactPairingLinks(`codexbar-sync-enroll+http://nas:80#${TOKEN}`), '[Enrollment Link]');
+    assert.equal(redactPairingLinks(ENROLL_LINK.toUpperCase()), '[Enrollment Link]');
+    assert.ok(!friendlyError({message: `oops ${ENROLL_LINK}`}).includes(TOKEN));
 });
 
 test('Machine Sync prefs code never logs', () => {
