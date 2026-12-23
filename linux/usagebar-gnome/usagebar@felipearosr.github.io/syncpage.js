@@ -9,7 +9,6 @@
 
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
-import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
@@ -37,7 +36,6 @@ import {
     pairArgs,
     pairedText,
     pairStdin,
-    parseResult,
     pushArgs,
     pushText,
     RECOVERY_GUIDANCE,
@@ -47,6 +45,7 @@ import {
     serverSummary,
     settingsArgs,
     statusArgs,
+    syncVerb,
     timeZoneChoices,
     tokenField,
 } from './syncprefs.js';
@@ -59,31 +58,6 @@ function buttonRow(props) {
     if (Adw.ButtonRow)
         return new Adw.ButtonRow(props);
     return new Adw.ActionRow({...props, activatable: true});
-}
-
-// Runs `binary args…` and resolves with syncprefs.parseResult's shape. stdin
-// is always a pipe (closed when `stdin` is null) so nothing can prompt.
-// stderr is read only to recognise a CLI without `codexbar sync`.
-export function runSync(binary, args, stdin = null) {
-    return new Promise(resolve => {
-        let proc;
-        try {
-            proc = Gio.Subprocess.new([binary, ...args],
-                Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE |
-                Gio.SubprocessFlags.STDERR_PIPE);
-        } catch (e) {
-            resolve({ok: false, reason: null, message: e.message});
-            return;
-        }
-        proc.communicate_utf8_async(stdin, null, (p, res) => {
-            try {
-                const [, stdout, stderr] = p.communicate_utf8_finish(res);
-                resolve(parseResult({success: p.get_successful(), stdout, stderr}));
-            } catch (e) {
-                resolve({ok: false, reason: null, message: e.message});
-            }
-        });
-    });
 }
 
 function zoneTab() {
@@ -103,9 +77,9 @@ function copyText(widget, text) {
 }
 
 export class MachineSyncPage {
-    constructor(window, binary, settings = null) {
+    constructor(window, cli, settings = null) {
         this._window = window;
-        this._binary = binary;
+        this._cli = cli;
         this._gsettings = settings; // extension GSettings (machine colors)
         this._statusListeners = [];
         this._groups = [];
@@ -114,6 +88,12 @@ export class MachineSyncPage {
         this.page = new Adw.PreferencesPage({
             title: 'Machine Sync',
             icon_name: 'usagebar-machines-symbolic',
+        });
+        // Closing the window cancels the reads still running (prefs.js): their
+        // answers must not open a dialog on it.
+        window.connect('close-request', () => {
+            this._alive = false;
+            return false;
         });
         this.page.connect('destroy', () => {
             this._alive = false;
@@ -128,7 +108,7 @@ export class MachineSyncPage {
     // ---------- plumbing ----------
 
     _run(args, stdin = null) {
-        return runSync(this._binary, args, stdin);
+        return this._cli.run(syncVerb(args, stdin));
     }
 
     _setGroups(groups) {
@@ -221,7 +201,7 @@ export class MachineSyncPage {
     // ---------- state ----------
 
     async reload() {
-        if (!this._binary) {
+        if (!this._cli.binary) {
             this._setGroups([new Adw.PreferencesGroup({
                 title: 'Machine Sync',
                 description: 'codexbar CLI not found — install it to use Machine Sync.',
