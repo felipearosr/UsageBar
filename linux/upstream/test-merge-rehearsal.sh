@@ -2,8 +2,8 @@
 # Tests merge-rehearsal.sh against a throwaway repo with an "upstream" and a
 # shellcheck disable=SC2016  # Backticks in single quotes are Markdown, not command substitution.
 # "fork" branch: clean merge, a content conflict on an allowlisted hook, a
-# modify/delete conflict, the rendered report, and the macOS-only test drift
-# check with its warn status.
+# modify/delete conflict, the rendered report, a malformed allowlist, a lone
+# copy of the script, and the macOS-only test drift check with its warn status.
 
 set -euo pipefail
 
@@ -49,7 +49,7 @@ printf 'a\nB-fork\nc\n' > Hook.swift
 printf 'keep-fork\n' > Doomed.swift
 printf 'top-fork\nmiddle\nbottom\n' > Shared.swift
 mkdir -p linux/upstream
-printf '# path\tfeature\nHook.swift\tMachine Sync\n' > linux/upstream/hook-allowlist.tsv
+printf '# path\tfeature\tbudget\nHook.swift\tMachine Sync\t1\n' > linux/upstream/hook-allowlist.tsv
 g add -A
 g commit -qm "feat(sync): fork hook"
 fork_main="$(git rev-parse HEAD)"
@@ -123,7 +123,44 @@ if "$SCRIPT" merge v0.2.0 "$WORK/dirty" 2>/dev/null; then
   fail "merge should refuse a dirty tree"
 fi
 
-# 4. macOS-only test drift (drift) and the warn status.
+g checkout -q -- Hook.swift
+
+# 4. A malformed allowlist stops the merge before it starts.
+g reset -q --hard "$fork_main"
+printf 'Shared.swift\tNo budget\n' >> linux/upstream/hook-allowlist.tsv
+g commit -qam "malformed allowlist"
+before="$(git rev-parse HEAD)"
+rc=0
+"$SCRIPT" merge v0.2.0 "$WORK/malformed" 2> "$WORK/malformed.err" || rc=$?
+[[ "$rc" == 2 ]] || fail "malformed allowlist should exit 2, got $rc"
+expect_contains "$WORK/malformed.err" "linux/upstream/hook-allowlist.tsv:3: want <path><TAB><fork feature><TAB><budget>"
+[[ "$(git rev-parse HEAD)" == "$before" ]] || fail "malformed allowlist moved HEAD"
+[[ -z "$(git status --porcelain)" ]] || fail "malformed allowlist changed the tree"
+
+# 5. A copy of the script alone (as CI runs it) uses the parser of the repo it runs in.
+g reset -q --hard "$fork_main"
+mkdir -p "$WORK/lone"
+cp "$SCRIPT" "$WORK/lone/merge-rehearsal.sh"
+rc=0
+"$WORK/lone/merge-rehearsal.sh" merge v0.2.0 "$WORK/no-parser" 2> "$WORK/no-parser.err" || rc=$?
+[[ "$rc" == 2 ]] || fail "a missing parser should exit 2, got $rc"
+expect_contains "$WORK/no-parser.err" "parse-allowlist.sh is neither beside this script nor in"
+[[ "$(git rev-parse HEAD)" == "$fork_main" ]] || fail "a missing parser moved HEAD"
+cp "$(dirname "$SCRIPT")/parse-allowlist.sh" linux/upstream/
+g add -A
+g commit -qm "add the parser"
+"$WORK/lone/merge-rehearsal.sh" merge v0.2.0 "$WORK/lone-out" || fail "lone copy exited non-zero"
+expect_contains "$WORK/lone-out/conflicts.tsv" $'Hook.swift\tUU\t1\tMachine Sync\t'
+expect_contains "$WORK/lone-out/conflicts.tsv" $'Doomed.swift\tUD\t0\tNOT ALLOWLISTED\t'
+
+# Without an allowlist the merge still runs and says so.
+g reset -q --hard "$fork_main"
+g rm -q linux/upstream/hook-allowlist.tsv
+g commit -qm "drop the allowlist"
+"$SCRIPT" merge v0.2.0 "$WORK/no-allowlist" || fail "merge without an allowlist exited non-zero"
+expect_contains "$WORK/no-allowlist/conflicts.tsv" $'Hook.swift\tUU\t1\t(no allowlist yet)\t'
+
+# 6. macOS-only test drift (drift) and the warn status.
 drift_repo="$WORK/drift-repo"
 mkdir -p "$drift_repo"
 cd "$drift_repo"
