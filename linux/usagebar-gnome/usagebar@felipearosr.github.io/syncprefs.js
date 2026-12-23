@@ -6,6 +6,7 @@
 // in argv, and nothing here returns it inside an error or status string.
 
 import {isUnknownCommand, needsCliNote} from './clicompat.js';
+import {jsonIn} from './clirunner.js';
 import {machineColor} from './machinesync.js';
 
 // The CLI prints only JSON on stdout with this flag, errors included.
@@ -107,18 +108,9 @@ export const CLI_WITHOUT_SYNC = 'cli_without_sync';
 // [{"provider":"cli","error":{"message","reason",…}}] on stdout; stderr is
 // only read to recognise a CLI without the `sync` command.
 export function parseResult({success, stdout = '', stderr = ''}) {
-    const text = String(stdout ?? '').trim();
-    const start = text.search(/[[{]/);
-    let data = null;
-    if (start >= 0) {
-        try {
-            data = JSON.parse(text.slice(start));
-        } catch {
-            data = null;
-        }
-    }
+    const data = jsonIn(stdout);
     const error = Array.isArray(data) ? data.find(entry => entry?.error)?.error : null;
-    if (success && data && !error)
+    if (success && data && typeof data === 'object' && !error)
         return {ok: true, data};
     if (isUnknownCommand(error?.message) || (!error && isUnknownCommand(stderr)))
         return {ok: false, reason: CLI_WITHOUT_SYNC, message: ''};
@@ -126,6 +118,40 @@ export function parseResult({success, stdout = '', stderr = ''}) {
         ok: false,
         reason: error?.reason ?? null,
         message: redactPairingLinks(error?.message ?? ''),
+    };
+}
+
+// ---------- verbs for clirunner.js ----------
+
+// How long a read may take, or null for a command that changes something.
+function readTimeoutSecs([, command, ...flags]) {
+    switch (command) {
+    case 'info':
+    case 'link':
+        return 60;
+    case 'status':
+        return 120;
+    case 'settings':
+        return flags.includes('--timezone') || flags.includes('--day-start') ? null : 60;
+    default:
+        return null;
+    }
+}
+
+// A runner verb for any of the args builders above. It resolves with
+// parseResult's shape, also when the CLI couldn't be run at all.
+export function syncVerb(args, stdin = null) {
+    const timeoutSecs = readTimeoutSecs(args);
+    return {
+        args,
+        stdin,
+        // Writes get no timeout: killing `sync create` after the server
+        // accepted it would lose the only copy of the group's key.
+        timeoutSecs,
+        write: timeoutSecs === null,
+        parse: ({ok, stdout, stderr, failure, message}) => failure
+            ? {ok: false, reason: null, message}
+            : parseResult({success: ok, stdout, stderr}),
     };
 }
 

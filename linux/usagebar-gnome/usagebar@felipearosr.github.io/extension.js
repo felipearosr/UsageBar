@@ -120,7 +120,8 @@ import {
     logoPackDir,
     logoPackVersion,
 } from './logoinstall.js';
-import {findCodexbar, withClaudeOAuth} from './cli.js';
+import {providersVerb, readCliVersion, setEnabledVerb, withClaudeOAuth} from './cli.js';
+import {createCliRunner, findBinary} from './cliprocess.js';
 import {featureState, syncProbeFromHttpStatus} from './clicompat.js';
 import {
     REPLACES_CURRENT_NOTE,
@@ -1122,15 +1123,6 @@ function buildModelLegend(points, colors, onHoverChange) {
 
 // ---------- serve supervisor ----------
 
-function findBinary() {
-    return findCodexbar({
-        getenv: name => GLib.getenv(name),
-        isExecutable: file => GLib.file_test(file, GLib.FileTest.IS_EXECUTABLE),
-        findInPath: name => GLib.find_program_in_path(name),
-        home: GLib.get_home_dir(),
-    });
-}
-
 // Provider CLIs (codex, claude, ...) often live outside GNOME Shell's PATH.
 function findLoginBinary(name) {
     const inPath = GLib.find_program_in_path(name);
@@ -1179,21 +1171,6 @@ function runAsync(argv, cancellable) {
             }
         });
     });
-}
-
-// The CLI's version sits in a VERSION file beside the binary (the release
-// tarball layout); `codexbar --version` reads the same file.
-function cliVersion(binary) {
-    try {
-        const real = GLib.canonicalize_filename(binary, null);
-        const target = GLib.file_test(real, GLib.FileTest.IS_SYMLINK)
-            ? GLib.build_filenamev([GLib.path_get_dirname(real), GLib.file_read_link(real)])
-            : real;
-        const [, bytes] = GLib.file_get_contents(`${GLib.path_get_dirname(target)}/VERSION`);
-        return new TextDecoder().decode(bytes).trim() || null;
-    } catch {
-        return null;
-    }
 }
 
 // ---------- provider marks ----------
@@ -1864,6 +1841,7 @@ export default class UsageBarExtension extends Extension {
         this._statusTransport = statusTransport;
         this._statusPages = new StatusPages((request, cb) => statusTransport.send(request, cb));
         this._cancellable = new Gio.Cancellable();
+        this._cli = createCliRunner({find: () => this._smokeNoCli ? null : findBinary()});
         this._renderScheduler = new RenderScheduler(
             callback => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 callback();
@@ -2047,7 +2025,7 @@ export default class UsageBarExtension extends Extension {
         this._uiSmoke = Boolean(uiSmokeResult);
         this._smokeInstaller = uiSmokeResult ? GLib.getenv('USAGEBAR_UI_SMOKE_UV') : null;
 
-        const binary = this._findBinary();
+        const binary = this._cli.binary;
         if (binary)
             this._startCli(binary);
         else
@@ -2062,10 +2040,6 @@ export default class UsageBarExtension extends Extension {
             }
             return GLib.SOURCE_CONTINUE;
         });
-    }
-
-    _findBinary() {
-        return this._smokeNoCli ? null : findBinary();
     }
 
     // No CLI yet: the popover shows the install empty state, and every
@@ -2092,7 +2066,7 @@ export default class UsageBarExtension extends Extension {
     _checkForCli() {
         if (!this._cliMissing)
             return;
-        const binary = this._findBinary();
+        const binary = this._cli.binary;
         if (!binary) {
             this._scheduleCliCheck();
             return;
@@ -2109,8 +2083,8 @@ export default class UsageBarExtension extends Extension {
     _startCli(binary) {
         const generation = this._generation;
         this._binary = binary;
-        this._loadDisplayNames(binary);
-        this._bootstrapProviders(binary);
+        this._loadDisplayNames();
+        this._bootstrapProviders();
 
         // Refetch when the CLI config changes — prefs toggles, terminal
         // `codexbar config enable`, hand edits alike. Serve re-reads the
@@ -2130,7 +2104,7 @@ export default class UsageBarExtension extends Extension {
                         this._configDebounceId = 0;
                         if (generation !== this._generation || !this._indicator)
                             return GLib.SOURCE_REMOVE;
-                        this._loadDisplayNames(this._binary);
+                        this._loadDisplayNames();
                         this._claudeSwapConfigChanged();
                         this._fetchUsage();
                         return GLib.SOURCE_REMOVE;
@@ -2277,6 +2251,8 @@ export default class UsageBarExtension extends Extension {
         this._stopTerminalWatches();
         this._cancellable?.cancel();
         this._cancellable = null;
+        this._cli?.close();
+        this._cli = null;
         this._serve?.close();
         this._serve = null;
         this._serveTransport?.close();
@@ -2352,13 +2328,20 @@ export default class UsageBarExtension extends Extension {
                 this._aboutDialog = null;
         });
         const version = this.metadata['version-name'] ?? 'dev';
-        const cli = this._binary ? cliVersion(this._binary) ?? 'unknown' : 'not found';
-        dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
+        const describe = cli => `Version ${version} · codexbar CLI ${cli}\n\n` +
+            'AI coding-provider usage limits in the GNOME panel. ' +
+            'Linux port of CodexBar by Peter Steinberger.';
+        const content = new Dialog.MessageDialogContent({
             title: 'UsageBar',
-            description: `Version ${version} · codexbar CLI ${cli}\n\n` +
-                'AI coding-provider usage limits in the GNOME panel. ' +
-                'Linux port of CodexBar by Peter Steinberger.',
-        }));
+            description: describe(this._binary ? '…' : 'not found'),
+        });
+        dialog.contentLayout.add_child(content);
+        if (this._binary) {
+            readCliVersion(this._cli).then(found => {
+                if (this._aboutDialog === dialog)
+                    content.description = describe(found ?? 'unknown');
+            });
+        }
         const link = (label, url) => ({
             label,
             action: () => {
@@ -2383,8 +2366,9 @@ export default class UsageBarExtension extends Extension {
     // in to, and give claude the OAuth source it needs on Linux (the CLI's
     // default source drops per-model limits and the plan badge). Runs once;
     // an existing config keeps its provider choices.
-    async _bootstrapProviders(binary) {
+    async _bootstrapProviders() {
         const settings = this._settings;
+        const cli = this._cli;
         if (settings.get_boolean('providers-bootstrapped'))
             return;
         const home = GLib.get_home_dir();
@@ -2397,8 +2381,11 @@ export default class UsageBarExtension extends Extension {
         try {
             if (!GLib.file_test(configPath, GLib.FileTest.EXISTS)) {
                 for (const [provider, path] of Object.entries(credentials)) {
-                    if (GLib.file_test(path, GLib.FileTest.EXISTS))
-                        await runAsync([binary, 'config', 'enable', '--provider', provider]);
+                    if (!GLib.file_test(path, GLib.FileTest.EXISTS))
+                        continue;
+                    const result = await cli.run(setEnabledVerb(provider, true));
+                    if (!result.ok)
+                        throw new Error(result.message);
                 }
             }
             if (GLib.file_test(configPath, GLib.FileTest.EXISTS)) {
@@ -2417,34 +2404,22 @@ export default class UsageBarExtension extends Extension {
         }
     }
 
-    _loadDisplayNames(binary) {
+    async _loadDisplayNames() {
         const generation = this._generation;
-        try {
-            const proc = Gio.Subprocess.new(
-                [binary, 'config', 'providers', '--format', 'json'],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-            proc.communicate_utf8_async(null, this._cancellable, (p, res) => {
-                try {
-                    if (generation !== this._generation || !this._indicator)
-                        return;
-                    const [, out] = p.communicate_utf8_finish(res);
-                    let changed = false;
-                    for (const entry of JSON.parse(out)) {
-                        if (entry.displayName && this._names[entry.provider] !== entry.displayName) {
-                            this._names[entry.provider] = entry.displayName;
-                            changed = true;
-                        }
-                    }
-                    if (changed)
-                        this._namesVersion++;
-                    this._requestRender();
-                } catch {
-                    // cosmetic only — fall back to capitalized ids
-                }
-            });
-        } catch {
-            // ignore
+        const entries = await this._cli.run(providersVerb());
+        // Names are cosmetic: without a list, ids are shown capitalized.
+        if (!entries || generation !== this._generation || !this._indicator)
+            return;
+        let changed = false;
+        for (const entry of entries) {
+            if (entry?.displayName && this._names[entry.provider] !== entry.displayName) {
+                this._names[entry.provider] = entry.displayName;
+                changed = true;
+            }
         }
+        if (changed)
+            this._namesVersion++;
+        this._requestRender();
     }
 
     // ----- Machine Sync -----
@@ -8536,7 +8511,7 @@ export default class UsageBarExtension extends Extension {
     }
 
     _openClaudeSwapAddHelper() {
-        const argv = addHelperArgv(this._binary ?? findBinary());
+        const argv = addHelperArgv(this._cli.binary);
         if (!argv) {
             this._notify('UsageBar', 'The UsageBar CLI wasn’t found, so the Claude add helper can’t start.');
             return;

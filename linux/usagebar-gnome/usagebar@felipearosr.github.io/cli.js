@@ -1,5 +1,6 @@
 // The codexbar CLI the extension drives: where it is looked up, how its
-// version is read, and the first-run provider setup. The extension never
+// version is read, the first-run provider setup, and the commands
+// clirunner.js runs. The extension never
 // installs or updates the CLI; the user installs it (onboarding.js's
 // INSTALL_URL links to the instructions).
 // Dependency-free so the Node tests can exercise it without GJS.
@@ -62,4 +63,59 @@ export function withClaudeOAuth(config) {
     const next = providers.slice();
     next[index] = {...providers[index], source: 'oauth'};
     return {...config, providers: next};
+}
+
+// ---------- verbs for clirunner.js ----------
+
+// The provider list as the CLI prints it, or null when it isn't a list.
+export function providersVerb() {
+    return {
+        args: ['config', 'providers', '--format', 'json'],
+        parse: ({json}) => Array.isArray(json) ? json : null,
+    };
+}
+
+export function setEnabledVerb(provider, enabled) {
+    return {args: ['config', enabled ? 'enable' : 'disable', '--provider', provider], write: true};
+}
+
+// Which source the CLI actually used for a provider, and its error if any.
+// failure is set when the CLI never answered, which says nothing about either.
+export function usageVerb(provider) {
+    return {
+        args: ['usage', '--provider', provider, '--json'],
+        timeoutSecs: 120,
+        parse: ({json, failure}) => {
+            const row = Array.isArray(json) ? json[0] : null;
+            return {
+                source: row?.source ?? null,
+                error: row?.error?.message ?? (typeof row?.error === 'string' ? row.error : null),
+                failure,
+            };
+        },
+    };
+}
+
+export function versionJsonVerb() {
+    return {args: ['--version', '--json'], timeoutSecs: 20};
+}
+
+export function versionTextVerb() {
+    return {args: ['--version'], timeoutSecs: 20};
+}
+
+// The installed CLI's version, or null. An older or upstream CLI prints plain
+// text for the JSON form or fails on it, so the text form is asked next.
+export async function readCliVersion(runner) {
+    const result = await runner.run(versionJsonVerb());
+    const version = typeof result.json?.version === 'string' ? parseCliVersion(result.json.version) : null;
+    if (version)
+        return version;
+    // Asking again can't help without a CLI or after close().
+    if (result.failure === 'missing' || result.failure === 'cancelled')
+        return null;
+    const text = await runner.run(versionTextVerb());
+    const found = text.ok ? parseCliVersion(text.stdout) : null;
+    // A local build without a VERSION file prints only its name.
+    return /\d/.test(found ?? '') ? found : null;
 }

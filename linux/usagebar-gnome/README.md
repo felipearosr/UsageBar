@@ -205,6 +205,12 @@ download as its last pass, clicking Not now and then Download.
   and typed errors, over an injected transport. Tested in
   `tests/serveclient.test.mjs`. `httptransport.js` is that transport over
   Soup 3.
+- `usagebar@felipearosr.github.io/clirunner.js`: the only way the extension
+  and Settings run a single CLI command, apart from those opened in a
+  terminal: takes a verb (arguments, timeout,
+  parser), never rejects, one result shape. The verbs are in `cli.js` and, for
+  `codexbar sync`, `syncprefs.js`. Tested in `tests/clirunner.test.mjs`.
+  `cliprocess.js` is its `Gio.Subprocess` side and finds the CLI.
 - `usagebar@felipearosr.github.io/statusfeeds.js`: provider status pages,
   their parsing and a fetcher with its own connections. Tested in
   `tests/statusfeeds.test.mjs`.

@@ -35,10 +35,11 @@ import {PROVIDER_META} from './providermeta.js';
 import {moveProviderOrder, resolveProviderOrder} from './renderstate.js';
 import {scopeOf, setScope} from './statusscopes.js';
 import {INSTALL_URL} from './onboarding.js';
-import {MachineSyncPage, runSync} from './syncpage.js';
-import {CLI_WITHOUT_SYNC, settingsArgs} from './syncprefs.js';
+import {MachineSyncPage} from './syncpage.js';
+import {CLI_WITHOUT_SYNC, settingsArgs, syncVerb} from './syncprefs.js';
 import {featureState, supportSummary} from './clicompat.js';
-import {findCodexbar, parseCliVersion} from './cli.js';
+import {providersVerb, readCliVersion, setEnabledVerb, usageVerb} from './cli.js';
+import {createCliRunner} from './cliprocess.js';
 import {FRESH_MS, feedOriginLabel, forwardSnippet} from './statuslinefeed.js';
 import {
     readFeedStatus,
@@ -55,19 +56,10 @@ import {
     removeLogoPack,
 } from './logoinstall.js';
 
-// Same lookup as the extension, so Settings names the CLI it runs.
-function findBinary() {
-    return findCodexbar({
-        getenv: name => GLib.getenv(name),
-        isExecutable: file => GLib.file_test(file, GLib.FileTest.IS_EXECUTABLE),
-        findInPath: name => GLib.find_program_in_path(name),
-        home: GLib.get_home_dir(),
-    });
-}
-
 // Read-only row: the resolved codexbar path, the version it reports, and
 // whether it has every fork-only feature UsageBar uses.
-function cliRow(binary) {
+function cliRow(cli) {
+    const binary = cli.binary;
     const row = new Adw.ActionRow({
         title: 'CLI',
         subtitle: binary ? `${binary} · checking version…` : 'not found',
@@ -81,32 +73,25 @@ function cliRow(binary) {
     row.add_suffix(link);
     if (!binary)
         return row;
+    let alive = true;
+    row.connect('destroy', () => {
+        alive = false;
+    });
     let version = 'version unknown';
     let features = supportSummary({machineSync: featureState('machineSync')});
     const show = () => {
-        row.subtitle = `${binary} · ${version} · ${features}`;
+        if (alive)
+            row.subtitle = `${binary} · ${version} · ${features}`;
     };
     show();
-    try {
-        const proc = Gio.Subprocess.new([binary, '--version'],
-            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-        proc.communicate_utf8_async(null, null, (p, res) => {
-            try {
-                const [, out] = p.communicate_utf8_finish(res);
-                const parsed = parseCliVersion(out);
-                if (parsed)
-                    version = `version ${parsed}`;
-            } catch {
-                // reported as unknown
-            }
-            show();
-        });
-    } catch {
-        // reported as unknown
-    }
+    readCliVersion(cli).then(found => {
+        if (found)
+            version = `version ${found}`;
+        show();
+    });
     // No capability report from the CLI yet: a CLI without `codexbar sync`
     // answers this local settings read with "Unknown command".
-    runSync(binary, settingsArgs()).then(result => {
+    cli.run(syncVerb(settingsArgs())).then(result => {
         const probe = result.ok ? true : result.reason === CLI_WITHOUT_SYNC ? false : null;
         features = probe === null ? 'couldn’t check Machine Sync'
             : supportSummary({machineSync: featureState('machineSync', {probe})});
@@ -115,31 +100,23 @@ function cliRow(binary) {
     return row;
 }
 
-// Every provider the CLI knows, enabled state included. Falls back to the
-// two bootstrap providers when the CLI is missing (the Providers page is
-// then read-only anyway).
-function allProviders() {
-    const fallback = [
-        {id: 'codex', name: 'Codex', enabled: true},
-        {id: 'claude', name: 'Claude', enabled: true},
-    ];
-    const binary = findBinary();
-    if (!binary)
-        return {binary, providers: fallback};
-    try {
-        const proc = Gio.Subprocess.new(
-            [binary, 'config', 'providers', '--format', 'json'],
-            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-        const [, out] = proc.communicate_utf8(null, null);
-        const list = JSON.parse(out).map(p => ({
+// Every provider the CLI knows, enabled state included. Without a list, `known`
+// is false and the two bootstrap providers stand in: their enabled state is a
+// guess, so their switches must not work.
+async function allProviders(cli) {
+    const list = (await cli.run(providersVerb()) ?? [])
+        .filter(p => typeof p?.provider === 'string')
+        .map(p => ({
             id: p.provider,
             name: p.displayName ?? PROVIDER_META[p.provider]?.name ?? p.provider,
             enabled: !!p.enabled,
         }));
-        return {binary, providers: list.length ? list : fallback};
-    } catch {
-        return {binary, providers: fallback};
-    }
+    if (list.length)
+        return {known: true, providers: list};
+    return {known: false, providers: [
+        {id: 'codex', name: 'Codex', enabled: true},
+        {id: 'claude', name: 'Claude', enabled: true},
+    ]};
 }
 
 // Which slice of the public status page the popover's incident-history
@@ -641,28 +618,6 @@ function writeCookie(id, header) {
     GLib.chmod(configPath(), 0o600);
 }
 
-// Which source the CLI actually used: "web" means the cookie worked; auto
-// mode falls back to "local" estimates when it's missing or rejected.
-function checkSource(binary, id, cb) {
-    try {
-        const proc = Gio.Subprocess.new(
-            [binary, 'usage', '--provider', id, '--json'],
-            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-        proc.communicate_utf8_async(null, null, (p, res) => {
-            try {
-                const [, out] = p.communicate_utf8_finish(res);
-                const row = JSON.parse(out.slice(out.indexOf('[')))[0];
-                const error = row?.error?.message ?? (typeof row?.error === 'string' ? row.error : null);
-                cb(row?.source ?? null, error);
-            } catch {
-                cb(null, null);
-            }
-        });
-    } catch {
-        cb(null, null);
-    }
-}
-
 const LOGO_ACTION_LABELS = {download: 'Download', update: 'Update', remove: 'Remove'};
 
 // Provider logos: whether this install has them, with buttons to download,
@@ -782,6 +737,7 @@ function revealRow(row) {
 export default class UsageBarPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
+        const cli = createCliRunner();
         // Our own symbolic icons (Machine Sync page), looked up by name.
         const iconTheme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default());
         const iconDir = this.dir.get_child('icons').get_path();
@@ -909,13 +865,13 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             'Off keeps the codexbar config order'));
         general.add(behavior);
 
-        const cli = new Adw.PreferencesGroup({
+        const cliGroup = new Adw.PreferencesGroup({
             title: 'codexbar CLI',
             description: 'UsageBar reads usage through this command. Install or ' +
                 'update it yourself; UsageBar never downloads it.',
         });
-        cli.add(cliRow(findBinary()));
-        general.add(cli);
+        cliGroup.add(cliRow(cli));
+        general.add(cliGroup);
 
         const logos = new Adw.PreferencesGroup({
             title: 'Provider logos',
@@ -957,7 +913,6 @@ export default class UsageBarPreferences extends ExtensionPreferences {
         window.add(notifications);
 
         // --- Providers ---
-        const {binary, providers} = allProviders();
         const page = new Adw.PreferencesPage({
             title: 'Providers',
             icon_name: 'network-server-symbolic',
@@ -965,12 +920,12 @@ export default class UsageBarPreferences extends ExtensionPreferences {
 
         const catalog = new Adw.PreferencesGroup({
             title: 'Providers',
-            description: binary
+            description: cli.binary
                 ? 'Enabling fetches through the codexbar CLI. Reopen ' +
                   'Settings to configure a newly enabled provider.'
                 : 'codexbar CLI not found — install it to manage providers.',
         });
-        if (!binary) {
+        if (!cli.binary) {
             const install = new Gtk.Button({
                 label: 'Install instructions',
                 valign: Gtk.Align.CENTER,
@@ -979,22 +934,85 @@ export default class UsageBarPreferences extends ExtensionPreferences {
                 new Gtk.UriLauncher({uri: INSTALL_URL}).launch(window, null, null));
             catalog.set_header_suffix(install);
         }
+        const loadingRow = new Adw.ActionRow({title: 'Loading providers…', sensitive: false});
+        catalog.add(loadingRow);
+        page.add(catalog);
+        window.add(page);
+
+        // --- Machine Sync ---
+        const syncPage = new MachineSyncPage(window, cli, settings).page;
+        window.add(syncPage);
+        // The popover asks for a page by setting `prefs-page`: "Sync settings…"
+        // opens Machine Sync, a rate-limited Claude card's "Set up…" opens
+        // Providers scrolled to the open feed row. The window may already be
+        // open (openPreferences then only raises it), so a later request is
+        // honoured too.
+        let claudeFeedRow = null;
+        let feedRequested = false; // kept until the feed row exists
+        const showRequestedFeed = () => {
+            if (!feedRequested || !claudeFeedRow)
+                return;
+            feedRequested = false;
+            claudeFeedRow.expanded = true;
+            revealRow(claudeFeedRow);
+        };
+        const showRequestedPage = () => {
+            const requested = settings.get_string('prefs-page');
+            if (!requested)
+                return;
+            settings.set_string('prefs-page', '');
+            if (requested === 'sync') {
+                feedRequested = false;
+                window.set_visible_page(syncPage);
+            } else if (requested === 'claude-feed') {
+                window.set_visible_page(page);
+                feedRequested = true;
+                showRequestedFeed();
+            }
+        };
+        const pageRequestId = settings.connect('changed::prefs-page', showRequestedPage);
+        let closed = false;
+        page.connect('destroy', () => {
+            closed = true;
+        });
+        window.connect('close-request', () => {
+            settings.disconnect(pageRequestId);
+            closed = true;
+            cli.close();
+            return false;
+        });
+        showRequestedPage();
+
+        allProviders(cli).then(({known, providers}) => {
+            if (closed)
+                return;
+            if (known || !cli.binary)
+                catalog.remove(loadingRow);
+            else
+                loadingRow.title = 'Couldn’t read the provider list. Reopen Settings to try again.';
+            claudeFeedRow = this._addProviders({window, settings, cli, page, catalog, known, providers});
+            showRequestedFeed();
+        }).catch(e => console.warn(`UsageBar: couldn’t fill the Providers page: ${e.message}`));
+    }
+
+    // The parts of the Providers page that need the provider list. Returns the
+    // Claude feed row, or null when Claude is off.
+    _addProviders({window, settings, cli, page, catalog, known, providers}) {
         const byName = (a, b) => a.name.localeCompare(b.name);
         const enabledInConfigOrder = providers.filter(p => p.enabled);
         const enabled = [...enabledInConfigOrder].sort(byName);
         const disabled = providers.filter(p => !p.enabled).sort(byName);
         for (const p of enabled)
-            catalog.add(this._providerToggleRow(binary, p));
+            catalog.add(this._providerToggleRow(cli, p, known));
         if (disabled.length) {
             const more = new Adw.ExpanderRow({
                 title: 'More providers',
                 subtitle: `${disabled.length} available`,
             });
             for (const p of disabled)
-                more.add_row(this._providerToggleRow(binary, p));
+                more.add_row(this._providerToggleRow(cli, p, known));
             catalog.add(more);
         }
-        page.add(catalog);
         page.add(providerOrderGroup(settings, enabledInConfigOrder));
 
         const costChart = new Adw.PreferencesGroup({
@@ -1026,7 +1044,7 @@ export default class UsageBarPreferences extends ExtensionPreferences {
                 subtitle: 'Quota and pace warnings from this provider',
             }));
             if (COOKIE_PROVIDERS[id])
-                group.add(this._cookieRow(binary, id));
+                group.add(this._cookieRow(cli, id));
             if (id === 'claude') {
                 claudeFeedRow = this._claudeFeedRow(window);
                 group.add(claudeFeedRow);
@@ -1044,37 +1062,7 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             group.add(modelsExpanderRow(settings, id));
             page.add(group);
         }
-        window.add(page);
-
-        // --- Machine Sync ---
-        const syncPage = new MachineSyncPage(window, binary, settings).page;
-        window.add(syncPage);
-        // The popover asks for a page by setting `prefs-page`: "Sync settings…"
-        // opens Machine Sync, a rate-limited Claude card's "Set up…" opens
-        // Providers scrolled to the open feed row. The window may already be
-        // open (openPreferences then only raises it), so a later request is
-        // honoured too.
-        const showRequestedPage = () => {
-            const requested = settings.get_string('prefs-page');
-            if (!requested)
-                return;
-            settings.set_string('prefs-page', '');
-            if (requested === 'sync') {
-                window.set_visible_page(syncPage);
-            } else if (requested === 'claude-feed') {
-                window.set_visible_page(page);
-                if (claudeFeedRow) {
-                    claudeFeedRow.expanded = true;
-                    revealRow(claudeFeedRow);
-                }
-            }
-        };
-        const pageRequestId = settings.connect('changed::prefs-page', showRequestedPage);
-        window.connect('close-request', () => {
-            settings.disconnect(pageRequestId);
-            return false;
-        });
-        showRequestedPage();
+        return claudeFeedRow;
     }
 
     // Claude Code statusLine feed (statuslinefeed.js): a switch that turns it
@@ -1262,7 +1250,7 @@ export default class UsageBarPreferences extends ExtensionPreferences {
     // Paste-a-cookie section for web-backed providers, with step-by-step
     // instructions and a live check of whether the CLI accepted it. The
     // extension picks changes up itself (it watches config.json).
-    _cookieRow(binary, id) {
+    _cookieRow(cli, id) {
         const spec = COOKIE_PROVIDERS[id];
         const host = GLib.Uri.parse(spec.site, GLib.UriFlags.NONE).get_host();
         // Plain text: the subtitle can carry CLI error messages.
@@ -1284,14 +1272,20 @@ export default class UsageBarPreferences extends ExtensionPreferences {
                 expander.subtitle = 'Off — bars are estimates from local history';
                 return;
             }
-            if (!binary) {
+            if (!cli.binary) {
                 expander.subtitle = 'Cookie saved';
                 return;
             }
             expander.subtitle = 'Checking the saved cookie…';
-            checkSource(binary, id, (source, error) => {
+            // "web" means the cookie worked; auto mode falls back to "local"
+            // estimates when it's missing or rejected.
+            cli.run(usageVerb(id)).then(({source, error, failure}) => {
                 if (!alive)
                     return;
+                if (failure) {
+                    expander.subtitle = 'Cookie saved, but it couldn’t be checked. Reopen Settings to try again.';
+                    return;
+                }
                 expander.subtitle = source === 'web'
                     ? `Working — bars show exact usage from ${host}`
                     : `Cookie not accepted${error ? ` (${error})` : ''} — it may have ` +
@@ -1379,11 +1373,15 @@ export default class UsageBarPreferences extends ExtensionPreferences {
     // Enable/disable switch backed by `codexbar config enable|disable`;
     // reverts on failure. The extension notices success by itself — it
     // watches the CLI's config.json for changes.
-    _providerToggleRow(binary, provider) {
+    _providerToggleRow(cli, provider, known) {
         // CLI display names are plain text ("ai&").
         const row = plainSwitchRow(provider.name, provider.id, {
             active: provider.enabled,
-            sensitive: !!binary,
+            sensitive: known,
+        });
+        let alive = true;
+        row.connect('destroy', () => {
+            alive = false;
         });
         let reverting = false;
         const revert = () => {
@@ -1393,30 +1391,17 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             reverting = false;
         };
         row.connect('notify::active', () => {
-            if (reverting || !binary)
+            if (reverting)
                 return;
-            const verb = row.active ? 'enable' : 'disable';
             row.sensitive = false;
-            try {
-                const proc = Gio.Subprocess.new(
-                    [binary, 'config', verb, '--provider', provider.id],
-                    Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
-                proc.wait_async(null, (p, res) => {
-                    let ok = false;
-                    try {
-                        p.wait_finish(res);
-                        ok = p.get_successful();
-                    } catch {
-                        ok = false;
-                    }
-                    if (ok)
-                        row.sensitive = true;
-                    else
-                        revert();
-                });
-            } catch {
-                revert();
-            }
+            cli.run(setEnabledVerb(provider.id, row.active)).then(({ok}) => {
+                if (!alive)
+                    return;
+                if (ok)
+                    row.sensitive = true;
+                else
+                    revert();
+            });
         });
         return row;
     }
