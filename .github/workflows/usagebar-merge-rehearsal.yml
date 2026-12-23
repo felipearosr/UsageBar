@@ -201,7 +201,7 @@ jobs:
             printf "%s\n" "$out"
             ! grep -q "Unknown command" <<< "$out"'
 
-      # Unlisted upstream edits fail; stale allowlist entries don't, because taking
+      # Unlisted upstream edits and hooks over budget fail; stale allowlist entries don't, because taking
       # upstream's side of a conflict drops fork hooks on purpose.
       - name: Fork delta report
         if: steps.merge.outputs.status != 'up-to-date'
