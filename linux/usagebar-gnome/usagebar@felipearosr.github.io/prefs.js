@@ -36,9 +36,9 @@ import {moveProviderOrder, resolveProviderOrder} from './renderstate.js';
 import {scopeOf, setScope} from './statusscopes.js';
 import {INSTALL_URL} from './onboarding.js';
 import {MachineSyncPage} from './syncpage.js';
-import {CLI_WITHOUT_SYNC, settingsArgs, syncVerb} from './syncprefs.js';
+import {readFeatureStates} from './syncprefs.js';
 import {featureState, supportSummary} from './clicompat.js';
-import {providersVerb, readCliVersion, setEnabledVerb, usageVerb} from './cli.js';
+import {providersVerb, readCliInfo, setEnabledVerb, usageVerb} from './cli.js';
 import {createCliRunner} from './cliprocess.js';
 import {FRESH_MS, feedOriginLabel, forwardSnippet} from './statuslinefeed.js';
 import {
@@ -84,19 +84,16 @@ function cliRow(cli) {
             row.subtitle = `${binary} · ${version} · ${features}`;
     };
     show();
-    readCliVersion(cli).then(found => {
-        if (found)
-            version = `version ${found}`;
+    (async () => {
+        const info = await readCliInfo(cli);
+        if (info.version)
+            version = `version ${info.version}`;
         show();
-    });
-    // No capability report from the CLI yet: a CLI without `codexbar sync`
-    // answers this local settings read with "Unknown command".
-    cli.run(syncVerb(settingsArgs())).then(result => {
-        const probe = result.ok ? true : result.reason === CLI_WITHOUT_SYNC ? false : null;
-        features = probe === null ? 'couldn’t check Machine Sync'
-            : supportSummary({machineSync: featureState('machineSync', {probe})});
+        const states = await readFeatureStates(cli, info.report);
+        features = states.machineSync.state === 'unknown' ? 'couldn’t check Machine Sync'
+            : supportSummary(states, {version: info.report?.version});
         show();
-    });
+    })().catch(logError);
     return row;
 }
 
