@@ -9,6 +9,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Seen:** PR #218, run 51411097823, job build-linux-cli (linux-arm64), 2026-12-23 19:00Z: `ProviderPluginOptionalRequestTests.swift:60`, "slow primary keeps a secondary that completed after the collection budget" (.quickJS), expected `ready` and failed after 6.9 seconds in the full parallel run. One sighting. The x64 job passed it, the diff does not touch plugin code, and the suite passed locally with `--filter`. Load on the runner is the likely cause, not a proven one. The test sleeps 2 s and 1 s for real against the production 200 ms budget.
 - **Workaround:** if this is the only test red and the diff leaves plugin code alone, re-run the failed jobs once. If it fails again on the same head, investigate it.
 - **Fix:** no issue yet
+- **Seen again:** 2026-12-23
 
 ### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
 <!-- learning: github-macos-runner-capacity-reds-ci -->
