@@ -90,6 +90,8 @@ extension CodexBarCLI {
         CodexBar \(version)
 
         Usage:
+          codexbar sync create <enrollment-link> [--name <display-name>] [--yes]
+                               [--format text|json] [--json] [--json-only] [--pretty]
           codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>] [--yes]
                                [--format text|json] [--json] [--json-only] [--pretty]
           codexbar sync pair <pairing-link> [--name <display-name>] [--yes]
@@ -111,6 +113,8 @@ extension CodexBarCLI {
           create  Generates the Sync Group key on this Machine, registers the group on the server (with an
                   Enrollment Token if the server requires one), backfills this Machine's Spend, and prints the
                   Pairing Link. Store the link somewhere safe: it is the recovery key for the group.
+                  An Enrollment Link holds the server address and the token in one string. Pass - to read it
+                  from stdin, which keeps the token out of the process list and shell history.
                   A plain http:// server that isn't loopback asks first; --yes skips the question.
           pair    Joins the Sync Group in a Pairing Link and backfills this Machine's Spend for every day the
                   server keeps. A codexbar-sync+http:// link to a host that isn't loopback asks first; --yes
@@ -139,6 +143,7 @@ extension CodexBarCLI {
 
         Examples:
           codexbar sync create --server https://sync.example.com --token tok_123 --name laptop
+          codexbar sync create 'codexbar-sync-enroll://sync.example.com#tok_123'
           codexbar sync pair 'codexbar-sync://sync.example.com#<key>' --name desk
           codexbar sync push
           codexbar sync status --timezone America/Los_Angeles --day-start 4
