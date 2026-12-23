@@ -14,6 +14,7 @@ macos_tests_deferred=false
 macos_tests_reason=""
 path_count=0
 linux_paths=false
+shared_swift_path=""
 draft_pull_request="${CI_PULL_REQUEST_DRAFT:-false}"
 
 case "$draft_pull_request" in
@@ -51,9 +52,19 @@ classify_path() {
       ;;
     docs/*.png|docs/*.jpg|docs/*.jpeg|docs/*.webp|docs/*.ico|docs/*.svg)
       ;;
-    linux/*)
-      # UsageBar (fork): the Linux port has no Swift; its own workflows check it.
+    linux/*|website/*|.ralph/*|.github/workflows/usagebar-*.yml|.github/workflows/gnome-extension.yml|\
+    .github/workflows/linux-packaging.yml|.github/workflows/release-usagebar.yml)
+      # UsageBar (fork): fork-owned files the Mac app never builds; their own workflows check them.
       linux_paths=true
+      ;;
+    Sources/CodexBarCore/*|Sources/CodexBarCLI/*|TestsLinux/*|TestsPlugin/*)
+      # UsageBar (fork): the Linux jobs build and test these. macOS runners are too scarce to need one per pull
+      # request, so macOS checks them on main after the merge and in the nightly run.
+      if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+        shared_swift_path="$path"
+      else
+        require_macos_tests "$path" "shared Swift code"
+      fi
       ;;
     *)
       require_macos_tests "$path" "not covered by portable docs/site checks"
@@ -109,7 +120,9 @@ elif [[ "$macos_tests" == true ]]; then
   summary_reason="$macos_tests_reason"
 else
   summary_reason="docs/site-only changes covered by portable checks"
-  [[ "$linux_paths" == true ]] && summary_reason="linux/ and docs/site changes covered by portable checks"
+  [[ "$linux_paths" == true ]] && summary_reason="Linux port and docs/site changes covered by portable checks"
+  [[ -n "$shared_swift_path" ]] \
+    && summary_reason="${shared_swift_path}: shared Swift code; macOS checks it on main after the merge and nightly"
 fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
