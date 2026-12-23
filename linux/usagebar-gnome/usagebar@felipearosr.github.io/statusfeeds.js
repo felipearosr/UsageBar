@@ -1,9 +1,9 @@
 // Provider status: the public status-page incident feeds → impact intervals
 // for the status strips (the serve API doesn't carry status), and the fetcher
-// that reads them. Dependency-free apart from the injected transport
-// (serveclient.js describes it), so the Node tests can exercise it without GJS.
+// that reads them through an injected transport (serveclient.js describes
+// it), so the Node tests can exercise it without GJS.
 
-import {InFlight} from './serveclient.js';
+import {InFlight} from './inflight.js';
 
 // Both feeds normalize to impact intervals {rank, name, start, end,
 // ongoing}: rank 1 → yellow, 2/3 → red (matching the usage-bar palette),

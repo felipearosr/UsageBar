@@ -51,7 +51,12 @@ const IO_INCIDENTS = [
         name: 'Codex down',
         published_at: '2026-11-10T09:00:00Z',
         component_impacts: [
-            {component_id: 'c1', status: 'full_outage', start_at: '2026-11-10T09:00:00Z', end_at: '2026-11-10T10:00:00Z'},
+            {
+                component_id: 'c1',
+                status: 'full_outage',
+                start_at: '2026-11-10T09:00:00Z',
+                end_at: '2026-11-10T10:00:00Z',
+            },
             {component_id: 'c2', status: 'degraded_performance', start_at: '2026-11-10T11:00:00Z'},
             {component_id: 'c4', status: 'full_outage', start_at: '2026-11-10T09:00:00Z'},
             {component_id: 'c1', status: 'operational', start_at: '2026-11-10T10:00:00Z'},

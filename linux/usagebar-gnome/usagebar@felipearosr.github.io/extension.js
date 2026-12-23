@@ -750,7 +750,7 @@ function chartTooltipText(point) {
 
 // ---------- local cost reports ----------
 //
-// The CLI's cost prices only a few providers. OpenCode records each
+// The CLI's /cost prices only a few providers. OpenCode records each
 // response's billed cost, tokens and model in its SQLite history, so for
 // OpenCode Go the same report shape is built from there (read-only, last
 // historyDays local days). Needs python3's stdlib sqlite3 only.
@@ -1782,7 +1782,7 @@ export default class UsageBarExtension extends Extension {
         this._generation = (this._generation ?? 0) + 1;
         const generation = this._generation;
         this._rows = [];
-        // Every usage row as served (one per Provider Account), and the
+        // Every /usage row as served (one per Provider Account), and the
         // provider cards built from them (accounts.js). _rows keeps one row
         // per card for the panel, overview, issues and notifications.
         this._usageRows = [];
@@ -1820,13 +1820,13 @@ export default class UsageBarExtension extends Extension {
             readInFlight: false,
             lastReadAt: 0,
             pushError: null,
-            // Does this serve have Machine Sync? Its health capability
+            // Does this serve have Machine Sync? Its /health capability
             // report decides; without one, GET /sync/status answering 404
             // means no. Reset whenever serve (re)starts.
             report: null,
             reportChecked: false,
             reportInFlight: false,
-            // The first usage after serve starts waits for health
+            // The first /usage after serve starts waits for /health
             // (reportgate.js).
             reportGate: new ReportGate(),
             probe: null,
@@ -2461,13 +2461,13 @@ export default class UsageBarExtension extends Extension {
             : 'unknown';
     }
 
-    // Does this serve answer account rows? Only its health capability
+    // Does this serve answer /usage?accounts=all? Only its /health capability
     // report says so; without one, cards stay single-account.
     _accountRowsSupported() {
         return !!this._sync?.report?.capabilities.has(ACCOUNT_ROWS_CAPABILITY);
     }
 
-    // Serve (re)started: ask health again. The last report stays in use
+    // Serve (re)started: ask /health again. The last report stays in use
     // until the new one arrives, so a restart doesn't flip the cards.
     _resetSyncSupport() {
         const sync = this._sync;
@@ -2479,7 +2479,7 @@ export default class UsageBarExtension extends Extension {
         this._clearReportGateTimers();
     }
 
-    // Usage goes through the report gate only while no capability report
+    // /usage goes through the report gate only while no capability report
     // is known at all, so the first poll asks for the right rows once
     // instead of plain rows now and account rows a moment later.
     _usageGated() {
@@ -2542,7 +2542,7 @@ export default class UsageBarExtension extends Extension {
         this._requestRender();
     }
 
-    // serve's health; once it carries a capability report, that decides.
+    // serve's /health; once it carries a capability report, that decides.
     _fetchCapabilities() {
         const sync = this._sync;
         sync.reportInFlight = true;
@@ -2551,7 +2551,7 @@ export default class UsageBarExtension extends Extension {
                 return;
             sync.reportInFlight = false;
             if (error) {
-                // Serve not listening yet: a waiting usage keeps waiting and
+                // Serve not listening yet: a waiting /usage keeps waiting and
                 // the gate retries; otherwise the next tick asks again.
                 this._runReportGate(sync, sync.reportGate.healthResult(false, Date.now()));
                 return;
@@ -2561,7 +2561,7 @@ export default class UsageBarExtension extends Extension {
             if (wantsKinds(sync.report?.capabilities))
                 this._fetchAccountKinds();
             this._runReportGate(sync, sync.reportGate.healthResult(true, Date.now()));
-            // The report landed after a plain usage went out (the gate's
+            // The report landed after a plain /usage went out (the gate's
             // window closed first): ask for account rows now, not at the next
             // poll.
             if (this._accountRowsSupported() && !this._usageAccountRows && !this._fetchInFlight)
@@ -2650,7 +2650,7 @@ export default class UsageBarExtension extends Extension {
         const sync = this._sync;
         if (!sync || this._syncFixture || !this._supervisor?.port)
             return;
-        // Health first: a capability report without machineSync means no
+        // /health first: a capability report without machineSync means no
         // /sync/* request at all. Without a report, /sync/status probes.
         if (!sync.reportChecked) {
             if (!sync.reportInFlight)
@@ -2816,7 +2816,7 @@ export default class UsageBarExtension extends Extension {
         this._fetchCost();
     }
 
-    // Calls `done` once a usage fetch that started after now has landed
+    // Calls `done` once a /usage fetch that started after now has landed
     // (or failed). A fetch already out may predate the change, so it asks
     // again when that one lands.
     _whenUsageRefreshed(done) {
@@ -2826,7 +2826,7 @@ export default class UsageBarExtension extends Extension {
             return;
         }
         this._fetchUsage();
-        // No fetch started (no CLI, or still waiting for health): nothing to wait for.
+        // No fetch started (no CLI, or still waiting for /health): nothing to wait for.
         if (!this._fetchInFlight)
             this._flushUsageWaiters();
     }
@@ -2838,7 +2838,7 @@ export default class UsageBarExtension extends Extension {
             done();
     }
 
-    // Cards and the popover's rows from the merged usage rows. With Hide
+    // Cards and the popover's rows from the merged /usage rows. With Hide
     // Personal Info on, every row they hold is a scrubbed copy (accounts.js);
     // _usageRows keeps the raw rows so turning it off restores the labels.
     _buildAccountCards() {
@@ -2932,7 +2932,8 @@ export default class UsageBarExtension extends Extension {
         this._notified = result.memo;
     }
 
-    // One cost request per provider, in parallel. Scoped requests skip the per-project breakdown the unscoped cost builds (unused here,
+    // One /cost?provider= request per provider, in parallel. Scoped requests
+    // skip the per-project breakdown the unscoped /cost builds (unused here,
     // and most of its scan time), and serve runs them concurrently instead
     // of one provider after another. Each report renders as it lands, so a
     // fast provider's bars don't wait on a slow one's scan.
@@ -3041,6 +3042,9 @@ export default class UsageBarExtension extends Extension {
             const scope = scopes.get(provider) ?? defaultScope(provider);
             this._statusPages.fetch(feed, scope, result => {
                 if (generation !== this._generation || !this._indicator || !result)
+                    return;
+                // Turned off while this was out: the strips stay hidden.
+                if (!this._settings.get_boolean('status-checks-enabled'))
                     return;
                 // Rescoped while this was out: the new scope has its own fetch.
                 if ((this._statusScopes.get(provider) ?? defaultScope(provider)) !== scope)
