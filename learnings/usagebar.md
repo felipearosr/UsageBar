@@ -4,14 +4,6 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ## Open: fix these
 
-### The GNOME UI smoke fails on main since serve got its memory limit (2026-12-23)
-<!-- learning: ui-smoke-red-since-serve-memory-limit -->
-- **Seen:** 2026-12-23, first pass of `test-linux-ui` with the stub CLI and a 40 to 45 s wait instead of 20 s. main at d8e9a56f8 (#221) failed 3 of 3; its parent 5ff1c373a passed (137 assertions); PR #218 rebased on d8e9a56f8 failed 3 of 3, and passed 2 of 2 with only `limitedArgv` returning `argv` unchanged. It ends as "Timed out waiting for the UsageBar UI smoke result" after `JS ERROR: TypeError: can't access property "emit", crowded.scopeItems.get(...) is undefined`, or as failed sync assertions ("stale sync data shows the Machines-tab banner", "Providers tab has a Machine picker"). The pass without Machine Sync still passes.
-- **Workaround:** do not blame host load or your diff for these failures on a branch that contains d8e9a56f8. To check a visible change, run the smoke on a scratch copy of the tree whose `servelimit.js` `limitedArgv` returns `argv` unchanged, and say so in the PR. Any other failed assertion is real.
-- **Fix:** https://github.com/felipearosr/UsageBar/issues/224
-- **Change:** the likely cause, not confirmed, is that serve now starts after a `systemd-run` trial, so its real unpaired `/sync/status` answer arrives while the smoke is using injected sync data and replaces it. Make the smoke in `extension.js` (`_scheduleUISmoke`) wait for serve's first sync answer, or ignore live sync answers, before it injects its own. Also make the click handlers after `capture(...)` report a thrown error through `done(error)`, so a failure is not shown as a timeout.
-- **Verify:** `CODEXBAR_BIN=linux/usagebar-gnome/tests/stub-codexbar make test-linux-ui` passes its first pass three times in a row on main with `servelimit.js` unchanged.
-
 ### A real-sleep plugin test fails on the arm64 Linux CI job under load (2026-12-23)
 <!-- learning: plugin-optional-request-timing-flake -->
 - **Seen:** two tests, on both Linux jobs (linux-arm64 and linux-x64), all 2026-12-23 unless noted. (1) `ProviderPluginOptionalRequestTests.swift:60`, "slow primary keeps a secondary that completed after the collection budget" (.quickJS), expected `ready`: linux-arm64 on PR #218 run 51411097823 attempts 1 and 2 (6.9 s and 7.7 s), `remi/139-status-snapshot` run 51413853148 (6.7 s), `rafa/146-hook-budget` run 51405785137 (5.0 s); linux-x64 on PR #226 run 51444509419 attempt 2 (5.9 s). (2) `SakanaPluginTests.swift:76`, "quick optional response can arrive after primary within shared budget" (.quickJS), Balance nil: linux-x64 on PR #226 run 51444509419 attempt 1 (9.3 s), and linux-arm64 on `felipearosr/fresnel-setup` run 51079646847, together with test 1. Neither #218 nor #226 touches plugin code. Test 1 needs a 1 s optional sleep to finish before a 2 s primary sleep; the two start in separate tasks, so a late start or wake-up under the full parallel run can swap them. Test 2 needs a 500 ms delay to fit a shared budget. Both mechanisms are read from the code, not reproduced.
@@ -47,3 +39,9 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Seen again:** 2026-12-23
 - **Seen again:** 2026-12-23
 - **Seen again:** 2026-12-23
+
+## Fixed: kept for context
+
+| Problem | Fixed by |
+| --- | --- |
+| The GNOME UI smoke fails on main since serve got its memory limit | #226 |
