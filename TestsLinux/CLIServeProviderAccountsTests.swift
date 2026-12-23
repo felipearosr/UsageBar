@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import Testing
 @testable import CodexBarCLI
 @testable import CodexBarCore
@@ -31,6 +30,7 @@ struct CLIServeProviderAccountsTests {
     private static func runtime(
         config: CodexBarConfig? = nil,
         cache: CLIServeResponseCache = CLIServeResponseCache(),
+        operations: CLIServeOperationCoordinator<UsageCommandOutput> = CLIServeOperationCoordinator(),
         requestTimeout: TimeInterval = 30,
         bindHost: String = "127.0.0.1",
         token: String? = nil) throws -> ServeRuntime
@@ -43,7 +43,7 @@ struct CLIServeProviderAccountsTests {
         return ServeRuntime(
             configStore: store,
             cache: cache,
-            providerOperations: CLIServeOperationCoordinator(),
+            providerOperations: operations,
             costOperations: CLIServeOperationCoordinator(),
             refreshInterval: 60,
             requestTimeout: requestTimeout,
@@ -168,6 +168,64 @@ struct CLIServeProviderAccountsTests {
         }
     }
 
+    private final class Locked<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Value
+
+        init(_ value: Value) {
+            self.value = value
+        }
+
+        func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
+            self.lock.withLock { body(&self.value) }
+        }
+    }
+
+    /// Serve's clock, standing still unless a test moves it: a loaded machine can't time out a healthy fetch. The
+    /// deadlines named in `startRefresh` belong to fetches that hang, and are reached as soon as something waits for
+    /// them. A `budget` of 120 seconds leaves 114 to share, so two accounts' deadlines are at 57 and 114.
+    private final class VirtualClock: Sendable {
+        static let budget: Duration = .seconds(120)
+
+        private struct State {
+            var now = ContinuousClock().now
+            var hungDeadlines: Set<ContinuousClock.Instant> = []
+        }
+
+        private let state = Locked(State())
+
+        var now: ContinuousClock.Instant {
+            self.state.withLock { $0.now }
+        }
+
+        /// Starts a refresh in which the fetches whose deadlines are `hangs` seconds from now hang.
+        func startRefresh(hangs: [Int] = []) {
+            self.state.withLock { state in
+                state.hungDeadlines = Set(hangs.map { state.now.advanced(by: .seconds($0)) })
+            }
+        }
+
+        func advance(by duration: Duration) {
+            self.state.withLock { $0.now = $0.now.advanced(by: duration) }
+        }
+
+        func makeOperations() -> CLIServeOperationCoordinator<UsageCommandOutput> {
+            CLIServeOperationCoordinator(now: { self.now }, sleepUntil: { try await self.sleep(until: $0) })
+        }
+
+        private func sleep(until deadline: ContinuousClock.Instant) async throws {
+            // A finished fetch's deadline may equal one of the next refresh's.
+            try Task.checkCancellation()
+            let isHung = self.state.withLock { state in
+                guard state.hungDeadlines.contains(deadline) else { return false }
+                state.now = max(state.now, deadline)
+                return true
+            }
+            // Every other fetch finishes and cancels this. The end is only a hang guard.
+            if !isHung { try await Task.sleep(for: .seconds(60)) }
+        }
+    }
+
     /// The labels' rows are timeouts, and every other row has usage and no error.
     private static func expectOnlyTimedOut(_ timedOut: Set<String>, in rows: [[String: Any]]) {
         for row in rows {
@@ -182,6 +240,7 @@ struct CLIServeProviderAccountsTests {
         _ config: CodexBarConfig,
         deadline: ContinuousClock.Instant? = nil,
         operations: CLIServeOperationCoordinator<UsageCommandOutput> = CLIServeOperationCoordinator(),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now },
         fetch: @escaping CodexBarCLI.ProviderAccountUsageFetch) async throws -> CLILocalHTTPResponse
     {
         let runtime = try Self.runtime(config: config)
@@ -195,6 +254,22 @@ struct CLIServeProviderAccountsTests {
                 providerTimeout: nil,
                 providerDeadline: deadline,
                 providerOperations: operations),
+            fetch: fetch,
+            now: now)
+    }
+
+    /// `serve` on `clock`, with its whole budget.
+    private static func serve(
+        _ config: CodexBarConfig,
+        clock: VirtualClock,
+        operations: CLIServeOperationCoordinator<UsageCommandOutput>? = nil,
+        fetch: @escaping CodexBarCLI.ProviderAccountUsageFetch) async throws -> CLILocalHTTPResponse
+    {
+        try await self.serve(
+            config,
+            deadline: clock.now.advanced(by: VirtualClock.budget),
+            operations: operations ?? clock.makeOperations(),
+            now: { clock.now },
             fetch: fetch)
     }
 
@@ -276,21 +351,27 @@ struct CLIServeProviderAccountsTests {
         #expect(restored.allSatisfy { $0["updatedAt"] as? String == "2026-09-21T14:13:20Z" })
     }
 
-    @Test(arguments: ["Personal", "Work"])
+    @Test(.timeLimit(.minutes(2)), arguments: ["Personal", "Work"])
     func `an account that hangs and ignores cancellation times out alone on every refresh`(
         hung: String) async throws
     {
         let calls = CallLog()
         let gate = HangGate()
-        let operations = CLIServeOperationCoordinator<UsageCommandOutput>()
+        let clock = VirtualClock()
+        let operations = clock.makeOperations()
         let fetch = Self.stubFetch(Self.twoAccounts, hanging: [hung], gate: gate, calls: calls)
         var responses: [CLILocalHTTPResponse] = []
         for _ in 0..<3 {
+            clock.startRefresh(hangs: [hung == "Personal" ? 57 : 114])
             try await responses.append(Self.serve(
                 Self.config(Self.twoAccounts),
-                deadline: ContinuousClock().now.advanced(by: .milliseconds(1500)),
+                clock: clock,
                 operations: operations,
                 fetch: fetch))
+        }
+        // The timeout may come before the hung fetch's first step.
+        while await !calls.calls.contains(hung) {
+            try await Task.sleep(for: .milliseconds(10))
         }
         let started = await calls.calls
         await gate.open()
@@ -308,9 +389,11 @@ struct CLIServeProviderAccountsTests {
 
     @Test
     func `a hang that heeds cancellation costs only its own row`() async throws {
+        let clock = VirtualClock()
+        clock.startRefresh(hangs: [57])
         let rows = try await Self.rows(Self.serve(
             Self.config(Self.twoAccounts),
-            deadline: ContinuousClock().now.advanced(by: .milliseconds(1500)),
+            clock: clock,
             fetch: Self.stubFetch(Self.twoAccounts, hanging: ["Personal"])))
         #expect(rows.map { $0["accountId"] as? String } == [Self.personalAccountID, Self.workAccountID])
         Self.expectOnlyTimedOut(["Personal"], in: rows)
@@ -319,9 +402,12 @@ struct CLIServeProviderAccountsTests {
     @Test(arguments: ["Personal", "Side"])
     func `two hanging accounts of three leave the healthy one its row`(healthy: String) async throws {
         let hanging = Set(Self.threeAccounts.map(\.label)).subtracting([healthy])
+        let clock = VirtualClock()
+        // Personal answers at once and leaves its share to the two after it, or it hangs for its own third.
+        clock.startRefresh(hangs: healthy == "Personal" ? [57, 114] : [38, 76])
         let rows = try await Self.rows(Self.serve(
             Self.config(Self.threeAccounts),
-            deadline: ContinuousClock().now.advanced(by: .seconds(2)),
+            clock: clock,
             fetch: Self.stubFetch(Self.threeAccounts, hanging: hanging)))
         #expect(rows.map { $0["accountLabel"] as? String } == ["Personal", "Work", "Side"])
         Self.expectOnlyTimedOut(hanging, in: rows)
@@ -329,26 +415,34 @@ struct CLIServeProviderAccountsTests {
 
     @Test
     func `a slow account may use the time the accounts before it left`() async throws {
+        let clock = VirtualClock()
         let stub = Self.stubFetch(Self.threeAccounts)
         let rows = try await Self.rows(Self.serve(
             Self.config(Self.threeAccounts),
-            deadline: ContinuousClock().now.advanced(by: .seconds(3)),
+            clock: clock,
             fetch: { provider, selector in
                 // More than a third of the budget.
-                if selector == .tokenIndex(2) { try? await Task.sleep(for: .milliseconds(1400)) }
+                if selector == .tokenIndex(2) { clock.advance(by: .seconds(60)) }
                 return await stub(provider, selector)
             }))
         #expect(rows.count == 3)
         Self.expectOnlyTimedOut([], in: rows)
     }
 
-    @Test
-    func `through the route a hung account leaves its sibling's Quota moving and shows its error in the end`(
-    ) async throws {
-        let wallTime = Mutex(Date(timeIntervalSince1970: 1_790_000_000))
-        let round = Mutex(0)
+    @Test(.timeLimit(.minutes(2)))
+    func `through the route a hung account's sibling keeps moving and its error shows in the end`() async throws {
+        let clock = VirtualClock()
+        let operations = clock.makeOperations()
+        let wallTime = Locked(Date(timeIntervalSince1970: 1_790_000_000))
+        let round = Locked(0)
+        let workFetches = Locked(0)
         let cache = CLIServeResponseCache(wallClock: { wallTime.withLock { $0 } })
-        let runtime = try Self.runtime(config: Self.config(Self.twoAccounts), cache: cache, requestTimeout: 2)
+        // Providers get 80% of the request's time: the clock's 120 seconds.
+        let runtime = try Self.runtime(
+            config: Self.config(Self.twoAccounts),
+            cache: cache,
+            operations: operations,
+            requestTimeout: 150)
         let request = try Self.request("/usage?provider=openrouter&accounts=all")
         // Personal answers the first refresh only; Work's Quota moves with every refresh.
         let fetch: CodexBarCLI.ProviderAccountUsageFetch = { _, selector in
@@ -360,16 +454,28 @@ struct CLIServeProviderAccountsTests {
                 label: isPersonal ? "Personal" : "Work",
                 cacheAccountKey: nil,
                 usedPercent: Double(10 + current)))
+            if !isPersonal { workFetches.withLock { $0 += 1 } }
             return output
         }
         /// Each account's used percent, or nil for an error row, after `seconds` more on the wall clock.
         func poll(after seconds: TimeInterval) async throws -> [Double?] {
             wallTime.withLock { $0 += seconds }
-            let response = await CodexBarCLI.serveProviderAccountUsageRoute(request, runtime: runtime, fetch: fetch)
-            // Let the background refresh of a stale answer finish.
-            try await Task.sleep(for: .milliseconds(100))
+            let current = round.withLock { $0 }
+            clock.startRefresh(hangs: current > 0 ? [57] : [])
+            let response = await CodexBarCLI.serveProviderAccountUsageRoute(
+                request,
+                runtime: runtime,
+                fetch: fetch,
+                now: { clock.now })
+            // Every poll refreshes once, after a stale answer in the background. Let it and its fetches finish.
+            while workFetches.withLock({ $0 }) <= current {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             while await cache.operations.snapshot().operationCount > 0 {
-                try await Task.sleep(for: .milliseconds(20))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            while await operations.snapshot().operationCount > 0 {
+                try await Task.sleep(for: .milliseconds(10))
             }
             round.withLock { $0 += 1 }
             return try Self.rows(response).map {
@@ -387,7 +493,7 @@ struct CLIServeProviderAccountsTests {
 
     /// A body's rows as `<provider or account>:<used percent, or error>`.
     private static func summary(_ response: CLILocalHTTPResponse?) throws -> [String] {
-        try Self.rows(#require(response)).map { row in
+        try self.rows(#require(response)).map { row in
             let name = row["accountId"] as? String ?? row["provider"] as? String ?? ""
             return "\(name):" + ((row["usage"] as? Int).map(String.init) ?? "error")
         }
@@ -459,13 +565,14 @@ struct CLIServeProviderAccountsTests {
     @Test
     func `a provider with one account keeps the whole budget`() async throws {
         let only = Self.account(Self.personalID, "Personal")
+        let clock = VirtualClock()
         let stub = Self.stubFetch([only])
         let rows = try await Self.rows(Self.serve(
             Self.config([only]),
-            deadline: ContinuousClock().now.advanced(by: .seconds(2)),
+            clock: clock,
             fetch: { provider, selector in
                 // More than half the budget.
-                try? await Task.sleep(for: .milliseconds(1100))
+                clock.advance(by: .seconds(70))
                 return await stub(provider, selector)
             }))
         #expect(rows.count == 1)

@@ -42,12 +42,14 @@ extension CodexBarCLI {
         runtime: ServeRuntime,
         fetch: ProviderAccountUsageFetch? = nil,
         claudeSwap: ClaudeSwapServeSource? = nil,
-        switchGeneration: ClaudeSwapSwitchGeneration = .shared) async -> CLILocalHTTPResponse
+        switchGeneration: ClaudeSwapSwitchGeneration = .shared,
+        now: @escaping CLIServeOperationCoordinator<UsageCommandOutput>.Now = { ContinuousClock().now }) async
+        -> CLILocalHTTPResponse
     {
         guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
             return self.serveUnauthorizedResponse()
         }
-        let startedAt = ContinuousClock().now
+        let startedAt = now()
         let provider = request.queryItems["provider"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedProvider = provider?.isEmpty == false ? provider : nil
         let snapshot: CLIServeConfigSnapshot
@@ -90,17 +92,21 @@ extension CodexBarCLI {
                 provider: normalizedProvider,
                 context: context,
                 fetch: fetch,
-                claudeSwap: claudeSwap)
+                claudeSwap: claudeSwap,
+                now: now)
         })
     }
 
-    /// `claudeSwap` stands in for the live claude-swap source (tests); nil reads it from the config.
+    /// `claudeSwap` stands in for the live claude-swap source (tests); nil reads it from the config. `now` is the
+    /// clock the account shares are measured on, the same one `context.providerOperations` uses.
     static func serveProviderAccountUsage(
         provider rawProvider: String?,
         context: ServeUsageContext,
         fetch: ProviderAccountUsageFetch? = nil,
         claudeSwap: ClaudeSwapServeSource? = nil,
-        accountContext: TokenAccountCLIContext? = nil) async -> CLILocalHTTPResponse
+        accountContext: TokenAccountCLIContext? = nil,
+        now: @escaping CLIServeOperationCoordinator<UsageCommandOutput>.Now = { ContinuousClock().now }) async
+        -> CLILocalHTTPResponse
     {
         guard let providers = self.serveProviderAccountSelection(rawProvider: rawProvider, config: context.config)
         else {
@@ -155,6 +161,7 @@ extension CodexBarCLI {
                     accounts: fetchAccounts[provider] ?? [],
                     fingerprint: fingerprint,
                     context: context,
+                    now: now,
                     fetch: fetch)
             }
         }
@@ -269,13 +276,13 @@ extension CodexBarCLI {
         accounts: [ProviderAccount],
         fingerprint: String,
         context: ServeUsageContext,
+        now: CLIServeOperationCoordinator<UsageCommandOutput>.Now = { ContinuousClock().now },
         fetch: @escaping ProviderAccountUsageFetch) async -> UsageCommandOutput
     {
         guard !accounts.isEmpty else { return await fetch(provider, nil) }
         let refreshDelay = TokenAccountSupportCatalog.support(for: provider)?.minimumDelayBetweenAccountRefreshes
-        let clock = ContinuousClock()
         let accountsDeadline = context.providerDeadline.map { deadline in
-            let start = clock.now
+            let start = now()
             return start.advanced(by: start.duration(to: deadline) * 19 / 20)
         }
         var output = UsageCommandOutput()
@@ -287,12 +294,13 @@ extension CodexBarCLI {
                     return output
                 }
             }
+            let startedAt = now()
             var accountOutput: UsageCommandOutput = if let accountsDeadline {
                 await context.providerOperations.value(
                     for: "\(provider.rawValue):account:\(account.fields.accountID)",
                     fingerprint: fingerprint,
-                    deadline: clock.now.advanced(by: self.providerAccountFetchShare(
-                        remaining: clock.now.duration(to: accountsDeadline),
+                    deadline: startedAt.advanced(by: self.providerAccountFetchShare(
+                        remaining: startedAt.duration(to: accountsDeadline),
                         accountCount: accounts.count - position,
                         refreshDelay: refreshDelay)),
                     timeoutValue: self.serveProviderTimeoutOutput(provider: provider))
