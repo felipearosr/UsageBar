@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate the copies of the CLI capability list from `enum CLICapability`.
 
-CLICapabilities.swift is the only hand-written list. Its cases, with the Label
+CLICapabilities.swift is the source. Its cases, with the Label
 and Since fields of their doc comments, supply:
   - clifeatures.js, the extension's feature table (whole file);
   - the capability names in docs/cli.md (one parenthesis);

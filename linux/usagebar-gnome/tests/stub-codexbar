@@ -573,6 +573,7 @@ def version_json():
                          "usagebar@felipearosr.github.io", "clifeatures.js")
     with open(table, encoding="utf-8") as handle:
         names = re.findall(r"^    (\w+): \{label: ", handle.read(), re.MULTILINE)
+    assert names, "no capabilities found in clifeatures.js"
     return {"version": VERSION, "usagebarVersion": USAGEBAR_VERSION, "upstreamBase": UPSTREAM_BASE,
             "capabilities": [name for name in names if SYNC or name != "machineSync"]}
 

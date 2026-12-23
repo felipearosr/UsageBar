@@ -7,7 +7,7 @@
 // Enrollment Token goes on stdin too, inside an Enrollment Link, unless the
 // link can't carry it or the CLI is too old to read one.
 
-import {featureState, isUnknownCommand, needsCliNote, reportStates} from './clicompat.js';
+import {FEATURES, featureState, isUnknownCommand, needsCliNote, reportStates} from './clicompat.js';
 import {jsonIn} from './clirunner.js';
 import {machineColor} from './machinesync.js';
 
@@ -263,14 +263,21 @@ export async function readSyncSettings(runner, report) {
     return runner.run(syncVerb(settingsArgs()));
 }
 
-// Feature states for clicompat.js's supportSummary. Without a report only
-// Machine Sync can be asked about; the other features are left out.
-export async function readFeatureStates(runner, report) {
+// Feature states for clicompat.js's supportSummary, from cli.js's readCliInfo.
+// Without a report only Machine Sync can be asked about. Every other feature is
+// newer than the report, so a CLI that answered without one lacks them all.
+export async function readFeatureStates(runner, {report, answered}) {
     if (report)
         return reportStates(report);
     const result = await readSyncSettings(runner, null);
     const probe = result.ok ? true : result.reason === CLI_WITHOUT_SYNC ? false : null;
-    return {machineSync: featureState('machineSync', {probe})};
+    const states = {};
+    for (const feature of Object.keys(FEATURES)) {
+        states[feature] = featureState(feature, {
+            probe: feature === 'machineSync' ? probe : probe !== null && answered ? false : null,
+        });
+    }
+    return states;
 }
 
 // ---------- plain language ----------

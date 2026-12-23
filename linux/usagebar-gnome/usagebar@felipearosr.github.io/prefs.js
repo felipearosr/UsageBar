@@ -89,8 +89,10 @@ function cliRow(cli) {
         if (info.version)
             version = `version ${info.version}`;
         show();
-        const states = await readFeatureStates(cli, info.report);
-        features = states.machineSync.state === 'unknown' ? 'couldn’t check Machine Sync'
+        const states = await readFeatureStates(cli, info);
+        // Nothing asks again, so what is unknown now stays unknown.
+        features = Object.values(states).some(s => s.state === 'unknown')
+            ? 'couldn’t check which features it has'
             : supportSummary(states, {version: info.report?.version});
         show();
     })().catch(logError);

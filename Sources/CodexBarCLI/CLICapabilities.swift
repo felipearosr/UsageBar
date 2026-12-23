@@ -6,10 +6,10 @@ import Foundation
 /// Settings runs `codexbar --version --json`, and anything talking to `codexbar serve` reads `GET /health`.
 /// Both come from `CLICapabilitiesPayload`, which lists every case here, so the two can't disagree.
 ///
-/// This is the only hand-written list. Each case's comment ends with two fields: `Label` is the name Settings shows,
-/// and `Since` is the first UsageBar version with the feature (the `usagebarVersion` scale, not upstream's).
-/// After a change here, run `python3 linux/usagebar-gnome/tools/gen-capabilities.py` to update the copies in the
-/// extension, `docs/cli.md` and the tests. The fork lint fails while they are stale.
+/// The extension's feature table, the list in `docs/cli.md` and the one in the tests are generated from this enum.
+/// Each case's comment ends with two fields: `Label` is the name Settings shows, and `Since` is the first UsageBar
+/// version with the feature (the `usagebarVersion` scale, not upstream's). After a change here, run
+/// `python3 linux/usagebar-gnome/tools/gen-capabilities.py`; the fork lint fails while a copy is stale.
 enum CLICapability: String, CaseIterable, Encodable, Sendable {
     /// `codexbar sync` and serve's `/sync/status` and `/sync/push`.
     /// - Label: Machine Sync

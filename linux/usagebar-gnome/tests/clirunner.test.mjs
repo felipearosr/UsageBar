@@ -5,7 +5,7 @@ import {chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-import {FEATURES, readReport, reportStates} from '../usagebar@felipearosr.github.io/clicompat.js';
+import {FEATURES, readReport, reportStates, supportSummary} from '../usagebar@felipearosr.github.io/clicompat.js';
 import {
     capabilityReportVerb,
     providersVerb,
@@ -342,24 +342,24 @@ test('the capability verb answers the report, or null without a payload', async 
 
 test('readCliInfo reads version and report from one payload', async () => {
     const h = versionHarness([0, JSON.stringify(PAYLOAD)], [0, 'CodexBar 9.9.9']);
-    assert.deepEqual(await readCliInfo(h.runner), {version: PAYLOAD.version, report: REPORT});
+    assert.deepEqual(await readCliInfo(h.runner), {version: PAYLOAD.version, report: REPORT, answered: true});
     assert.equal(h.spawned.length, 1);
 });
 
 test('readCliInfo has no report from a CLI that prints plain text', async () => {
     const h = versionHarness([0, 'CodexBar 0.73.0\n'], [0, 'CodexBar 0.73.0\n']);
-    assert.deepEqual(await readCliInfo(h.runner), {version: '0.73.0', report: null});
-    assert.deepEqual(await readCliInfo(harness({binary: null}).runner), {version: null, report: null});
+    assert.deepEqual(await readCliInfo(h.runner), {version: '0.73.0', report: null, answered: true});
+    assert.deepEqual(await readCliInfo(harness({binary: null}).runner), {version: null, report: null, answered: false});
 });
 
 test('readCliInfo keeps the report of a payload without a version', async () => {
     const json = [0, '{"capabilities":["machineSync"]}'];
     const report = {capabilities: new Set(['machineSync']), version: null, upstream: null};
     const unversioned = versionHarness(json, [0, 'CodexBar\n']);
-    assert.deepEqual(await readCliInfo(unversioned.runner), {version: null, report});
+    assert.deepEqual(await readCliInfo(unversioned.runner), {version: null, report, answered: true});
     assert.equal(unversioned.spawned.length, 2);
     assert.deepEqual(await readCliInfo(versionHarness(json, [0, 'CodexBar 0.73.0\n']).runner),
-        {version: '0.73.0', report});
+        {version: '0.73.0', report, answered: true});
 });
 
 const WITH_SYNC = readReport({capabilities: ['machineSync']});
@@ -390,23 +390,30 @@ test('sync settings are read with Machine Sync reported, or without a report', a
 test('feature states come from the report without running anything', async () => {
     const h = harness();
     for (const report of [WITH_SYNC, WITHOUT_SYNC])
-        assert.deepEqual(await readFeatureStates(h.runner, report), reportStates(report));
+        assert.deepEqual(await readFeatureStates(h.runner, {report, answered: true}), reportStates(report));
     assert.equal(h.spawned.length, 0);
 });
 
-test('without a report only Machine Sync is probed', async () => {
-    const {minVersion} = FEATURES.machineSync;
-    const probed = async h => {
-        const states = await readFeatureStates(h.runner, null);
+test('a CLI that answers without a report lacks every feature newer than it', async () => {
+    const summaryOf = async (h, answered = true) => {
+        const states = await readFeatureStates(h.runner, {report: null, answered});
         assert.deepEqual(h.spawned.map(c => c.argv.slice(1)), [settingsArgs()]);
-        return states;
+        assert.deepEqual(Object.keys(states), Object.keys(FEATURES));
+        const {machineSync, ...others} = states;
+        return [machineSync.state, [...new Set(Object.values(others).map(s => s.state))], supportSummary(states)];
     };
-    assert.deepEqual(await probed(answering(0, '{"paired":false}')),
-        {machineSync: {state: 'available', minVersion}});
-    assert.deepEqual(await probed(answering(1, '', "Unknown command 'sync'")),
-        {machineSync: {state: 'needs-upgrade', minVersion}});
-    assert.deepEqual(await probed(answering(1, '[{"error":{"message":"Broken."}}]')),
-        {machineSync: {state: 'unknown', minVersion}});
+    const paired = () => answering(0, '{"paired":false}');
+    // UsageBar 1.0.0 to 1.1.0-rc.2: Machine Sync, no report.
+    const older = await summaryOf(paired());
+    assert.deepEqual(older.slice(0, 2), ['available', ['needs-upgrade']]);
+    assert.match(older[2], /^lacks Several accounts per provider.*\(needs version 1\.1\.0-rc\.4 or newer\)$/);
+    const upstream = await summaryOf(answering(1, '', "Unknown command 'sync'"));
+    assert.deepEqual(upstream.slice(0, 2), ['needs-upgrade', ['needs-upgrade']]);
+    assert.match(upstream[2], /^lacks Machine Sync, .*\(needs the UsageBar CLI\)$/);
+    // No answer to either question proves nothing.
+    assert.deepEqual((await summaryOf(paired(), false)).slice(0, 2), ['available', ['unknown']]);
+    const broken = await summaryOf(answering(1, '[{"error":{"message":"Broken."}}]'));
+    assert.deepEqual(broken.slice(0, 2), ['unknown', ['unknown']]);
 });
 
 // ---------- syncVerb ----------

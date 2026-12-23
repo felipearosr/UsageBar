@@ -73,8 +73,8 @@ export function meetsMinimum(version, minimum) {
 // command) → {capabilities, version, upstream}, or null when the CLI sent
 // none (upstream's CLI, older fork builds, a failed probe). Capabilities
 // this extension doesn't know are dropped. `version` is the UsageBar version,
-// the scale FEATURES' minimums are on; the payload's own `version` is
-// upstream's and never stands in for it.
+// the scale FEATURES' minimums are on; the payload's own `version`
+// starts with upstream's and never stands in for it.
 export function readReport(json) {
     if (!json || typeof json !== 'object' || !Array.isArray(json.capabilities))
         return null;
@@ -154,7 +154,7 @@ export function needsCliNote(feature) {
 // One line for Settings' "codexbar CLI" row: which fork-only features the
 // installed CLI lacks. `states` maps feature → featureState(); unknown ones
 // are left out until they resolve. `version` is the CLI's UsageBar version, or
-// null when it has none (upstream's CLI) or it isn't known.
+// null when it reports none.
 export function supportSummary(states, {version = null} = {}) {
     const entries = Object.entries(states ?? {});
     if (entries.some(([, s]) => s?.state === 'unknown') &&
@@ -166,11 +166,14 @@ export function supportSummary(states, {version = null} = {}) {
     if (!missing.length)
         return 'supports every UsageBar feature';
     const labels = missing.map(name => FEATURES[name]?.label ?? name);
+    // A CLI with any fork-only feature is UsageBar's, also when it reports no
+    // version (a local build, or one older than the report).
+    const ours = parseVersion(version) || entries.some(([, s]) => s?.state === 'available');
     // The highest minimum among the missing features brings all of them.
     const minimum = missing
         .map(name => FEATURES[name]?.minVersion ?? null)
         .reduce((a, b) => compareVersions(a, b) < 0 ? b : a);
-    const outdated = parseVersion(version) && parseVersion(minimum) && !meetsMinimum(version, minimum);
+    const outdated = ours && parseVersion(minimum) && !meetsMinimum(version, minimum);
     const needs = outdated ? `version ${minimum} or newer` : 'the UsageBar CLI';
-    return `no ${labels.join(', ')} (needs ${needs})`;
+    return `lacks ${labels.join(', ')} (needs ${needs})`;
 }

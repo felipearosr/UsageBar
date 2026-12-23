@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    ADD_CAPABILITIES,
+    KINDS_CAPABILITY,
+    REMOVE_CAPABILITY,
+    RENAME_CAPABILITY,
+} from '../usagebar@felipearosr.github.io/accountactions.js';
+import {ACCOUNT_ROWS_CAPABILITY} from '../usagebar@felipearosr.github.io/accounts.js';
+import {SWITCH_CAPABILITY} from '../usagebar@felipearosr.github.io/accountswitch.js';
+import {
     compareVersions,
     featureState,
     FEATURES,
@@ -133,19 +141,33 @@ test('needsCliNote names the feature, the minimum version and the install page',
 test('supportSummary says which features the CLI lacks', () => {
     assert.equal(supportSummary({machineSync: {state: 'available'}}), 'supports every UsageBar feature');
     assert.equal(supportSummary({machineSync: {state: 'needs-upgrade'}}),
-        'no Machine Sync (needs the UsageBar CLI)');
+        'lacks Machine Sync (needs the UsageBar CLI)');
     assert.equal(supportSummary({machineSync: {state: 'unknown'}}), 'checking features…');
+});
+
+test('supportSummary names the version for a UsageBar CLI that reports none', () => {
+    const {minVersion} = FEATURES.providerAccountRows;
+    assert.equal(supportSummary({
+        machineSync: {state: 'available'},
+        providerAccountRows: {state: 'needs-upgrade'},
+    }), `lacks Several accounts per provider (needs version ${minVersion} or newer)`);
+});
+
+test('every capability the extension asks for is in the generated table', () => {
+    for (const name of [ACCOUNT_ROWS_CAPABILITY, KINDS_CAPABILITY, RENAME_CAPABILITY, REMOVE_CAPABILITY,
+        SWITCH_CAPABILITY, ...Object.values(ADD_CAPABILITIES)])
+        assert.ok(Object.hasOwn(FEATURES, name), name);
 });
 
 test('supportSummary names a version only when the CLI is older than it', () => {
     const missing = {state: 'needs-upgrade'};
     const states = {providerAccountRows: missing, machineSync: missing};
     const minimum = FEATURES.providerAccountRows.minVersion;
-    const labels = 'no Several accounts per provider, Machine Sync';
+    const labels = 'lacks Several accounts per provider, Machine Sync';
     // The highest minimum counts, wherever it is in the list.
     assert.equal(supportSummary(states, {version: '0.9.0'}), `${labels} (needs version ${minimum} or newer)`);
     assert.equal(supportSummary({machineSync: missing, providerAccountRows: missing}, {version: '1.0.0'}),
-        `no Machine Sync, Several accounts per provider (needs version ${minimum} or newer)`);
+        `lacks Machine Sync, Several accounts per provider (needs version ${minimum} or newer)`);
     // New enough, or no UsageBar version at all: an upgrade isn't the answer.
     for (const version of [minimum, '99.0.0', null, 'garbage'])
         assert.equal(supportSummary(states, {version}), `${labels} (needs the UsageBar CLI)`);

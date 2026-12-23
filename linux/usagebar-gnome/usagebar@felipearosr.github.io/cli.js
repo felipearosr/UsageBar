@@ -113,20 +113,22 @@ export function capabilityReportVerb() {
 
 // The installed CLI's version and capability report, each null when unknown.
 // An older or upstream CLI prints plain text for the JSON form or fails on it,
-// so the text form is asked next, for the version only.
+// so the text form is asked next, for the version only. `answered` is false
+// when the JSON form never finished: a missing report then says nothing.
 export async function readCliInfo(runner) {
     const result = await runner.run(versionJsonVerb());
     const report = readReport(result.json);
+    const answered = !result.failure;
     const version = typeof result.json?.version === 'string' ? parseCliVersion(result.json.version) : null;
     if (version)
-        return {version, report};
+        return {version, report, answered};
     // Asking again can't help without a CLI or after close().
     if (result.failure === 'missing' || result.failure === 'cancelled')
-        return {version: null, report};
+        return {version: null, report, answered};
     const text = await runner.run(versionTextVerb());
     const found = text.ok ? parseCliVersion(text.stdout) : null;
     // A local build without a VERSION file prints only its name.
-    return {version: /\d/.test(found ?? '') ? found : null, report};
+    return {version: /\d/.test(found ?? '') ? found : null, report, answered};
 }
 
 export async function readCliVersion(runner) {
