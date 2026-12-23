@@ -6,9 +6,11 @@ import {
     associatedData,
     buildVectors,
     deriveKeys,
+    EnrollmentLinkError,
     hkdfSha256,
     openEnvelope,
     pad,
+    parseEnrollmentLink,
     parsePairingLink,
     PairingLinkError,
     sealEnvelope,
@@ -155,6 +157,60 @@ test('malformed pairing links are rejected with a reason', () => {
     }
 });
 
+test('a secure enrollment link maps to https and carries the token as is', () => {
+    assert.deepEqual(parseEnrollmentLink('codexbar-sync-enroll://sync.example.com:8443/team/sync/#aZ0-._~+/='), {
+        transport: 'https',
+        host: 'sync.example.com',
+        port: 8443,
+        basePath: '/team/sync',
+        baseURL: 'https://sync.example.com:8443/team/sync',
+        apiBaseURL: 'https://sync.example.com:8443/team/sync/v1',
+        token: 'aZ0-._~+/=',
+        cleartextWarning: false,
+    });
+});
+
+test('a plain-http enrollment link warns unless the host is loopback', () => {
+    assert.equal(parseEnrollmentLink('codexbar-sync-enroll+http://[::1]:8080#token').cleartextWarning, false);
+    const tailnet = parseEnrollmentLink('CodexBar-Sync-Enroll+HTTP://box.tail1234.ts.net:8080#token');
+    assert.equal(tailnet.transport, 'http');
+    assert.equal(tailnet.cleartextWarning, true);
+});
+
+test('malformed enrollment links are rejected with a reason', () => {
+    const key = Buffer.alloc(32, 3).toString('base64url');
+    const cases = [
+        ['sync.example.com#token', 'unsupported_scheme'],
+        ['https://sync.example.com#token', 'unsupported_scheme'],
+        ['codexbar-sync-enroll+https://sync.example.com#token', 'unsupported_scheme'],
+        [`codexbar-sync://sync.example.com#${key}`, 'is_pairing_link'],
+        [`CodexBar-Sync+HTTP://127.0.0.1#${key}`, 'is_pairing_link'],
+        ['codexbar-sync-enroll://sync.example.com', 'missing_token'],
+        ['codexbar-sync-enroll://sync.example.com#', 'missing_token'],
+        ['codexbar-sync-enroll://sync.example.com#to ken', 'invalid_token'],
+        ['codexbar-sync-enroll://sync.example.com#to#ken', 'invalid_token'],
+        ['codexbar-sync-enroll://sync.example.com#to%20ken', 'invalid_token'],
+        ['codexbar-sync-enroll://#token', 'missing_host'],
+        ['codexbar-sync-enroll://user@sync.example.com#token', 'invalid_host'],
+        ['codexbar-sync-enroll://sync.example.com?x=1#token', 'unexpected_query'],
+        ['codexbar-sync-enroll://sync.example.com:08x#to ken', 'invalid_port'],
+    ];
+    for (const [link, code] of cases) {
+        assert.throws(() => parseEnrollmentLink(link), (error) => {
+            assert.ok(error instanceof EnrollmentLinkError, link);
+            assert.equal(error.code, code, link);
+            return true;
+        });
+    }
+});
+
+test('a pairing link parser does not accept an enrollment link', () => {
+    const key = Buffer.alloc(32, 3).toString('base64url');
+    assert.throws(
+        () => parsePairingLink(`codexbar-sync-enroll://sync.example.com#${key}`),
+        (error) => error instanceof PairingLinkError && error.code === 'unsupported_scheme');
+});
+
 test('committed vectors match the reference implementation', () => {
     const committed = JSON.parse(readFileSync(new URL('./vectors.json', import.meta.url), 'utf8'));
     assert.deepEqual(committed, buildVectors());
@@ -188,5 +244,14 @@ test('every pairing link vector parses to its recorded result', () => {
     for (const { link, result } of pairingLinks.valid) assert.deepEqual(parsePairingLink(link), result);
     for (const { link, error } of pairingLinks.invalid) {
         assert.throws(() => parsePairingLink(link), (e) => e.code === error, link);
+    }
+});
+
+test('every enrollment link vector parses to its recorded result', () => {
+    const { enrollmentLinks } = buildVectors();
+    assert.ok(enrollmentLinks.valid.some((c) => c.result.cleartextWarning));
+    for (const { link, result } of enrollmentLinks.valid) assert.deepEqual(parseEnrollmentLink(link), result);
+    for (const { link, error } of enrollmentLinks.invalid) {
+        assert.throws(() => parseEnrollmentLink(link), (e) => e.code === error, link);
     }
 });

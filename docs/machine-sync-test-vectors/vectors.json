@@ -319,5 +319,146 @@
         "error": "unexpected_query"
       }
     ]
+  },
+  "enrollmentLinks": {
+    "valid": [
+      {
+        "description": "https, host only; the token uses every allowed symbol",
+        "link": "codexbar-sync-enroll://sync.example.com#Fictional-Token_1.a~b+c/d==",
+        "result": {
+          "transport": "https",
+          "host": "sync.example.com",
+          "port": null,
+          "basePath": "",
+          "baseURL": "https://sync.example.com",
+          "apiBaseURL": "https://sync.example.com/v1",
+          "token": "Fictional-Token_1.a~b+c/d==",
+          "cleartextWarning": false
+        }
+      },
+      {
+        "description": "https with port and base path, trailing slash dropped",
+        "link": "codexbar-sync-enroll://sync.example.com:8443/codexbar/#Fictional-Token_1.a~b+c/d==",
+        "result": {
+          "transport": "https",
+          "host": "sync.example.com",
+          "port": 8443,
+          "basePath": "/codexbar",
+          "baseURL": "https://sync.example.com:8443/codexbar",
+          "apiBaseURL": "https://sync.example.com:8443/codexbar/v1",
+          "token": "Fictional-Token_1.a~b+c/d==",
+          "cleartextWarning": false
+        }
+      },
+      {
+        "description": "plain http on loopback, no warning",
+        "link": "codexbar-sync-enroll+http://127.0.0.1:8787#Fictional-Token_1.a~b+c/d==",
+        "result": {
+          "transport": "http",
+          "host": "127.0.0.1",
+          "port": 8787,
+          "basePath": "",
+          "baseURL": "http://127.0.0.1:8787",
+          "apiBaseURL": "http://127.0.0.1:8787/v1",
+          "token": "Fictional-Token_1.a~b+c/d==",
+          "cleartextWarning": false
+        }
+      },
+      {
+        "description": "plain http on a non-loopback host must warn before use",
+        "link": "codexbar-sync-enroll+http://nas.tail1234.ts.net:8787#Fictional-Token_1.a~b+c/d==",
+        "result": {
+          "transport": "http",
+          "host": "nas.tail1234.ts.net",
+          "port": 8787,
+          "basePath": "",
+          "baseURL": "http://nas.tail1234.ts.net:8787",
+          "apiBaseURL": "http://nas.tail1234.ts.net:8787/v1",
+          "token": "Fictional-Token_1.a~b+c/d==",
+          "cleartextWarning": true
+        }
+      },
+      {
+        "description": "the scheme is case-insensitive",
+        "link": "CODEXBAR-SYNC-ENROLL://sync.example.com#Fictional-Token_1.a~b+c/d==",
+        "result": {
+          "transport": "https",
+          "host": "sync.example.com",
+          "port": null,
+          "basePath": "",
+          "baseURL": "https://sync.example.com",
+          "apiBaseURL": "https://sync.example.com/v1",
+          "token": "Fictional-Token_1.a~b+c/d==",
+          "cleartextWarning": false
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "description": "https scheme instead of codexbar-sync-enroll",
+        "link": "https://sync.example.com#Fictional-Token_1.a~b+c/d==",
+        "error": "unsupported_scheme"
+      },
+      {
+        "description": "unknown transport suffix",
+        "link": "codexbar-sync-enroll+https://sync.example.com#Fictional-Token_1.a~b+c/d==",
+        "error": "unsupported_scheme"
+      },
+      {
+        "description": "a Pairing Link",
+        "link": "codexbar-sync://sync.example.com#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "error": "is_pairing_link"
+      },
+      {
+        "description": "no fragment",
+        "link": "codexbar-sync-enroll://sync.example.com",
+        "error": "missing_token"
+      },
+      {
+        "description": "empty fragment",
+        "link": "codexbar-sync-enroll://sync.example.com#",
+        "error": "missing_token"
+      },
+      {
+        "description": "space in the token",
+        "link": "codexbar-sync-enroll://sync.example.com#fictional token",
+        "error": "invalid_token"
+      },
+      {
+        "description": "# in the token",
+        "link": "codexbar-sync-enroll://sync.example.com#fictional#token",
+        "error": "invalid_token"
+      },
+      {
+        "description": "percent-encoding in the token",
+        "link": "codexbar-sync-enroll://sync.example.com#fictional%2Dtoken",
+        "error": "invalid_token"
+      },
+      {
+        "description": "no host",
+        "link": "codexbar-sync-enroll://#Fictional-Token_1.a~b+c/d==",
+        "error": "missing_host"
+      },
+      {
+        "description": "userinfo before the host",
+        "link": "codexbar-sync-enroll://user@sync.example.com#Fictional-Token_1.a~b+c/d==",
+        "error": "invalid_host"
+      },
+      {
+        "description": "port above 65535",
+        "link": "codexbar-sync-enroll://sync.example.com:65536#Fictional-Token_1.a~b+c/d==",
+        "error": "invalid_port"
+      },
+      {
+        "description": "query string",
+        "link": "codexbar-sync-enroll://sync.example.com?plan=x#Fictional-Token_1.a~b+c/d==",
+        "error": "unexpected_query"
+      },
+      {
+        "description": "bad port and no token: the address error comes first",
+        "link": "codexbar-sync-enroll://sync.example.com:0",
+        "error": "invalid_port"
+      }
+    ]
   }
 }

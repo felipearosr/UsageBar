@@ -3,7 +3,9 @@
 // language. Dependency-free so the Node tests can exercise it without GJS.
 //
 // The Pairing Link is the Sync Group's key. It reaches the CLI on stdin, never
-// in argv, and nothing here returns it inside an error or status string.
+// in argv, and nothing here returns it inside an error or status string. An
+// Enrollment Token goes on stdin too, inside an Enrollment Link, unless the
+// link can't carry it or the CLI is too old to read one.
 
 import {isUnknownCommand, needsCliNote} from './clicompat.js';
 import {jsonIn} from './clirunner.js';
@@ -27,6 +29,8 @@ export function infoArgs(server) {
     return ['sync', 'info', '--server', server.trim(), JSON_FLAG];
 }
 
+// The server and token as flags: without a token, or when `createLinkArgs`
+// can't be used. The token is in argv here, so prefer `runCreate`.
 export function createArgs({server, token = '', name = '', allowCleartext = false}) {
     const args = ['sync', 'create', '--server', server.trim()];
     if (token.trim())
@@ -36,6 +40,34 @@ export function createArgs({server, token = '', name = '', allowCleartext = fals
     if (allowCleartext)
         args.push('--yes');
     return [...args, JSON_FLAG];
+}
+
+// `-` makes the CLI read an Enrollment Link from stdin.
+export function createLinkArgs({name = '', allowCleartext = false} = {}) {
+    const args = ['sync', 'create', '-'];
+    if (name.trim())
+        args.push('--name', name.trim());
+    if (allowCleartext)
+        args.push('--yes');
+    return [...args, JSON_FLAG];
+}
+
+// A CLI from before Enrollment Links refuses the `-` while parsing its
+// arguments, before any request, so the token is still unused.
+export function refusedLinkArgument(result) {
+    return !result.ok && !result.reason && /unexpected argument/i.test(result.message ?? '');
+}
+
+// Creates the Sync Group with `run(args, stdin)`. The token is single-use:
+// only `refusedLinkArgument` allows a second try, with the flags.
+export async function runCreate(run, options) {
+    const link = enrollmentLink(options);
+    if (link) {
+        const result = await run(createLinkArgs(options), pairStdin(link));
+        if (!refusedLinkArgument(result))
+            return result;
+    }
+    return run(createArgs(options), null);
 }
 
 // `-` makes the CLI read the link from stdin: pass `pairStdin(link)` there.
@@ -89,14 +121,76 @@ export function statusArgs() {
     return ['sync', 'status', JSON_FLAG];
 }
 
+// ---------- Enrollment Links (docs/machine-sync-protocol.md §2.1) ----------
+
+// The `https://` or `http://` server URL without trailing slashes, or null.
+// Same address rules as the CLI's link parser.
+function serverURL(transport, address) {
+    const match = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/[^?]*)?$/i.exec(address);
+    if (!match)
+        return null;
+    const [, host, rawPort, path = ''] = match;
+    const port = rawPort === undefined ? null : Number(rawPort);
+    if (port !== null && (port < 1 || port > 65535))
+        return null;
+    return `${transport}://${host}${port === null ? '' : `:${port}`}${path.replace(/\/+$/, '')}`;
+}
+
+// Text pasted into the server field: null when it isn't a Machine Sync link
+// (treat it as a server URL), {server, token} for an Enrollment Link, else
+// {reason}. Anything with a Machine Sync scheme in it gets a non-null answer,
+// even when malformed, quoted or inside a pasted command: it may hold a Sync
+// Group's key.
+export function parseEnrollmentLink(text) {
+    const link = String(text ?? '').trim();
+    const scheme = /(codexbar-sync[a-z0-9+.-]*):(\/\/)?/i.exec(link);
+    if (!scheme)
+        return null;
+    const transport = {
+        'codexbar-sync-enroll': 'https',
+        'codexbar-sync-enroll+http': 'http',
+        'codexbar-sync': 'pairing',
+        'codexbar-sync+http': 'pairing',
+    }[scheme[1].toLowerCase()];
+    if (!transport || !scheme[2])
+        return {reason: 'invalid_enrollment_link'};
+    if (transport === 'pairing')
+        return {reason: 'is_pairing_link'};
+    if (scheme.index > 0)
+        return {reason: 'invalid_enrollment_link'};
+
+    const rest = link.slice(scheme[0].length);
+    const hash = rest.indexOf('#');
+    const server = serverURL(transport, hash < 0 ? rest : rest.slice(0, hash));
+    if (!server)
+        return {reason: 'invalid_address'};
+    const token = hash < 0 ? '' : rest.slice(hash + 1);
+    if (!/^[A-Za-z0-9\-._~+/=]+$/.test(token))
+        return {reason: 'invalid_enrollment_link'};
+    return {server, token};
+}
+
+// The Enrollment Link for a server URL and token, or null when there is no
+// token or the link wouldn't parse back to it.
+export function enrollmentLink({server, token = ''}) {
+    const wanted = token.trim();
+    const match = /^http(s)?:\/\/(.*)$/i.exec(server.trim());
+    if (!wanted || !match)
+        return null;
+    const link = `codexbar-sync-enroll${match[1] ? '' : '+http'}://${match[2]}#${wanted}`;
+    return parseEnrollmentLink(link).token === wanted ? link : null;
+}
+
 // ---------- answers ----------
 
-const LINK_PATTERN = /codexbar-sync(\+http)?:\/\/\S+/gi;
+const LINK_PATTERN = /codexbar-sync([a-z0-9+.-]*):\/\/\S+/gi;
 
 // Belt and braces for anything shown or logged: the CLI never puts the link
-// in an error, but a server message or a future change could.
+// in an error, but a server message or a future change could. Covers Pairing
+// Links and Enrollment Links.
 export function redactPairingLinks(text) {
-    return String(text ?? '').replace(LINK_PATTERN, '[Pairing Link]');
+    return String(text ?? '').replace(LINK_PATTERN, (_link, suffix) =>
+        /^-enroll/i.test(suffix) ? '[Enrollment Link]' : '[Pairing Link]');
 }
 
 // The reason parseResult gives a CLI that has no `codexbar sync` at all
@@ -178,6 +272,10 @@ const REASONS = {
     invalid_address: 'That isn’t a Sync Server address. Enter the full URL, starting with ' +
         'https:// (or http:// for a server on your own network).',
     invalid_key: 'This Pairing Link is incomplete. Copy the whole link, including the part after “#”.',
+    is_pairing_link: 'This is a Pairing Link. It joins a Sync Group that already exists. Use ' +
+        '“Join a Sync Group” below, or paste an Enrollment Link to create a new group.',
+    invalid_enrollment_link: 'This Enrollment Link is incomplete or damaged. Copy the whole ' +
+        'link again, including the part after “#”.',
     already_paired: 'This Machine is already in a Sync Group. Leave it before creating or ' +
         'joining another.',
     not_paired: 'This Machine isn’t in a Sync Group.',

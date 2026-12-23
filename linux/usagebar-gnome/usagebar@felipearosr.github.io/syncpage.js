@@ -5,7 +5,8 @@
 // GET /sync/status poll.
 //
 // The Pairing Link is a secret: it goes to the CLI on stdin, is shown only in
-// the dialog that offers to copy it, and is never logged.
+// the dialog that offers to copy it, and is never logged. An Enrollment Link
+// pasted into the server field is split into the server and token rows.
 
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
@@ -22,7 +23,6 @@ import {
     cleartextHost,
     cleartextWarning,
     colorMachines,
-    createArgs,
     createdText,
     forgetArgs,
     forgetWarning,
@@ -36,12 +36,14 @@ import {
     pairArgs,
     pairedText,
     pairStdin,
+    parseEnrollmentLink,
     pushArgs,
     pushText,
     RECOVERY_GUIDANCE,
     renameArgs,
     reportingDaySummary,
     retireArgs,
+    runCreate,
     serverSummary,
     settingsArgs,
     statusArgs,
@@ -262,9 +264,12 @@ export class MachineSyncPage {
         const group = new Adw.PreferencesGroup({
             title: 'Create a Sync Group',
             description: 'Enter the address of a Sync Server you run yourself, or one whose ' +
-                'operator gave you access.',
+                'operator gave you access. If you have an Enrollment Link, paste it instead.',
         });
-        const serverRow = new Adw.EntryRow({title: 'Sync Server URL', show_apply_button: true});
+        const serverRow = new Adw.EntryRow({
+            title: 'Sync Server URL or Enrollment Link',
+            show_apply_button: true,
+        });
         serverRow.input_purpose = Gtk.InputPurpose.URL;
         const infoRow = new Adw.ActionRow({title: 'Server', visible: false, use_markup: false});
         const tokenRow = new Adw.PasswordEntryRow({title: 'Enrollment Token', visible: false});
@@ -274,6 +279,7 @@ export class MachineSyncPage {
             group.add(row);
 
         let info = null;
+        let linked = null; // the pasted Enrollment Link behind both rows
         let checkSeq = 0;
         let busy = false;
         const update = () => {
@@ -282,7 +288,20 @@ export class MachineSyncPage {
             tokenRow.title = field.required ? 'Enrollment Token' : 'Enrollment Token (optional)';
             createRow.sensitive = !busy && canCreate({info, token: tokenRow.text});
         };
+        const cancelCheck = () => {
+            if (this._infoTimer)
+                GLib.source_remove(this._infoTimer);
+            this._infoTimer = 0;
+        };
         const check = async () => {
+            const link = parseEnrollmentLink(serverRow.text);
+            if (link?.server) {
+                serverRow.text = link.server;
+                // That emitted `changed`; this pass already checks the server.
+                cancelCheck();
+                tokenRow.text = link.token;
+                linked = link;
+            }
             const server = serverRow.text.trim();
             const seq = ++checkSeq;
             info = null;
@@ -292,6 +311,12 @@ export class MachineSyncPage {
                 return;
             }
             infoRow.visible = true;
+            // Never passed on to the CLI: it may hold a Sync Group's key.
+            if (link?.reason) {
+                infoRow.subtitle = friendlyError(link);
+                serverRow.add_css_class('error');
+                return;
+            }
             infoRow.subtitle = 'Asking the server…';
             const result = await this._run(infoArgs(server));
             if (!this._alive || seq !== checkSeq)
@@ -307,11 +332,16 @@ export class MachineSyncPage {
             update();
         };
         serverRow.connect('changed', () => {
+            // The link's token is for the link's server only.
+            if (linked && serverRow.text.trim() !== linked.server) {
+                if (tokenRow.text === linked.token)
+                    tokenRow.text = '';
+                linked = null;
+            }
             info = null;
             checkSeq++;
             update();
-            if (this._infoTimer)
-                GLib.source_remove(this._infoTimer);
+            cancelCheck();
             this._infoTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, INFO_DEBOUNCE_MS, () => {
                 this._infoTimer = 0;
                 check();
@@ -330,12 +360,12 @@ export class MachineSyncPage {
             busy = true;
             createRow.title = 'Creating…';
             update();
-            const result = await this._run(createArgs({
+            const result = await runCreate((args, stdin) => this._run(args, stdin), {
                 server: serverRow.text,
                 token: tokenField(info).visible ? tokenRow.text : '',
                 name: nameRow.text,
                 allowCleartext: info.cleartextWarning,
-            }));
+            });
             if (!this._alive)
                 return;
             busy = false;

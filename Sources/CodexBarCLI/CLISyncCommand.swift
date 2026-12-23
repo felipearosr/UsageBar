@@ -33,11 +33,16 @@ extension CodexBarCLI {
 
     static func runSyncCreate(_ values: ParsedValues) async {
         let output = CLIOutputPreferences.from(values: values)
-        guard let server = values.options["server"]?.last else {
-            Self.exit(code: .failure, message: "Missing --server <url>.", output: output, kind: .args)
+        let source: SyncCreateSource
+        do {
+            source = try SyncCreateSource(values: values, readStdin: Self.readSyncStdin)
+        } catch let error as SyncCreateArgumentError {
+            Self.exit(code: .failure, message: error.message, output: output, kind: .args)
+        } catch {
+            Self.syncFail(error, output: output)
         }
         // Checked against a throwaway key so the warning comes before any request.
-        if let preview = try? MachineSyncPairingLink(serverURL: server, rootKey: .generate()),
+        if let preview = try? MachineSyncPairingLink(serverURL: source.serverURL, rootKey: .generate()),
            !Self.confirmCleartext(preview, values: values, output: output)
         {
             let error = MachineSyncError.cleartextNotConfirmed(host: preview.host)
@@ -52,8 +57,8 @@ extension CodexBarCLI {
         let result: MachineSyncCreateResult
         do {
             result = try await MachineSyncGroupCreator.create(
-                serverURL: server,
-                enrollmentToken: values.options["token"]?.last,
+                serverURL: source.serverURL,
+                enrollmentToken: source.enrollmentToken,
                 displayName: values.options["name"]?.last,
                 environment: Self.syncEnvironment())
         } catch {
@@ -243,6 +248,7 @@ extension CodexBarCLI {
         switch error {
         case let error as MachineSyncError: error.reason
         case let error as MachineSyncPairingLinkError: error.reason
+        case let error as MachineSyncEnrollmentLinkError: error.reason
         default: nil
         }
     }
@@ -452,6 +458,9 @@ struct SyncCreateOptions: CommanderParsable {
 
     @Flag(name: .long("pretty"), help: "Pretty-print JSON output")
     var pretty: Bool = false
+
+    @Argument(help: "Enrollment Link (codexbar-sync-enroll://...), or - to read it from stdin")
+    var link: String = ""
 
     @Option(name: .long("server"), help: "Sync Server URL (https://...)")
     var server: String?

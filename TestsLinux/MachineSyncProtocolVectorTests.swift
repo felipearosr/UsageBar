@@ -67,11 +67,28 @@ struct MachineSyncProtocolVectorTests {
             let invalid: [Invalid]
         }
 
+        struct EnrollmentLinks: Decodable {
+            struct Valid: Decodable {
+                struct Result: Decodable {
+                    let baseURL: String
+                    let token: String
+                }
+
+                let description: String
+                let link: String
+                let result: Result
+            }
+
+            let valid: [Valid]
+            let invalid: [Links.Invalid]
+        }
+
         let rootKey: RootKey
         let keys: Keys
         let envelopes: [Envelope]
         let tamperedEnvelopes: [Tampered]
         let pairingLinks: Links
+        let enrollmentLinks: EnrollmentLinks
     }
 
     private static let vectors: Vectors = {
@@ -198,6 +215,31 @@ struct MachineSyncProtocolVectorTests {
         default: .invalidRootKey
         }
         #expect(throws: expected) { try MachineSyncPairingLink(parsing: vector.link) }
+    }
+
+    @Test(arguments: Self.vectors.enrollmentLinks.valid.map(\.description))
+    func `valid enrollment links parse as listed`(description: String) throws {
+        let vector = try #require(Self.vectors.enrollmentLinks.valid.first { $0.description == description })
+        let link = try MachineSyncEnrollmentLink(parsing: vector.link)
+        #expect(link.serverURL == vector.result.baseURL)
+        #expect(link.token == vector.result.token)
+    }
+
+    @Test(arguments: Self.vectors.enrollmentLinks.invalid.map(\.description))
+    func `invalid enrollment links are rejected for the listed reason`(description: String) throws {
+        let vector = try #require(Self.vectors.enrollmentLinks.invalid.first { $0.description == description })
+        let error = try #require(throws: (any Error).self) { try MachineSyncEnrollmentLink(parsing: vector.link) }
+        switch vector.error {
+        case "unsupported_scheme": #expect(error as? MachineSyncEnrollmentLinkError == .unsupportedScheme)
+        case "is_pairing_link": #expect(error as? MachineSyncEnrollmentLinkError == .pairingLink)
+        case "missing_token": #expect(error as? MachineSyncEnrollmentLinkError == .missingToken)
+        case "invalid_token": #expect(error as? MachineSyncEnrollmentLinkError == .invalidToken)
+        case "unexpected_query": #expect(error as? MachineSyncPairingLinkError == .unexpectedQuery)
+        case "missing_host": #expect(error as? MachineSyncPairingLinkError == .missingHost)
+        case "invalid_host": #expect(error as? MachineSyncPairingLinkError == .invalidHost)
+        case "invalid_port": #expect(error as? MachineSyncPairingLinkError == .invalidPort)
+        default: Issue.record("Unknown error code \(vector.error)")
+        }
     }
 
     @Test
