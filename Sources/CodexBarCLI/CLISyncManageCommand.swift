@@ -54,7 +54,7 @@ extension CodexBarCLI {
 
         // Push now so other Machines see the new name on their next read; a failed push is retried later.
         var pushError: Error?
-        if settings.pairingLink != nil {
+        if settings.isPaired {
             do {
                 _ = try await MachineSyncPusher.push(environment: environment)
             } catch {
@@ -115,7 +115,8 @@ extension CodexBarCLI {
 
     private static func runSyncLeave(_ values: ParsedValues, output: CLIOutputPreferences) throws {
         let environment = Self.syncEnvironment()
-        guard try environment.store.loadSettings()?.pairingLink != nil else { throw MachineSyncError.notPaired }
+        // Before the prompt, so an unpaired Machine isn't asked whether to leave.
+        _ = try MachineSyncSession.pairedSettings(environment: environment)
         guard Self.confirmSyncAction(Self.syncLeavePrompt, values: values, output: output) else {
             throw SyncManageArgumentError(message: "Still paired. Pass --yes to leave without asking.")
         }
@@ -193,7 +194,7 @@ extension CodexBarCLI {
 
     static func syncRenameText(_ settings: MachineSyncSettings, pushError: String?) -> String {
         var lines = ["This Machine is now \"\(settings.displayName ?? settings.machineID)\"."]
-        if settings.pairingLink == nil {
+        if !settings.isPaired {
             lines.append("It isn't in a Sync Group; the name is used when it pairs.")
         } else if let pushError {
             lines.append("The push failed and will be retried by `codexbar sync push`: \(pushError)")

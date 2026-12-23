@@ -80,7 +80,7 @@ public enum MachineSyncGroupCreator {
         environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
     {
         let existing = try environment.store.loadSettings()
-        guard existing?.pairingLink == nil else { throw MachineSyncError.alreadyPaired }
+        guard existing?.isPaired != true else { throw MachineSyncError.alreadyPaired }
 
         let link = try MachineSyncPairingLink(serverURL: serverURL, rootKey: .generate())
         let keys = link.keys
@@ -159,7 +159,7 @@ public enum MachineSyncPairer {
         environment: MachineSyncEnvironment) async throws -> MachineSyncPairResult
     {
         let existing = try environment.store.loadSettings()
-        guard existing?.pairingLink == nil else { throw MachineSyncError.alreadyPaired }
+        guard existing?.isPaired != true else { throw MachineSyncError.alreadyPaired }
 
         let link = try MachineSyncPairingLink(parsing: pairingLink.trimmingCharacters(in: .whitespacesAndNewlines))
         if link.cleartextWarning, !allowCleartext { throw MachineSyncError.cleartextNotConfirmed(host: link.host) }
@@ -210,16 +210,13 @@ public enum MachineSyncPusher {
     /// `profile` whose plaintext changed since the last successful upload. The first push after `create` or
     /// `pair` backfills every day inside the retention window instead (§8.2).
     public static func push(environment: MachineSyncEnvironment) async throws -> MachineSyncPushOutcome {
-        guard let settings = try environment.store.loadSettings(), let rawLink = settings.pairingLink else {
-            throw MachineSyncError.notPaired
-        }
-        let link = try MachineSyncPairingLink(parsing: rawLink)
+        let session = try MachineSyncSession.open(environment: environment)
         guard let lock = try MachineSyncPushLock.acquire(at: environment.store.lockURL) else {
             return .skippedLocked
         }
         defer { withExtendedLifetime(lock) {} }
 
-        let keys = link.keys
+        let keys = session.keys
         let now = environment.now()
         var state = try environment.store.loadState() ?? MachineSyncPushState()
         if state.groupID != keys.groupIDBase64URL {
@@ -230,11 +227,11 @@ public enum MachineSyncPusher {
         }
 
         var cycle = PushCycle(
-            client: MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport),
+            client: session.client,
             keys: keys,
-            machineID: settings.machineID)
+            machineID: session.settings.machineID)
         do {
-            try await cycle.run(settings: settings, environment: environment, now: now, state: &state)
+            try await cycle.run(settings: session.settings, environment: environment, now: now, state: &state)
         } catch let error as MachineSyncError where error.isTransient {
             state.consecutiveFailures += 1
             state.nextAttemptAt = now.addingTimeInterval(Self.backoffDelay(

@@ -219,9 +219,9 @@ From the container build (`.build/debug/CodexBarCLI`), with a scratch `HOME` and
   prints the UsageBar version. Only check `--version` on a packaged build (step 9), where it must print the
   UsageBar release.
 - `codexbar sync status` runs (not "Unknown command"); unpaired it reports so.
-- `codexbar serve`: `/health` is ok, `/sync/status` returns `{"paired":false}`, `POST /sync/push` returns 409
-  "Machine Sync is off", `GET /sync/push` returns 405, `/cost?provider=codex&days=7` answers with
-  `historyDays: 7`.
+- `codexbar serve`: `/health` is ok, `/sync/status` returns `{"paired":false,"reason":"not_paired"}`,
+  `POST /sync/push` returns 409 "Machine Sync is off", `GET /sync/push` returns 405,
+  `/cost?provider=codex&days=7` answers with `historyDays: 7`.
 - A copy of a real `config.json` gives `Config: OK`.
 
 Don't run live provider fetches or anything that reads the Keychain (AGENTS.md).
