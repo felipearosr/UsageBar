@@ -46,6 +46,7 @@ import {
     extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, resetSecs, windowLabel, windowsOf, worstPercent,
     worstWindow,
 } from './payload.js';
+import {limitedArgv} from './servelimit.js';
 import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
@@ -2131,7 +2132,7 @@ export default class UsageBarExtension extends Extension {
                     });
                     for (const [key, value] of Object.entries(env))
                         launcher.setenv(key, value, true);
-                    const proc = launcher.spawnv(argv);
+                    const proc = launcher.spawnv(limitedArgv(argv));
                     return {
                         wait: cb => proc.wait_async(null, (p, res) => {
                             try {

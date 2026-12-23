@@ -205,6 +205,10 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/servesupervisor.js`: serve child supervisor
   with restart backoff, a port per spawn, and SIGTERM followed by SIGKILL.
   Pure logic tested in `tests/servesupervisor.test.mjs`.
+- `usagebar@felipearosr.github.io/servelimit.js`: runs serve in its own systemd
+  scope with a memory limit (1.5 GB, plus 512 MB of swap), bound to the shell's
+  service so it stops with it, or without a limit where `systemd-run` doesn't
+  work. Tested in `tests/servelimit.test.mjs`.
 - `usagebar@felipearosr.github.io/serveclient.js`: the only module that
   builds serve URLs: one method per route, request sharing (`inflight.js`)
   and typed errors, over an injected transport. Tested in
