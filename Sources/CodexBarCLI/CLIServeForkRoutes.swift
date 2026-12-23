@@ -66,12 +66,18 @@ extension CodexBarCLI {
         return CLILocalHTTPResponse(status: status, body: Data(json.utf8))
     }
 
-    /// Upstream's private `serveError`: `{"error": message}`.
-    static func forkServeError(status: CLIHTTPStatus, message: String) -> CLILocalHTTPResponse {
-        self.forkServeJSON(ForkServeErrorPayload(error: message), status: status)
+    /// Upstream's private `serveError`: `{"error": message}`, plus a machine-readable `reason` when there is one.
+    static func forkServeError(
+        status: CLIHTTPStatus,
+        message: String,
+        reason: String? = nil) -> CLILocalHTTPResponse
+    {
+        self.forkServeJSON(ForkServeErrorPayload(error: message, reason: reason), status: status)
     }
 }
 
 private struct ForkServeErrorPayload: Encodable {
     let error: String
+    /// Absent from the JSON when `nil`.
+    let reason: String?
 }

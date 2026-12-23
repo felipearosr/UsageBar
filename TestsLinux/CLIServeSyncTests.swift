@@ -186,6 +186,7 @@ struct CLIServeSyncTests {
         let object = try await Self.status(context, refresh: true)
         #expect(object["paired"] as? Bool == true)
         #expect((object["error"] as? String)?.contains("Couldn't reach the Sync Server") == true)
+        #expect(object["reason"] as? String == "network")
         // Still the time of the last successful read.
         #expect(object["refreshedAt"] as? String == "2026-09-24T12:30:00Z")
         let status = try #require(object["status"] as? [String: Any])
@@ -214,6 +215,7 @@ struct CLIServeSyncTests {
 
         let unpaired = await CodexBarCLI.serveSyncPush(environment: context.environment, coordinator: coordinator)
         #expect(unpaired.status == .conflict)
+        #expect(try Self.object(unpaired)["reason"] as? String == "not_paired")
 
         try await context.create()
         context.server.failNext(FakeSyncServer.Failure(status: 403, code: "machine_limit"))

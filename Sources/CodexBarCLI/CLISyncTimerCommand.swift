@@ -13,15 +13,7 @@ extension CodexBarCLI {
             if uninstall {
                 result = try installer.uninstall()
             } else {
-                // A timer on an unpaired Machine would only fail every 150 s.
-                guard try MachineSyncStore().loadSettings()?.pairingLink != nil else {
-                    Self.exit(
-                        code: .failure,
-                        message: "This Machine isn't in a Sync Group. Run `codexbar sync create` or "
-                            + "`codexbar sync pair` first.",
-                        output: output,
-                        kind: .args)
-                }
+                try Self.requireSyncTimerPairing(environment: Self.syncEnvironment())
                 guard let executable = Self.syncTimerExecutablePath() else {
                     Self.exit(
                         code: .failure,
@@ -32,7 +24,7 @@ extension CodexBarCLI {
                 result = try installer.install(executablePath: executable)
             }
         } catch {
-            Self.exit(code: .failure, message: Self.syncErrorMessage(error), output: output, kind: .runtime)
+            Self.syncFail(error, output: output)
         }
 
         switch output.format {
@@ -44,6 +36,11 @@ extension CodexBarCLI {
             Self.printJSON(SyncTimerPayload(result, uninstall: uninstall), pretty: output.pretty)
         }
         Self.exit(code: result.failedCommands.isEmpty ? .success : .failure, output: output)
+    }
+
+    /// Throws unless this Machine can push: a timer on an unpaired Machine would only fail every 150 s.
+    static func requireSyncTimerPairing(environment: MachineSyncEnvironment) throws {
+        _ = try MachineSyncSession.open(environment: environment)
     }
 
     /// The absolute path the timer should run. Keeps a symlink (e.g. a Homebrew `bin/codexbar`) unresolved so
