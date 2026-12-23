@@ -1,17 +1,20 @@
+import CodexBarCore
 import Foundation
 
 // MARK: - UsageBar serve route-extension hook
 
 /// Routes UsageBar adds to upstream's `codexbar serve`. Upstream's `handleServeRequest` carries one call into this
 /// file, before its own router, so upstream's route and runtime changes rarely conflict with the fork:
-/// - `forkServeResponse(_:runtime:)` gets first refusal on every request. It answers a fork route (including the
+/// - `forkServeResponse` gets first refusal on every request. It answers a fork route (including the
 ///   405 for a fork path with the wrong method) or returns `nil`, and upstream's router handles the request as if
 ///   the fork weren't there. `GET /health` is answered here too, with upstream's fields plus the capabilities, and
 ///   so is `GET /usage?accounts=all` (one row per Provider Account).
 extension CodexBarCLI {
+    /// `syncEnvironment` is for tests; `nil` means this user's own Machine Sync files.
     static func forkServeResponse(
         _ request: CLILocalHTTPRequest,
-        runtime: ServeRuntime) async -> CLILocalHTTPResponse?
+        runtime: ServeRuntime,
+        syncEnvironment: MachineSyncEnvironment? = nil) async -> CLILocalHTTPResponse?
     {
         // `/health` gains the version halves and capabilities (CLICapabilities.swift). A wrong method falls
         // through to upstream's router and its 405.
@@ -57,7 +60,11 @@ extension CodexBarCLI {
             return self.forkServeError(status: .methodNotAllowed, message: "method not allowed")
         }
         guard let route else { return nil }
-        return await self.serveSyncRoute(route, request: request, runtime: runtime)
+        return await self.serveSyncRoute(
+            route,
+            request: request,
+            runtime: runtime,
+            environment: syncEnvironment ?? self.serveSyncEnvironment())
     }
 
     /// Upstream's private `serveJSON`, for fork routes: compact JSON with ISO 8601 dates.

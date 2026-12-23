@@ -47,7 +47,7 @@ actor CLIServeSyncCoordinator {
     }
 }
 
-/// The `/sync/*` routes `codexbar serve` answers through ``CodexBarCLI/forkServeResponse(_:runtime:)``.
+/// The `/sync/*` routes `codexbar serve` answers through `forkServeResponse`.
 enum CLIServeSyncRoute: Equatable {
     /// This Machine's view of its Sync Group. `refresh` pulls new blobs from the Sync Server first.
     case syncStatus(refresh: Bool)
@@ -107,12 +107,12 @@ extension CodexBarCLI {
         _ route: CLIServeSyncRoute,
         request: CLILocalHTTPRequest,
         runtime: ServeRuntime,
+        environment: MachineSyncEnvironment,
         coordinator: CLIServeSyncCoordinator = .shared) async -> CLILocalHTTPResponse
     {
         guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
             return self.serveUnauthorizedResponse()
         }
-        let environment = self.serveSyncEnvironment()
         switch route {
         case let .syncStatus(refresh):
             return await self.addingNoStore(self.serveSyncStatus(

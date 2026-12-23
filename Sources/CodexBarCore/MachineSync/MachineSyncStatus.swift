@@ -276,7 +276,8 @@ extension MachineSyncDay {
 
 // MARK: - Status
 
-/// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `--json` payload.
+/// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `status` of `GET /sync/status` and to the
+/// main fields of `sync status --json`.
 public struct MachineSyncStatus: Encodable, Sendable, Equatable {
     public struct Spend: Encodable, Sendable, Equatable {
         public var costUSD: Double = 0

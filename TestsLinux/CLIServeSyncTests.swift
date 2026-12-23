@@ -196,6 +196,26 @@ struct CLIServeSyncTests {
     }
 
     @Test
+    func `the route hook answers a failed refresh with the last good data and its reason`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        try await context.create()
+        _ = try await context.push()
+        _ = try await context.refresh()
+
+        context.server.failNextWithNetworkError()
+        let response = try #require(try await CodexBarCLI.forkServeResponse(
+            Self.request("GET", "/sync/status?refresh=1"),
+            runtime: Self.runtime(),
+            syncEnvironment: context.environment))
+        #expect(response.status == .ok)
+        #expect(response.extraHeaders.contains { $0 == ("Cache-Control", "no-store") })
+        let object = try Self.object(response)
+        #expect(Set(object.keys) == ["paired", "status", "refreshedAt", "error", "reason"])
+        #expect(object["reason"] as? String == "network")
+    }
+
+    @Test
     func `failed first refresh is paired with only the error`() async throws {
         let context = MachineSyncTestContext(now: Self.now)
         defer { context.cleanup() }
