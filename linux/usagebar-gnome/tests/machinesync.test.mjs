@@ -174,7 +174,7 @@ test('each reason of a failed read has its own sentence', () => {
         ['http_500', 'The Sync Server is having problems.'],
         ['http_503', 'The Sync Server is having problems.'],
         ['rate_limited', 'The Sync Server is getting too many requests.'],
-        ['enrollment_expired', 'The Sync Group has expired on the Sync Server.'],
+        ['enrollment_expired', 'The Enrollment Token or this Sync Group has expired.'],
         ['unsupported_server', "This Sync Server doesn't support this version of Machine Sync."],
         ['invalid_response', "The Sync Server sent an answer UsageBar can't read."],
         ['http_418', neutral],

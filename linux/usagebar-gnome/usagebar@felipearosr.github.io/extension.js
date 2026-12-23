@@ -2407,11 +2407,12 @@ export default class UsageBarExtension extends Extension {
     // The serve client every request goes through, and the Machine Sync state
     // read through it. The UI smoke connects its own (fakeserve.js).
     _connectServe(serve) {
+        let sync = null;
         const current = act => (...args) => {
             if (this._sync === sync)
                 act(...args);
         };
-        const sync = new SyncMonitor({
+        sync = new SyncMonitor({
             serve,
             tabVisible: () => this._machinesTabVisible(),
             onHealth: current(ok => this._healthAnswered(ok)),
@@ -3077,7 +3078,7 @@ export default class UsageBarExtension extends Extension {
             };
             serve.answer('GET /health', {status: 'ok', capabilities: ['machineSync']});
             serve.answer('POST /sync/push', {status: 'pushed', uploaded: []});
-            this._connectServe(serve.client());
+            this._connectServe(serve.client({port: () => this._supervisor?.port}));
             setSync({
                 paired: true,
                 refreshedAt: iso,

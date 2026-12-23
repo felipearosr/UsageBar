@@ -117,14 +117,15 @@ const SYNC_ERROR_TEXTS = {
     invalid_address: BAD_PAIRING_LINK,
     not_paired: "This Machine isn't in a Sync Group.",
     rate_limited: 'The Sync Server is getting too many requests.',
-    enrollment_expired: 'The Sync Group has expired on the Sync Server.',
+    enrollment_expired: 'The Enrollment Token or this Sync Group has expired.',
     unsupported_server: "This Sync Server doesn't support this version of Machine Sync.",
     invalid_response: "The Sync Server sent an answer UsageBar can't read.",
 };
 
-// What a failed Machine Sync read means, for the popover. `reason` is the
-// CLI's machine-readable one (MachineSyncError.reason); an older CLI sends
-// none, which reads as an unreachable server.
+// What a failed Machine Sync read means, for the popover, in fewer words than
+// Settings has room for (REASONS in syncprefs.js). `reason` is serve's
+// machine-readable one (MachineSyncError.reason); a serve that sends none
+// reads as an unreachable server.
 export function syncErrorText(reason) {
     if (!reason)
         return SYNC_ERROR_TEXTS.network;
