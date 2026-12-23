@@ -1,7 +1,7 @@
 import Foundation
 
-/// Everything an operation needs once this Machine belongs to a Sync Group. Opening one is the only way Core gets
-/// from saved settings to keys and a client, so "paired" means the same thing everywhere.
+/// Everything an operation needs once this Machine belongs to a Sync Group. Opening one is the only way from saved
+/// settings to keys and a client, so every such operation fails the same way on an unpaired Machine.
 public struct MachineSyncSession: Sendable {
     public let settings: MachineSyncSettings
     public let link: MachineSyncPairingLink
@@ -12,15 +12,23 @@ public struct MachineSyncSession: Sendable {
     /// Throws `notPaired` when there are no settings or no Pairing Link, and `MachineSyncPairingLinkError` when the
     /// saved link can't be parsed.
     public static func open(environment: MachineSyncEnvironment) throws -> MachineSyncSession {
-        guard let settings = try environment.store.loadSettings(), let link = try settings.parsedPairingLink else {
-            throw MachineSyncError.notPaired
-        }
+        let settings = try self.pairedSettings(environment: environment)
+        guard let link = try settings.parsedPairingLink else { throw MachineSyncError.notPaired }
         return MachineSyncSession(
             settings: settings,
             link: link,
             keys: link.keys,
             client: MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport),
             store: environment.store)
+    }
+
+    /// The settings of a paired Machine, without parsing the link: `leave` must work when the saved link is broken.
+    /// Throws `notPaired` when there are no settings or no Pairing Link.
+    public static func pairedSettings(environment: MachineSyncEnvironment) throws -> MachineSyncSettings {
+        guard let settings = try environment.store.loadSettings(), settings.isPaired else {
+            throw MachineSyncError.notPaired
+        }
+        return settings
     }
 
     /// The local cache, or `nil` when it is missing, unreadable, or belongs to another Sync Group. Read on demand

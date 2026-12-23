@@ -178,9 +178,7 @@ public enum MachineSyncManager {
     /// and the Machine ID and display name are kept, so pairing again restores the same Machine.
     @discardableResult
     public static func leave(environment: MachineSyncEnvironment) throws -> MachineSyncSettings {
-        guard var settings = try environment.store.loadSettings(), settings.isPaired else {
-            throw MachineSyncError.notPaired
-        }
+        var settings = try MachineSyncSession.pairedSettings(environment: environment)
         guard let lock = try MachineSyncPushLock.acquire(at: environment.store.lockURL) else {
             throw MachineSyncError.pushInProgress
         }

@@ -115,7 +115,8 @@ extension CodexBarCLI {
 
     private static func runSyncLeave(_ values: ParsedValues, output: CLIOutputPreferences) throws {
         let environment = Self.syncEnvironment()
-        guard try environment.store.loadSettings()?.isPaired == true else { throw MachineSyncError.notPaired }
+        // Before the prompt, so an unpaired Machine isn't asked whether to leave.
+        _ = try MachineSyncSession.pairedSettings(environment: environment)
         guard Self.confirmSyncAction(Self.syncLeavePrompt, values: values, output: output) else {
             throw SyncManageArgumentError(message: "Still paired. Pass --yes to leave without asking.")
         }

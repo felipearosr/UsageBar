@@ -50,6 +50,8 @@ struct CLISyncNotPairedTests {
                 try await MachineSyncManager.forget(machineID: Self.machineID, environment: environment)
             }
         case .leave:
+            // The command checks before it prompts, then leaves.
+            await Self.expectNotPaired { _ = try MachineSyncSession.pairedSettings(environment: environment) }
             await Self.expectNotPaired { _ = try MachineSyncManager.leave(environment: environment) }
         case .renameWithoutSettings:
             await Self.expectNotPaired { _ = try MachineSyncManager.rename(to: "desk", environment: environment) }

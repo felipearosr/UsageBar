@@ -33,7 +33,8 @@ public enum MachineSyncError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .notPaired:
-            return "Machine Sync is off. Run `codexbar sync create --server <url>` first."
+            return "Machine Sync is off. Run `codexbar sync create --server <url>` to start a Sync Group, or "
+                + "`codexbar sync pair <link>` to join one."
         case .alreadyPaired:
             return "This Machine already belongs to a Sync Group. Leave it before creating or joining another."
         case .unsupportedServer:
