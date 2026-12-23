@@ -17,6 +17,7 @@ import Pango from 'gi://Pango';
 
 import {needsCliNote} from './clicompat.js';
 import {hexColor} from './modelprefs.js';
+import {expiryNotice} from './syncexpiry.js';
 import {
     CLI_WITHOUT_SYNC,
     canCreate,
@@ -461,6 +462,19 @@ export class MachineSyncPage {
             use_markup: false,
         });
         group.add(serverRow);
+
+        // Shown once the status the Other Machines group loads says the
+        // group ends soon or has ended.
+        const expiryRow = new Adw.ActionRow({visible: false, use_markup: false});
+        expiryRow.add_prefix(new Gtk.Image({icon_name: 'dialog-warning-symbolic'}));
+        group.add(expiryRow);
+        group._usagebarAttach = () => {
+            this._statusListeners.push(status => {
+                const notice = expiryNotice(status?.expiresAt);
+                expiryRow.title = notice ?? '';
+                expiryRow.visible = !!notice;
+            });
+        };
 
         const linkRow = new Adw.ActionRow({
             title: 'Pairing Link',

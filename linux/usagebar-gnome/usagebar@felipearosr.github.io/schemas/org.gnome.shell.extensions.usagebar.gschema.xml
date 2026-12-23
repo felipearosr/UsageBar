@@ -173,7 +173,12 @@
     <key name="notify-enabled" type="b">
       <default>true</default>
       <summary>Notify on high usage</summary>
-      <description>Send a notification when a rate window crosses a notify threshold, once per threshold per reset cycle.</description>
+      <description>Send a notification when a rate window crosses a notify threshold, once per threshold per reset cycle, and 3 days and 1 day before a Sync Group expires.</description>
+    </key>
+    <key name="notified-sync-expiry" type="s">
+      <default>''</default>
+      <summary>Last Sync Group expiry notification</summary>
+      <description>Internal: which expiry was announced and how close it was, so a restart doesn't announce it again.</description>
     </key>
     <key name="notify-session-thresholds" type="ai">
       <default>[80, 95]</default>

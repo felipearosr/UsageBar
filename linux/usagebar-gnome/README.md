@@ -202,6 +202,9 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/notify.js`: pure Quota notification planner.
   Its memo survives disable/enable and stale rows, and prunes expired cycles.
   Tested in `tests/notify.test.mjs`.
+- `usagebar@felipearosr.github.io/syncexpiry.js`: when a Sync Group ends: the
+  notice and the once-only notifications, with a memo kept in GSettings.
+  Tested in `tests/syncexpiry.test.mjs`.
 - `usagebar@felipearosr.github.io/servesupervisor.js`: serve child supervisor
   with restart backoff, a port per spawn, and SIGTERM followed by SIGKILL.
   Pure logic tested in `tests/servesupervisor.test.mjs`.
