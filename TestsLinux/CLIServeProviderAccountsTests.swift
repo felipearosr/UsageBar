@@ -8,6 +8,7 @@ import Testing
 struct CLIServeProviderAccountsTests {
     private static let personalID = UUID(uuidString: "6F0C2A9E-1B4D-4C8A-9E2F-0A1B2C3D4E5F")!
     private static let workID = UUID(uuidString: "0D9E8F7A-6B5C-4D3E-8F1A-2B3C4D5E6F70")!
+    private static let sideID = UUID(uuidString: "3C2B1A09-8F7E-4D6C-9B5A-4E3D2C1B0A9F")!
     private static let personalAccountID = "token:6f0c2a9e-1b4d-4c8a-9e2f-0a1b2c3d4e5f"
     private static let workAccountID = "token:0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70"
     private static let updatedAt = Date(timeIntervalSince1970: 1_790_000_000)
@@ -17,6 +18,7 @@ struct CLIServeProviderAccountsTests {
     }
 
     private static let twoAccounts = [account(personalID, "Personal"), account(workID, "Work")]
+    private static let threeAccounts = twoAccounts + [account(sideID, "Side")]
 
     private static func config(_ accounts: [ProviderTokenAccount], activeIndex: Int = 0) -> CodexBarConfig {
         CodexBarConfig(providers: [ProviderConfig(
@@ -93,11 +95,13 @@ struct CLIServeProviderAccountsTests {
     }
 
     /// Answers for whichever account the selector names, with a cache key unrelated to any account id (serve must
-    /// tag rows itself). `failing` labels error out; `hang` makes every account fetch outlast the budget.
+    /// tag rows itself). `failing` labels error out; `hanging` labels outlast any budget here, and with a `gate`
+    /// they also ignore cancellation until the test opens it.
     private static func stubFetch(
         _ accounts: [ProviderTokenAccount],
         failing: Set<String> = [],
-        hang: Bool = false,
+        hanging: Set<String> = [],
+        gate: HangGate? = nil,
         calls: CallLog = CallLog()) -> CodexBarCLI.ProviderAccountUsageFetch
     {
         { _, selector in
@@ -113,7 +117,13 @@ struct CLIServeProviderAccountsTests {
             case let .tokenIndex(index):
                 let account = accounts[index]
                 await calls.record(account.label)
-                if hang { try? await Task.sleep(for: .seconds(3)) }
+                if hanging.contains(account.label) {
+                    if let gate {
+                        await gate.wait()
+                    } else {
+                        try? await Task.sleep(for: .seconds(30))
+                    }
+                }
                 output.payload.append(Self.payload(
                     label: account.label,
                     cacheAccountKey: "upstream-\(index)",
@@ -132,6 +142,36 @@ struct CLIServeProviderAccountsTests {
         private(set) var calls: [String] = []
         func record(_ label: String) {
             self.calls.append(label)
+        }
+    }
+
+    /// Holds a fetch until `open()`, whatever happens to its task: a fetch that ignores cancellation.
+    actor HangGate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            guard !self.isOpen else { return }
+            await withCheckedContinuation { self.waiters.append($0) }
+        }
+
+        func open() {
+            self.isOpen = true
+            let waiters = self.waiters
+            self.waiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+    }
+
+    /// The labels' rows are timeouts, and every other row has usage and no error.
+    private static func expectOnlyTimedOut(_ timedOut: Set<String>, in rows: [[String: Any]]) {
+        for row in rows {
+            let label = row["accountLabel"] as? String ?? ""
+            let error = (row["error"] as? [String: Any])?["message"] as? String
+            #expect(error == (timedOut.contains(label) ? "openrouter usage timed out" : nil), "\(label)")
+            #expect((row["usage"] != nil) == !timedOut.contains(label), "\(label)")
         }
     }
 
@@ -210,9 +250,10 @@ struct CLIServeProviderAccountsTests {
         let timedOut = try await Self.serve(
             config,
             deadline: ContinuousClock().now.advanced(by: .milliseconds(200)),
-            fetch: Self.stubFetch(Self.twoAccounts, hang: true))
+            fetch: Self.stubFetch(Self.twoAccounts, hanging: ["Personal", "Work"]))
         let rows = try Self.rows(timedOut)
-        // The coordinator's one untagged timeout row became one row per account, tagged and still multi-account.
+        // Every account timed out, each on its own share or all at once on the provider's deadline: either way there
+        // is one row per account, tagged and still multi-account.
         #expect(rows.map { $0["accountId"] as? String } == [Self.personalAccountID, Self.workAccountID])
         #expect(rows.map { $0["accountLabel"] as? String } == ["Personal", "Work"])
         #expect(rows.map { $0["active"] as? Bool } == [false, true])
@@ -230,6 +271,97 @@ struct CLIServeProviderAccountsTests {
         #expect(restored.map { $0["accountId"] as? String } == [Self.personalAccountID, Self.workAccountID])
         #expect(restored.allSatisfy { $0["error"] == nil && $0["usage"] != nil })
         #expect(restored.allSatisfy { $0["updatedAt"] as? String == "2026-09-21T14:13:20Z" })
+    }
+
+    @Test(arguments: ["Personal", "Work"])
+    func `an account that hangs and ignores cancellation times out alone on every refresh`(
+        hung: String) async throws
+    {
+        let calls = CallLog()
+        let gate = HangGate()
+        let operations = CLIServeOperationCoordinator<UsageCommandOutput>()
+        let fetch = Self.stubFetch(Self.twoAccounts, hanging: [hung], gate: gate, calls: calls)
+        var responses: [CLILocalHTTPResponse] = []
+        for _ in 0..<3 {
+            try await responses.append(Self.serve(
+                Self.config(Self.twoAccounts),
+                deadline: ContinuousClock().now.advanced(by: .milliseconds(1500)),
+                operations: operations,
+                fetch: fetch))
+        }
+        let started = await calls.calls
+        await gate.open()
+
+        #expect(responses.count == 3)
+        for response in responses {
+            let rows = try Self.rows(response)
+            #expect(rows.map { $0["accountId"] as? String } == [Self.personalAccountID, Self.workAccountID])
+            Self.expectOnlyTimedOut([hung], in: rows)
+        }
+        // The hung fetch is still running, so no refresh started it again.
+        #expect(started.count(where: { $0 == hung }) == 1)
+        #expect(started.count(where: { $0 != hung }) == 3)
+    }
+
+    @Test
+    func `a hang that heeds cancellation costs only its own row`() async throws {
+        let rows = try await Self.rows(Self.serve(
+            Self.config(Self.twoAccounts),
+            deadline: ContinuousClock().now.advanced(by: .milliseconds(1500)),
+            fetch: Self.stubFetch(Self.twoAccounts, hanging: ["Personal"])))
+        #expect(rows.map { $0["accountId"] as? String } == [Self.personalAccountID, Self.workAccountID])
+        Self.expectOnlyTimedOut(["Personal"], in: rows)
+    }
+
+    @Test(arguments: ["Personal", "Side"])
+    func `two hanging accounts of three leave the healthy one its row`(healthy: String) async throws {
+        let hanging = Set(Self.threeAccounts.map(\.label)).subtracting([healthy])
+        let rows = try await Self.rows(Self.serve(
+            Self.config(Self.threeAccounts),
+            deadline: ContinuousClock().now.advanced(by: .seconds(2)),
+            fetch: Self.stubFetch(Self.threeAccounts, hanging: hanging)))
+        #expect(rows.map { $0["accountLabel"] as? String } == ["Personal", "Work", "Side"])
+        Self.expectOnlyTimedOut(hanging, in: rows)
+    }
+
+    @Test
+    func `a provider with one account keeps the whole budget`() async throws {
+        let only = Self.account(Self.personalID, "Personal")
+        let stub = Self.stubFetch([only])
+        let rows = try await Self.rows(Self.serve(
+            Self.config([only]),
+            deadline: ContinuousClock().now.advanced(by: .seconds(2)),
+            fetch: { provider, selector in
+                // More than half the budget.
+                try? await Task.sleep(for: .milliseconds(1100))
+                return await stub(provider, selector)
+            }))
+        #expect(rows.count == 1)
+        #expect(rows.first?["usage"] != nil)
+        #expect(rows.first?["error"] == nil)
+    }
+
+    @Test
+    func `accounts split what the refresh delays leave of the budget`() {
+        // 95% of the budget, in equal parts.
+        #expect(CodexBarCLI.providerAccountFetchShare(
+            remaining: .seconds(2),
+            accountCount: 2,
+            refreshDelay: nil) == .milliseconds(950))
+        // Three accounts wait twice: 95% of 6 seconds, in three parts.
+        #expect(CodexBarCLI.providerAccountFetchShare(
+            remaining: .seconds(10),
+            accountCount: 3,
+            refreshDelay: .seconds(2)) == .milliseconds(1900))
+        // Delays longer than the budget, or a deadline already past, leave nothing.
+        #expect(CodexBarCLI.providerAccountFetchShare(
+            remaining: .seconds(1),
+            accountCount: 3,
+            refreshDelay: .seconds(1)) == .zero)
+        #expect(CodexBarCLI.providerAccountFetchShare(
+            remaining: .seconds(-1),
+            accountCount: 2,
+            refreshDelay: nil) == .zero)
     }
 
     @Test
