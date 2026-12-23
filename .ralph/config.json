@@ -20,5 +20,5 @@
   "plan": ".ralph/plan.md",
   "journal": { "dir": "journal/usagebar", "branch": "ralph-journal" },
   "executorGuard": { "refuse": ["./linux/run-dev.sh"] },
-  "loops": ["ralph"]
+  "loops": ["ralph", "rafa", "rita", "remi", "rosa", "rubi", "rene"]
 }
