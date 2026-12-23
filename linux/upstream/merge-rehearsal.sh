@@ -90,13 +90,16 @@ cmd_merge() {
   git "${GIT_ID[@]}" merge --no-ff --no-edit -X theirs -m "Rehearse merge of ${ref} (upstream side)" \
     "$upstream" >> "$out/merge.log" 2>&1 && return 0
   # Leftovers -X theirs can't settle (modify/delete, add/add): take upstream's file or deletion.
+  # List them before touching any: a git diff still running can hold index.lock and fail the git rm.
+  local leftovers
+  leftovers="$(git diff --name-only --diff-filter=U)"
   while IFS= read -r path; do
     if git cat-file -e "${upstream}:${path}" 2>/dev/null; then
       git checkout "$upstream" -- "$path"
     else
       git rm -q -- "$path"
     fi
-  done < <(git diff --name-only --diff-filter=U)
+  done <<< "$leftovers"
   git "${GIT_ID[@]}" commit -q --no-edit
 }
 

@@ -56,7 +56,23 @@ fork_main="$(git rev-parse HEAD)"
 
 # 1. Conflicting merge.
 out="$WORK/out"
-"$SCRIPT" merge v0.2.0 "$out" || fail "merge exited non-zero"
+# The git shim makes the conflict listing hold index.lock until it exits, as a real
+# git diff refreshing the index can, so resolving files while it runs always fails.
+mkdir -p "$WORK/shim"
+real_git="$(command -v git)"
+cat > "$WORK/shim/git" <<SHIM
+#!/usr/bin/env bash
+if [[ "\$*" == "diff --name-only --diff-filter=U" ]]; then
+  : > .git/index.lock
+  "$real_git" --no-optional-locks "\$@"
+  sleep 1
+  rm -f .git/index.lock
+  exit 0
+fi
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$WORK/shim/git"
+PATH="$WORK/shim:$PATH" "$SCRIPT" merge v0.2.0 "$out" || fail "merge exited non-zero"
 [[ "$(cat "$out/merge-status")" == conflicts ]] || fail "merge-status should be conflicts"
 [[ "$(wc -l < "$out/conflicts.tsv" | tr -d ' ')" == 2 ]] || fail "expected 2 conflicts: $(cat "$out/conflicts.tsv")"
 expect_contains "$out/conflicts.tsv" $'Hook.swift\tUU\t1\tMachine Sync\t'
