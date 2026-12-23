@@ -6,9 +6,11 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ### A real-sleep plugin test fails on the arm64 Linux CI job under load (2026-12-23)
 <!-- learning: plugin-optional-request-timing-flake -->
-- **Seen:** PR #218, run 51411097823, job build-linux-cli (linux-arm64), 2026-12-23 19:00Z: `ProviderPluginOptionalRequestTests.swift:60`, "slow primary keeps a secondary that completed after the collection budget" (.quickJS), expected `ready` and failed after 6.9 seconds in the full parallel run. One sighting. The x64 job passed it, the diff does not touch plugin code, and the suite passed locally with `--filter`. Load on the runner is the likely cause, not a proven one. The test sleeps 2 s and 1 s for real against the production 200 ms budget.
-- **Workaround:** if this is the only test red and the diff leaves plugin code alone, re-run the failed jobs once. If it fails again on the same head, investigate it.
-- **Fix:** no issue yet
+- **Seen:** `ProviderPluginOptionalRequestTests.swift:60`, "slow primary keeps a secondary that completed after the collection budget" (.quickJS), expected `ready`, in job build-linux-cli (linux-arm64) on three branches on 2026-12-23: PR #218 run 51411097823 attempts 1 and 2 (6.9 s and 7.7 s), `remi/139-status-snapshot` run 51413853148 (6.7 s), `rafa/146-hook-budget` run 51405785137 (5.0 s). Other arm64 runs that day passed it, and x64 passed it on #218. #218 does not touch plugin code. The test needs a 1 s optional sleep to finish before a 2 s primary sleep; the two start in separate tasks, so a late start or wake-up under the full parallel run can swap them. That mechanism is read from the code, not reproduced.
+- **Workaround:** a known flake, not the diff, when the diff leaves plugin code alone. Follow the flake rule: re-run the failed jobs once in an iteration, and end `RETRY_LATER` if it is red again.
+- **Fix:** https://github.com/felipearosr/UsageBar/issues/222
+- **Change:** in that test, stop relying on two independent sleeps for the order. Have the primary's transport handler wait for a signal that the optional handler has returned, then sleep 1 s before it responds, and keep the optional handler's 1 s sleep so it still finishes after the 200 ms production budget. The file is upstream's, so either send the change upstream or add it to `linux/upstream/hook-allowlist.tsv`.
+- **Verify:** `swift test --parallel` (the full Linux suite) passes this test on repeated linux-arm64 CI runs, and `swift test --filter ProviderPluginOptionalRequestTests` passes with a delay added before the optional request starts, which fails the current version.
 - **Seen again:** 2026-12-23
 - **Seen again:** 2026-12-23
 
