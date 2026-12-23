@@ -23,6 +23,7 @@ import {
     shortCoverageText,
     spendScopeOptions,
     spendText,
+    syncErrorText,
     SYNC_PUSH_SECS,
     SYNC_STALE_SECS,
 } from '../usagebar@felipearosr.github.io/machinesync.js';
@@ -155,6 +156,44 @@ test('a failed read keeps the last good data, greyed, with a banner', () => {
     assert.equal(view.stale, true);
     assert.equal(view.machines.length, 2);
     assert.match(view.banner, /Can't reach the Sync Server\. Showing data from 1 min ago\./);
+});
+
+test('each reason of a failed read has its own sentence', () => {
+    const unreachable = "Can't reach the Sync Server.";
+    const badLink = "This Machine's Pairing Link doesn't work. Pair it again in Settings.";
+    const neutral = 'The last Machine Sync read failed.';
+    const cases = [
+        [undefined, unreachable],
+        [null, unreachable],
+        ['', unreachable],
+        ['network', unreachable],
+        ['group_not_found', "The Sync Server doesn't know this Sync Group. Pair this Machine again in Settings."],
+        ['invalid_key', badLink],
+        ['invalid_address', badLink],
+        ['not_paired', "This Machine isn't in a Sync Group."],
+        ['http_500', 'The Sync Server is having problems.'],
+        ['http_503', 'The Sync Server is having problems.'],
+        ['rate_limited', 'The Sync Server is getting too many requests.'],
+        ['enrollment_expired', 'The Sync Group has expired on the Sync Server.'],
+        ['unsupported_server', "This Sync Server doesn't support this version of Machine Sync."],
+        ['invalid_response', "The Sync Server sent an answer UsageBar can't read."],
+        ['http_418', neutral],
+        ['machine_limit', neutral],
+        ['constructor', neutral],
+    ];
+    for (const [reason, text] of cases)
+        assert.equal(syncErrorText(reason), text, String(reason));
+});
+
+test('the banner explains the reason and keeps the age of the data', () => {
+    const banner = (overrides, options = {}) =>
+        machinesView(payload(overrides), {now: NOW, ...options}).banner;
+    assert.equal(banner({error: 'unknown group', reason: 'group_not_found'}),
+        "The Sync Server doesn't know this Sync Group. Pair this Machine again in Settings. Showing data from 1 min ago.");
+    assert.equal(banner({}, {fetchError: Object.assign(new Error('HTTP 502'), {reason: 'http_503'})}),
+        'The Sync Server is having problems. Showing data from 1 min ago.');
+    assert.equal(banner({}, {fetchError: Object.assign(new Error('refused'), {reason: null})}),
+        "codexbar serve isn't answering. Showing data from 1 min ago.");
 });
 
 test('data older than 5 minutes is stale even without an error', () => {
