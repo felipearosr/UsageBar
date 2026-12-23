@@ -4,6 +4,12 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ## Open: fix these
 
+### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
+<!-- learning: github-macos-runner-capacity-reds-ci -->
+- **Seen:** PR #211, run 51383020615, attempts 1 and 2 on 2026-12-23: `swift-build-macos-compatibility` and `swift-test-macos (0, 2)` cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts". `lint-build-test` failed only because of them.
+- **Workaround:** read the cancelled jobs' annotations (`gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`). With that message and no steps run, it is an infrastructure flake, not the diff. Re-run once; if it is red the same way again, end RETRY_LATER and let a later iteration re-run it.
+- **Fix:** no issue yet
+
 ### GitHub cancels macOS jobs it cannot find a runner for (2026-12-23)
 <!-- learning: macos-hosted-runner-capacity -->
 - **Seen:** PR #209, runs 51358778638 and 51363646381 (attempts 1 to 3), and main's run 51379235514, 2026-12-23 14:41Z to 16:36Z. `swift-build-macos-compatibility` or `swift-test-macos` ended `cancelled` after 15 minutes with no log; the annotation reads "The job was not acquired by Runner of type hosted even after multiple attempts". `lint-build-test` then goes red as the aggregate. No macOS job in the repo got a runner between 15:14Z and 16:45Z, while GitHub's status page showed Actions as operational.
