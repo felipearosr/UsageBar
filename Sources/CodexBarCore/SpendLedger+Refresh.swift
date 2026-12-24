@@ -15,7 +15,7 @@ extension SpendLedger {
         checkCancellation: CostUsageScanner.CancellationCheck? = nil) throws
     {
         // Provider-specific by design: only the Codex and Claude local logs have Spend Buckets.
-        guard provider == .codex || provider == .claude else { return }
+        guard provider == .codex || provider == .claude, since < until else { return }
         var piOptions = piOptions
         if piOptions.cacheRoot == nil {
             piOptions.cacheRoot = scannerOptions.cacheRoot
@@ -37,8 +37,7 @@ extension SpendLedger {
             // Both sources hold every row of the window, so the ledger can drop what is no longer there.
             let rows = try CostUsageScanner.spendRows(
                 provider: provider,
-                since: since,
-                until: until,
+                window: since..<until,
                 now: now,
                 options: scannerOptions,
                 checkCancellation: checkCancellation)
@@ -62,8 +61,7 @@ extension CostUsageScanner {
     /// parsing the logs again.
     fileprivate static func spendRows(
         provider: UsageProvider,
-        since: Date,
-        until: Date,
+        window: Range<Date>,
         now: Date,
         options: Options,
         checkCancellation: CancellationCheck?) throws -> [CostUsageObservedRow]
@@ -78,13 +76,16 @@ extension CostUsageScanner {
         }
         _ = try self.loadDailyReportCancellable(
             provider: provider,
-            since: since,
-            until: until,
+            since: window.lowerBound,
+            until: window.upperBound,
             now: now,
             options: options,
             checkCancellation: checkCancellation)
         guard rows.isEmpty else { return rows }
-        let range = CostUsageDayRange(since: since, until: until, calendar: options.calendar)
+        let range = CostUsageDayRange(
+            since: window.lowerBound,
+            until: window.upperBound,
+            calendar: options.calendar)
         // Provider-specific by design: each provider's rows come from its own scanner cache.
         return provider == .codex
             ? self.cachedCodexSpendRows(range: range, options: options)
