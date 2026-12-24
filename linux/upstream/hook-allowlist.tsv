@@ -1,80 +1,81 @@
 # Fork delta allowlist: every upstream (steipete/CodexBar) file UsageBar edits, and why.
-# Read by linux/upstream/fork-delta.sh and the merge rehearsal. See linux/upstream/FORK-DELTA.md.
-# Columns are TAB-separated: <upstream path> <TAB> <fork feature> <TAB> <note: what the edit is, which ticket shrinks it>
-# Adding a line grows the fork delta: do it on purpose and say so in the PR. Remove lines as isolation tickets land.
+# Read by linux/upstream/fork-delta.sh and the merge rehearsal, through parse-allowlist.sh. See linux/upstream/FORK-DELTA.md.
+# Columns are TAB-separated:
+#   <upstream path> <TAB> <fork feature> <TAB> <budget> <TAB> <note: what the edit is, which ticket shrinks it>
+# The budget is the most lines the fork may add to that file (the +N fork-delta.sh prints); going over it fails CI.
+# Adding a line or raising a budget grows the fork delta: do it on purpose and say so in the PR. Remove lines as isolation tickets land.
 
 # Machine Sync: `codexbar sync` registration and help via the CLI extension hook in CLIForkCommands.swift (#57)
-Sources/CodexBarCLI/CLIEntry.swift	Machine Sync: sync command	CLI extension hook: forkCommandDescriptors() append and runForkCommand in the dispatch default case (CLIForkCommands.swift); also forkPrintVersionJSONIfRequested in the --version fast path (CLICapabilities.swift, #37); #57
-Sources/CodexBarCLI/CLIHelp.swift	Machine Sync: sync command	CLI extension hook: forkRootHelpUsage() in rootHelp's usage list; also the /cost?days help example (#54) and codex-accounts list on Linux (#167); codex-accounts add in its usage and description (#169); #57
-Sources/CodexBarCLI/CLIIO.swift	Machine Sync: sync command	CLI extension hook: forkHelp(for:) in printHelp's default case; #57
-docs/cli.md	Machine Sync: sync command	`codexbar sync` and serve /sync/* reference; also /cost?days (#54), /health capabilities and --version --json (#37), codex-accounts list on Linux (#167), /usage?accounts=all (#163), managed Codex account rows (#168), claude-swap rows (#170), accountLabelIsDefault (#165), /accounts/* (#164), codex-accounts add and cli-login (#169), claude-swap detect and add-account (#172), /accounts/switch and canSwitch (#171); #56
+Sources/CodexBarCLI/CLIEntry.swift	Machine Sync: sync command	7	CLI extension hook: forkCommandDescriptors() append and runForkCommand in the dispatch default case (CLIForkCommands.swift); also forkPrintVersionJSONIfRequested in the --version fast path (CLICapabilities.swift, #37); #57
+Sources/CodexBarCLI/CLIHelp.swift	Machine Sync: sync command	7	CLI extension hook: forkRootHelpUsage() in rootHelp's usage list; also the /cost?days help example (#54) and codex-accounts list on Linux (#167); codex-accounts add in its usage and description (#169); #57
+Sources/CodexBarCLI/CLIIO.swift	Machine Sync: sync command	1	CLI extension hook: forkHelp(for:) in printHelp's default case; #57
+docs/cli.md	Machine Sync: sync command	78	`codexbar sync` and serve /sync/* reference; also /cost?days (#54), /health capabilities and --version --json (#37), codex-accounts list on Linux (#167), /usage?accounts=all (#163), managed Codex account rows (#168), claude-swap rows (#170), accountLabelIsDefault (#165), /accounts/* (#164), codex-accounts add and cli-login (#169), claude-swap detect and add-account (#172), /accounts/switch and canSwitch (#171); #56
 
 # Machine Sync: serve /sync/status and /sync/push via the route-extension hook in CLIServeForkRoutes.swift (#58)
-Sources/CodexBarCLI/CLIServeCommand.swift	Machine Sync: serve /sync routes	Route-extension hook: forkServeResponse(_:runtime:) first in handleServeRequest (CLIServeForkRoutes.swift); also /cost?days (#54); serveUsageCommand(context:) split out of serveUsageOutput so /usage?accounts=all reuses the usage command (CLIServeProviderAccounts.swift, #163); serveUsageOutput calls forkServeFetchUsageOutputs, and ServeUsageContext.claudeSwapRows (set only in the plain /usage route context, built by servePlainUsageContext) lets claude-swap's active slot answer Claude there (CLIServeClaudeSwap.swift, #170); CLIServeResponseCache.forkInvalidateResponses(where:) drops Claude's cached responses and per-account last-good rows after an account switch (CLIServeClaudeSwapSwitch.swift, #171); #58
-Sources/CodexBarCLI/CLILocalHTTPServer.swift	Machine Sync: serve /sync routes	409 and 502 CLIHTTPStatus cases (POST /sync/push: not paired, push failed); a closed enum can't gain cases from fork code; #58; also CLILocalHTTPRequest.forkFields and two hooks (parse, readRequest) that read a Content-Length body for the /accounts/* POST routes (CLILocalHTTPServer+UsageBar.swift, #164)
+Sources/CodexBarCLI/CLIServeCommand.swift	Machine Sync: serve /sync routes	53	Route-extension hook: forkServeResponse(_:runtime:) first in handleServeRequest (CLIServeForkRoutes.swift); also /cost?days (#54); serveUsageCommand(context:) split out of serveUsageOutput so /usage?accounts=all reuses the usage command (CLIServeProviderAccounts.swift, #163); serveUsageOutput calls forkServeFetchUsageOutputs, and ServeUsageContext.claudeSwapRows (set only in the plain /usage route context, built by servePlainUsageContext) lets claude-swap's active slot answer Claude there (CLIServeClaudeSwap.swift, #170); CLIServeResponseCache.forkInvalidateResponses(where:) drops Claude's cached responses and per-account last-good rows after an account switch (CLIServeClaudeSwapSwitch.swift, #171); #58
+Sources/CodexBarCLI/CLILocalHTTPServer.swift	Machine Sync: serve /sync routes	16	409 and 502 CLIHTTPStatus cases (POST /sync/push: not paired, push failed); a closed enum can't gain cases from fork code; #58; also CLILocalHTTPRequest.forkFields and two hooks (parse, readRequest) that read a Content-Length body for the /accounts/* POST routes (CLILocalHTTPServer+UsageBar.swift, #164)
 
 # serve /cost?days=N rolling window (upstream candidate: #54)
-Tests/CodexBarTests/CLIServeRouterTests.swift	serve /cost?days	route test for days=; #54
+Tests/CodexBarTests/CLIServeRouterTests.swift	serve /cost?days	6	route test for days=; #54
 
 # Machine-readable `reason` on CLI error payloads (upstream candidate: #55)
-Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	ProviderErrorPayload.reason and exit(reason:); #55
+Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	15	ProviderErrorPayload.reason and exit(reason:); #55
 
 # Spend Buckets: per-row cost-scanner observer (#59; upstream candidate: #60). Bucket logic is fork-owned in
 # CostUsageRowObserver.swift, CostUsageSpendBucket.swift, SpendLedger.swift and PiSessionCostScanner+SpendBuckets.swift.
 # The Claude cache keeps omittedFields (schema 6): which usage fields a log line left out is only known at parse time.
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner.swift	Spend Buckets	ClaudeUsageRow.omittedFields stored property; #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+Claude.swift	Spend Buckets	rowObserver parameter and two observer calls in claudeTemporalPricing; omittedFields capture on parse; #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+ClaudeRowDecoding.swift	Spend Buckets	decode ClaudeUsageRow.omittedFields ("omit") in upstream's hand-written row decoder (0.73.0); #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageClaudeCache.swift	Spend Buckets	"omit" coding key and schemaVersion bump for omittedFields; #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+CacheHelpers.swift	Spend Buckets	rowObserver parameter on buildCodexReportFromCache, passed to addCodexHourly; #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+TemporalBuckets.swift	Spend Buckets	rowObserver parameter and observer call in addCodexHourly; #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageStore+ReadView.swift	Spend Buckets	rowObserver passthrough on dailyReport; #60
-Sources/CodexBarCore/PiSessionCostScanner.swift	Spend Buckets	rowObserver parameter and observer call in parsePiSessionFile, made internal with ParseResult and pricingContext; #60
-Sources/CodexBarCore/Generated/CodexParserHash.generated.swift	Spend Buckets	generated: hash of the hooked Codex scanner files; goes when the scanner hooks do; #60
-Tests/CodexBarTests/CostUsageClaudeFragmentTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
-Tests/CodexBarTests/CostUsageClaudeMetadataParsingTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
-Tests/CodexBarTests/CostUsageClaudePersistenceBenchmarkTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
-Tests/CodexBarTests/CostUsageClaudePriceRangeTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
-Tests/CodexBarTests/CostUsageClaudeRowStorageTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
-Tests/CodexBarTests/CostUsageClaudeWriteAmplificationTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
-Tests/CodexBarTests/CostUsageScannerClaudeCacheUpgradeTests.swift	Spend Buckets	Claude cache schema version and omittedFields in fixtures; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner.swift	Spend Buckets	2	ClaudeUsageRow.omittedFields stored property; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+Claude.swift	Spend Buckets	14	rowObserver parameter and two observer calls in claudeTemporalPricing; omittedFields capture on parse; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+ClaudeRowDecoding.swift	Spend Buckets	1	decode ClaudeUsageRow.omittedFields ("omit") in upstream's hand-written row decoder (0.73.0); #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageClaudeCache.swift	Spend Buckets	3	"omit" coding key and schemaVersion bump for omittedFields; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+CacheHelpers.swift	Spend Buckets	3	rowObserver parameter on buildCodexReportFromCache, passed to addCodexHourly; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+TemporalBuckets.swift	Spend Buckets	3	rowObserver parameter and observer call in addCodexHourly; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageStore+ReadView.swift	Spend Buckets	10	rowObserver passthrough on dailyReport; #60
+Sources/CodexBarCore/PiSessionCostScanner.swift	Spend Buckets	13	rowObserver parameter and observer call in parsePiSessionFile, made internal with ParseResult and pricingContext; #60
+Sources/CodexBarCore/Generated/CodexParserHash.generated.swift	Spend Buckets	1	generated: hash of the hooked Codex scanner files; goes when the scanner hooks do; #60
+Tests/CodexBarTests/CostUsageClaudeFragmentTests.swift	Spend Buckets	2	Claude cache schema version and omittedFields in fixtures; #60
+Tests/CodexBarTests/CostUsageClaudeMetadataParsingTests.swift	Spend Buckets	3	Claude cache schema version and omittedFields in fixtures; #60
+Tests/CodexBarTests/CostUsageClaudePersistenceBenchmarkTests.swift	Spend Buckets	1	Claude cache schema version and omittedFields in fixtures; #60
+Tests/CodexBarTests/CostUsageClaudePriceRangeTests.swift	Spend Buckets	3	Claude cache schema version and omittedFields in fixtures; #60
+Tests/CodexBarTests/CostUsageClaudeRowStorageTests.swift	Spend Buckets	8	Claude cache schema version and omittedFields in fixtures; #60
+Tests/CodexBarTests/CostUsageClaudeWriteAmplificationTests.swift	Spend Buckets	4	Claude cache schema version and omittedFields in fixtures; #60
+Tests/CodexBarTests/CostUsageScannerClaudeCacheUpgradeTests.swift	Spend Buckets	3	Claude cache schema version and omittedFields in fixtures; #60
 
 # OpenCode on Linux: local-history fallback in Auto mode (upstream candidate: #53)
-Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift	OpenCode on Linux	Auto-mode local-history fallback and web-support exemption; #53
-Tests/CodexBarTests/CLIEntryTests.swift	OpenCode on Linux	Auto-mode web-support exemption assertions; #53
-docs/opencode.md	OpenCode on Linux	local-history source and Auto-mode order; #53
+Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift	OpenCode on Linux	45	Auto-mode local-history fallback and web-support exemption; #53
+Tests/CodexBarTests/CLIEntryTests.swift	OpenCode on Linux	38	Auto-mode web-support exemption assertions; #53
+docs/opencode.md	OpenCode on Linux	7	local-history source and Auto-mode order; #53
 
 # Managed Codex accounts on Linux (#167): `codex-accounts list` runs on Linux, promote stays macOS-only.
 # The platform rule is fork-owned in CLICodexAccountsCommand+UsageBar.swift.
-Sources/CodexBarCLI/CLICodexAccountsCommand.swift	Managed Codex accounts on Linux	Hook: forkRequireCodexAccountsPlatformSupport(path:output:) replaces the #if os(macOS) wrapper around runCodexAccounts (CLICodexAccountsCommand+UsageBar.swift); #167; also forkCodexAccountsSubcommandDescriptors() appended to the subcommands, forkRunCodexAccounts(path:values:output:) at the top of runCodexAccounts, and CLICodexManagedHomeFactory no longer private, for `codex-accounts add` (CLICodexAccountsAdd.swift, #169)
-Sources/CodexBarCLI/CLIUsageCommand.swift	Managed Codex accounts on Linux	fetchUsageOutput no longer private, so /usage?accounts=all fetches one reconciled Codex account with upstream's own per-account fetch (CLIServeCodexAccounts.swift); #168
+Sources/CodexBarCLI/CLICodexAccountsCommand.swift	Managed Codex accounts on Linux	4	Hook: forkRequireCodexAccountsPlatformSupport(path:output:) replaces the #if os(macOS) wrapper around runCodexAccounts (CLICodexAccountsCommand+UsageBar.swift); #167; also forkCodexAccountsSubcommandDescriptors() appended to the subcommands, forkRunCodexAccounts(path:values:output:) at the top of runCodexAccounts, and CLICodexManagedHomeFactory no longer private, for `codex-accounts add` (CLICodexAccountsAdd.swift, #169)
+Sources/CodexBarCLI/CLIUsageCommand.swift	Managed Codex accounts on Linux	1	fetchUsageOutput no longer private, so /usage?accounts=all fetches one reconciled Codex account with upstream's own per-account fetch (CLIServeCodexAccounts.swift); #168
 
 # Provider Account actions (#164): serve's action token never reaches provider fetches.
-Sources/CodexBarCLI/TokenAccountCLI.swift	Provider Account actions	Hook: TokenAccountCLIContext.environment returns CLIServeActionGuard.scrubbingServeSecrets(env) so provider CLIs don't inherit USAGEBAR_SERVE_ACTION_TOKEN (CLIServeActionGuard.swift); #164
+Sources/CodexBarCLI/TokenAccountCLI.swift	Provider Account actions	2	Hook: TokenAccountCLIContext.environment returns CLIServeActionGuard.scrubbingServeSecrets(env) so provider CLIs don't inherit USAGEBAR_SERVE_ACTION_TOKEN (CLIServeActionGuard.swift); #164
 
 # Codex app-server exit diagnostics (upstream candidate, no ticket yet)
-Sources/CodexBarCore/UsageFetcher.swift	Codex app-server exit diagnostics	RPCWireError.processExited with exit status and stderr tail
-Sources/CodexBar/Providers/Codex/CodexConsumerProjection.swift	Codex app-server exit diagnostics	CodexUIErrorMapper treats app-server exits as connection errors
+Sources/CodexBarCore/UsageFetcher.swift	Codex app-server exit diagnostics	34	RPCWireError.processExited with exit status and stderr tail
+Sources/CodexBar/Providers/Codex/CodexConsumerProjection.swift	Codex app-server exit diagnostics	2	CodexUIErrorMapper treats app-server exits as connection errors
 
 # Repo plumbing: one hook line each into fork-owned files under linux/ (stays; #56 moved the rest out)
-Makefile	Repo plumbing	`-include linux/fork.mk` (test-linux-ui); one hook line
-Scripts/lint.sh	Repo plumbing	calls linux/lint-fork.sh (Machine Sync protocol vector checks); one hook line
+Makefile	Repo plumbing	1	`-include linux/fork.mk` (test-linux-ui); one hook line
+Scripts/lint.sh	Repo plumbing	1	calls linux/lint-fork.sh (Machine Sync protocol vector checks); one hook line
 
 # Launch housekeeping (stays)
-LICENSE	Launch: license attribution	UsageBar copyright line next to upstream's; required attribution, not shrinkable
+LICENSE	Launch: license attribution	1	UsageBar copyright line next to upstream's; required attribution, not shrinkable
 
-Sources/CodexBarCore/Providers/Claude/ClaudeOAuth/ClaudeOAuthUsageFetcher.swift	Claude shared usage cache	Wrap default Linux usage transport with cross-process cache and rate-limit backoff
-Sources/CodexBarCore/Providers/Claude/ClaudeProviderSettings.swift	Claude statusLine feed	Add the opt-in statusLineFeedEnabled flag (default off); shrinks if upstream restores #2769
-Sources/CodexBarCore/Providers/Claude/ClaudeProviderDescriptor.swift	Claude statusLine feed	Read the flag from config.json and route the plan through ClaudeStatusLineFeedRouting (one call)
+Sources/CodexBarCore/Providers/Claude/ClaudeOAuth/ClaudeOAuthUsageFetcher.swift	Claude shared usage cache	5	Wrap default Linux usage transport with cross-process cache and rate-limit backoff
+Sources/CodexBarCore/Providers/Claude/ClaudeProviderSettings.swift	Claude statusLine feed	5	Add the opt-in statusLineFeedEnabled flag (default off); shrinks if upstream restores #2769
+Sources/CodexBarCore/Providers/Claude/ClaudeProviderDescriptor.swift	Claude statusLine feed	4	Read the flag from config.json and route the plan through ClaudeStatusLineFeedRouting (one call)
 
 # claude-swap rows in serve (#170)
-docs/claude-multi-account-and-status-items.md	claude-swap rows in serve	UsageBar notes: serve reads Claude Code's .claude.json oauthAccount to find the signed-in slot (#170); the fork runs `cswap add` in its Claude add helper, which upstream's Phase 1 excluded (#172)
+docs/claude-multi-account-and-status-items.md	claude-swap rows in serve	26	UsageBar notes: serve reads Claude Code's .claude.json oauthAccount to find the signed-in slot (#170); the fork runs `cswap add` in its Claude add helper, which upstream's Phase 1 excluded (#172)
 
 # CI: pull requests need the macOS Swift jobs only for Mac app code; main and a nightly run check shared Swift
-.github/workflows/ci.yml	CI: macOS test gate	Nightly schedule and workflow_dispatch triggers, and the event name in the concurrency group so a push to main does not cancel the nightly run
-Scripts/ci_macos_test_gate.sh	CI: macOS test gate	A case for fork-owned files that requires no macOS tests, a case that leaves shared Swift (Core, CLI, TestsLinux, TestsPlugin) to the runs on main when the event is a pull request, and their skip reasons
-
-Scripts/test_ci_path_gate.sh	CI: macOS test gate	Cases for those two rules and the skip reasons they expect; pins GITHUB_EVENT_NAME
+.github/workflows/ci.yml	CI: macOS test gate	5	Nightly schedule and workflow_dispatch triggers, and the event name in the concurrency group so a push to main does not cancel the nightly run
+Scripts/ci_macos_test_gate.sh	CI: macOS test gate	19	A case for fork-owned files that requires no macOS tests, a case that leaves shared Swift (Core, CLI, TestsLinux, TestsPlugin) to the runs on main when the event is a pull request, and their skip reasons
+Scripts/test_ci_path_gate.sh	CI: macOS test gate	33	Cases for those two rules and the skip reasons they expect; pins GITHUB_EVENT_NAME
 
 # CI: plugin test that raced two independent sleeps (upstream candidate: #222)
-TestsPlugin/ProviderPluginOptionalRequestTests.swift	CI: plugin test timing	The slow-primary test waits for the optional handler to finish before the primary's 1 s sleep, instead of racing two sleeps, and gains a one-minute time limit; upstream candidate; #222
+TestsPlugin/ProviderPluginOptionalRequestTests.swift	CI: plugin test timing	12	The slow-primary test waits for the optional handler to finish before the primary's 1 s sleep, instead of racing two sleeps, and gains a one-minute time limit; upstream candidate; #222

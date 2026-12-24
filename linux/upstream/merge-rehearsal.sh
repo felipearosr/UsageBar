@@ -19,8 +19,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-# Owned by the fork delta report (#52). The allowlist is tab-separated:
-# <upstream path> <TAB> <fork feature> [<TAB> anything else]; '#' starts a comment.
+# Owned by the fork delta report (#52); parse-allowlist.sh reads it.
 FORK_DELTA_ALLOWLIST="${FORK_DELTA_ALLOWLIST:-linux/upstream/hook-allowlist.tsv}"
 LOG_TAIL_LINES="${LOG_TAIL_LINES:-40}"
 GIT_ID=(-c user.name="UsageBar merge rehearsal" -c user.email="merge-rehearsal@localhost")
@@ -30,11 +29,25 @@ die() {
   exit 2
 }
 
+# Reads the allowlist into ALLOWLIST_ENTRIES ("<line>\t<path>\t<feature>\t<budget>" lines), or dies.
+# Without an allowlist file HAVE_ALLOWLIST stays 0.
+HAVE_ALLOWLIST=0
+ALLOWLIST_ENTRIES=""
+load_allowlist() {
+  local file="${ROOT_DIR}/${FORK_DELTA_ALLOWLIST}" parser
+  [[ -f "$file" ]] || return 0
+  # CI and the runbook run a lone copy of this script from a temp dir, so fall back to the repo's parser.
+  parser="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/parse-allowlist.sh"
+  [[ -f "$parser" ]] || parser="${ROOT_DIR}/linux/upstream/parse-allowlist.sh"
+  [[ -f "$parser" ]] || die "parse-allowlist.sh is neither beside this script nor in ${ROOT_DIR}/linux/upstream"
+  ALLOWLIST_ENTRIES="$("$parser" "$file" "$FORK_DELTA_ALLOWLIST")" || die "fix the allowlist entries above"
+  HAVE_ALLOWLIST=1
+}
+
 feature_for() {
-  local path="$1" file="${ROOT_DIR}/${FORK_DELTA_ALLOWLIST}"
-  [[ -f "$file" ]] || { printf '(no allowlist yet)'; return; }
-  local feature
-  feature="$(awk -F'\t' -v p="$path" '$0 !~ /^#/ && $1 == p { print $2; exit }' "$file")"
+  local path="$1" feature
+  [[ "$HAVE_ALLOWLIST" == 1 ]] || { printf '(no allowlist yet)'; return; }
+  feature="$(awk -F'\t' -v p="$path" '$2 == p { print $3; exit }' <<< "$ALLOWLIST_ENTRIES")"
   printf '%s' "${feature:-NOT ALLOWLISTED}"
 }
 
@@ -44,6 +57,8 @@ cmd_merge() {
   if ! git diff --quiet || ! git diff --cached --quiet; then
     die "working tree must be clean"
   fi
+  # Before the merge: it can change or conflict the allowlist and the parser.
+  load_allowlist
 
   local base upstream ahead tag
   base="$(git rev-parse HEAD)"
