@@ -406,7 +406,7 @@ test('a CLI that answers without a report lacks every feature newer than it', as
     // UsageBar 1.0.0 to 1.1.0-rc.2: Machine Sync, no report.
     const older = await summaryOf(paired());
     assert.deepEqual(older.slice(0, 2), ['available', ['needs-upgrade']]);
-    assert.match(older[2], /^lacks Several accounts per provider.*\(needs version 1\.1\.0-rc\.4 or newer\)$/);
+    assert.match(older[2], /^lacks Several accounts per provider.*\(needs version 1\.1\.0-rc\.6 or newer\)$/);
     const upstream = await summaryOf(answering(1, '', "Unknown command 'sync'"));
     assert.deepEqual(upstream.slice(0, 2), ['needs-upgrade', ['needs-upgrade']]);
     assert.match(upstream[2], /^lacks Machine Sync, .*\(needs the UsageBar CLI\)$/);
