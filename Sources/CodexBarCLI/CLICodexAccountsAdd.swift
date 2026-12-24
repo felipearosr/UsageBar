@@ -82,10 +82,10 @@ extension CodexBarCLI {
 
     private static func exitAddFailed(_ step: String, output: CLIOutputPreferences) -> Never {
         if output.usesJSONOutput {
-            Self.exit(code: .failure, message: "\nFailed: \(step)", output: output, kind: .runtime)
+            exit(code: .failure, message: "\nFailed: \(step)", output: output, kind: .runtime)
         }
-        Self.reportAddFailure(step)
-        Self.platformExit(ExitCode.failure.rawValue)
+        self.reportAddFailure(step)
+        platformExit(ExitCode.failure.rawValue)
     }
 
     /// Unlike `writeStderr`, survives a closed terminal: `FileHandle.write(_:)` traps when the write fails (EIO).
