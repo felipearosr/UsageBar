@@ -66,7 +66,7 @@ ln -sfn "$extension_dir" "$XDG_DATA_HOME/gnome-shell/extensions/usagebar@felipea
 # The CLI's config.json moves with it; CODEXBAR_CONFIG would point back at the
 # real one.
 unset CODEXBAR_CONFIG
-export XDG_CONFIG_HOME=$artifact_dir/config
+export XDG_CONFIG_HOME=$artifact_dir/xdg-config
 rm -rf "$XDG_CONFIG_HOME"
 mkdir -p "$XDG_CONFIG_HOME"
 printf 'user-db:codexbar_ui_smoke\n' > "$dconf_profile"
@@ -94,9 +94,10 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
 
     export DCONF_PROFILE=$dconf_profile
     export USAGEBAR_UI_SMOKE_RESULT=$result_path
-    # Fresh settings look like a first run, which turns on Claude and Codex
-    # when their logins exist.
+    # Fresh settings look like a first run: the extension would turn on Claude
+    # and Codex when their logins exist, and the shell open its welcome dialog.
     gsettings set org.gnome.shell.extensions.usagebar providers-bootstrapped true
+    gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
     gsettings set org.gnome.shell.extensions.usagebar app-theme "${USAGEBAR_UI_SMOKE_APP_THEME:-system}"
     # The shell style the system theme inherits: prefer-light or prefer-dark.
     if [[ -n ${USAGEBAR_UI_SMOKE_COLOR_SCHEME:-} ]]; then
