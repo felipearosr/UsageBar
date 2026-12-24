@@ -53,9 +53,9 @@ Sources/CodexBarCLI/CLIUsageCommand.swift	Managed Codex accounts on Linux	1	fetc
 # Provider Account actions (#164): serve's action token never reaches provider fetches.
 Sources/CodexBarCLI/TokenAccountCLI.swift	Provider Account actions	2	Hook: TokenAccountCLIContext.environment returns CLIServeActionGuard.scrubbingServeSecrets(env) so provider CLIs don't inherit USAGEBAR_SERVE_ACTION_TOKEN (CLIServeActionGuard.swift); #164
 
-# Codex app-server exit diagnostics (upstream candidate, no ticket yet)
-Sources/CodexBarCore/UsageFetcher.swift	Codex app-server exit diagnostics	34	RPCWireError.processExited with exit status and stderr tail
-Sources/CodexBar/Providers/Codex/CodexConsumerProjection.swift	Codex app-server exit diagnostics	2	CodexUIErrorMapper treats app-server exits as connection errors
+# Codex app-server exit diagnostics (upstream candidate, no proposal ticket yet). The logic is fork-owned in CodexAppServerExitDiagnostics.swift (#150)
+Sources/CodexBarCore/UsageFetcher.swift	Codex app-server exit diagnostics	9	RPCWireError.processExited case and its description, plus one-line calls into CodexAppServerExitDiagnostics.swift (record, markClosed, exitError); a closed enum can't gain cases from fork code; #150
+Sources/CodexBar/Providers/Codex/CodexConsumerProjection.swift	Codex app-server exit diagnostics	1	CodexUIErrorMapper treats app-server exits as connection errors, through CodexAppServerExitDiagnostics.messagePrefixes; #150
 
 # Repo plumbing: one hook line each into fork-owned files under linux/ (stays; #56 moved the rest out)
 Makefile	Repo plumbing	1	`-include linux/fork.mk` (test-linux-ui); one hook line
