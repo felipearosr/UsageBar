@@ -66,13 +66,7 @@ struct CodexSpendBucketLinuxTests {
         until: Date) throws -> [CostUsageSpendBucket]
     {
         let options = self.options(env)
-        let buckets = try CostUsageScanner.loadSpendBuckets(
-            provider: .codex,
-            since: since,
-            until: until,
-            now: until,
-            options: options,
-            checkCancellation: nil)
+        let buckets = try env.spendBuckets(provider: .codex, since: since, until: until)
         try self.expectGolden(buckets, options: options, since: since, until: until)
         return buckets
     }
@@ -94,7 +88,7 @@ struct CodexSpendBucketLinuxTests {
                 range: range,
                 cacheRoot: options.cacheRoot,
                 rowObserver: CostUsageRowObserver { rows.append($0) })
-        let merged = CostUsageSpendBucket.merged(observed: rows, since: since, until: until)
+        let merged = SpendBucketTestEnvironment.expectedBuckets(rows, since: since, until: until)
         #expect(!merged.isEmpty)
         #expect(buckets == merged)
         #expect(try MachineSyncJSON.encode(MachineSyncDayBlob.days(from: buckets))

@@ -127,13 +127,11 @@ struct SpendLedgerLinuxTests {
         since: Date? = nil,
         cacheRoot: URL? = nil) throws -> [CostUsageSpendBucket]
     {
-        try CostUsageScanner.loadSpendBuckets(
+        try env.spendBuckets(
             provider: .codex,
             since: since ?? SpendBucketTestEnvironment.utc(2025, 12, 19, 0),
             until: SpendBucketTestEnvironment.utc(2025, 12, 23, 0),
-            now: SpendBucketTestEnvironment.utc(2025, 12, 23, 0),
-            options: self.options(env, cacheRoot: cacheRoot),
-            checkCancellation: nil)
+            cacheRoot: cacheRoot)
     }
 
     /// Refreshes the Codex store, then prices its rows once with an observer attached.
@@ -193,7 +191,7 @@ struct SpendLedgerLinuxTests {
         #expect(rows.count == 8)
         #expect(rows.allSatisfy { $0.costUSD != nil })
         #expect(Set(rows.compactMap(\.entryID)).count == rows.count)
-        let expected = CostUsageSpendBucket.merged(observed: rows, since: since, until: until)
+        let expected = SpendBucketTestEnvironment.expectedBuckets(rows, since: since, until: until)
         #expect(Set(expected.map(\.model)) == [Self.model, Self.otherModel])
         #expect(Set(expected.map(\.hourStart)).count == 4)
 
@@ -225,7 +223,7 @@ struct SpendLedgerLinuxTests {
         #expect(buckets.map(\.requests) == [2])
         try Self.expectSame(
             buckets,
-            CostUsageSpendBucket.merged(observed: rows, since: Self.hour(-10), until: Self.hour(10)))
+            SpendBucketTestEnvironment.expectedBuckets(rows, since: Self.hour(-10), until: Self.hour(10)))
     }
 
     @Test
@@ -502,7 +500,7 @@ struct SpendLedgerLinuxTests {
 
         let first = SpendLedger(cacheRoot: env.cacheRoot)
         first.record(rows)
-        let expected = CostUsageSpendBucket.merged(observed: rows, since: since, until: until)
+        let expected = SpendBucketTestEnvironment.expectedBuckets(rows, since: since, until: until)
         #expect(first.buckets(provider: .codex, since: since, until: until) == expected)
 
         let url = SpendLedger.cacheFileURL(provider: .codex, cacheRoot: env.cacheRoot)
@@ -518,7 +516,7 @@ struct SpendLedgerLinuxTests {
         let extra = try Self.row("extra", at: Self.hour(), cost: 0.3)
         second.record([extra])
         #expect(second.buckets(provider: .codex, since: since, until: until)
-            == CostUsageSpendBucket.merged(observed: rows + [extra], since: since, until: until))
+            == SpendBucketTestEnvironment.expectedBuckets(rows + [extra], since: since, until: until))
     }
 
     @Test

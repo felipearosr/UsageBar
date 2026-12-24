@@ -37,13 +37,7 @@ struct PiSpendBucketLinuxTests {
         since: Date,
         until: Date) throws -> [CostUsageSpendBucket]
     {
-        try PiSessionCostScanner.loadSpendBuckets(
-            provider: provider,
-            since: since,
-            until: until,
-            now: until,
-            options: self.options(env),
-            checkCancellation: nil)
+        try env.spendBuckets(provider: provider, since: since, until: until)
     }
 
     @Test

@@ -22,7 +22,7 @@ Tests/CodexBarTests/CLIServeRouterTests.swift	serve /cost?days	6	route test for 
 Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	15	ProviderErrorPayload.reason and exit(reason:); #55
 
 # Spend Buckets: per-row cost-scanner observer (#59; upstream candidate: #60). Bucket logic is fork-owned in
-# CostUsageRowObserver.swift, CostUsageSpendBucket.swift, SpendLedger.swift and PiSessionCostScanner+SpendBuckets.swift.
+# CostUsageRowObserver.swift, CostUsageSpendBucket.swift, SpendLedger*.swift and PiSessionCostScanner+SpendRows.swift.
 # The Claude cache keeps omittedFields (schema 6): which usage fields a log line left out is only known at parse time.
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner.swift	Spend Buckets	2	ClaudeUsageRow.omittedFields stored property; #60
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+Claude.swift	Spend Buckets	14	rowObserver parameter and two observer calls in claudeTemporalPricing; omittedFields capture on parse; #60

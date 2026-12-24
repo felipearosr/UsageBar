@@ -15,13 +15,15 @@ public enum MachineSyncSpend {
         { since, until in
             await ModelsDevPricingPipeline.refreshIfNeeded(cacheRoot: cacheRoot)
             return try await CostUsageScanExecutor.run { checkCancellation in
-                try Self.providers.flatMap { provider in
-                    try CostUsageSpendBucket.loadLocalLogBuckets(
+                let ledger = SpendLedger(cacheRoot: cacheRoot)
+                return try Self.providers.flatMap { provider in
+                    try ledger.refresh(
                         provider: provider,
                         since: since,
                         until: until,
                         scannerOptions: CostUsageScanner.Options(cacheRoot: cacheRoot),
                         checkCancellation: checkCancellation)
+                    return ledger.buckets(provider: provider, since: since, until: until)
                 }
             }
         }

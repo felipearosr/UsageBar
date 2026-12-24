@@ -251,7 +251,7 @@ struct CostUsageRowObserverLinuxTests {
     }
 
     @Test
-    func `pi spend hours reparse only changed files and count forked entries once`() throws {
+    func `pi sessions are parsed again only when changed and forked entries count once`() throws {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
 
@@ -274,13 +274,7 @@ struct CostUsageRowObserverLinuxTests {
         let since = try SpendBucketTestEnvironment.utc(2026, 4, 2, 0)
         let until = try SpendBucketTestEnvironment.utc(2026, 4, 3, 0)
         func load() throws -> [CostUsageSpendBucket] {
-            try PiSessionCostScanner.loadSpendBuckets(
-                provider: .claude,
-                since: since,
-                until: until,
-                now: until,
-                options: options,
-                checkCancellation: nil)
+            try env.spendBuckets(provider: .claude, since: since, until: until)
         }
 
         let parses = ParseCounter()
@@ -302,8 +296,6 @@ struct CostUsageRowObserverLinuxTests {
         let second = try PiSessionCostScanner.$sessionParseObserverForTesting.withValue(countParse) { try load() }
         #expect(second == first)
         #expect(parses.value == firstParses)
-        let hourCacheURL = PiSpendHourCacheIO.cacheFileURL(cacheRoot: env.cacheRoot)
-        #expect(FileManager.default.fileExists(atPath: hourCacheURL.path))
     }
 }
 
