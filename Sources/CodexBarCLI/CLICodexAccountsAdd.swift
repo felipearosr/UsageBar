@@ -53,9 +53,9 @@ extension CodexBarCLI {
         print("Your everyday Codex login is not changed.")
         print("")
         // Closing the terminal hangs up the whole foreground group. Survive it until the new home is cleaned up;
-        // `codex login` still gets the default action (a handled signal resets on exec), and writes to the gone
-        // terminal just fail. The handlers stay until this process exits: its own copy of the hangup can still be
-        // pending once the login has ended, and the default action would then replace the exit status below.
+        // `codex login` still gets the default action (a handled signal resets on exec). The handlers stay until
+        // this process exits: its own copy of the hangup can still be pending once the login has ended, and the
+        // default action would then replace the exit status below.
         CodexAccountAddSignals.surviveHangupUntilExit()
         let result: Result<ManagedCodexAccount, Error>
         do {
@@ -70,14 +70,27 @@ extension CodexBarCLI {
         case let .failure(error as CodexAccountAddError):
             if case let .loginInterrupted(signal) = error {
                 // 128 + signal, like a shell, so the terminal wrapper reports Ctrl-C as 130 (cancelled).
-                Self.writeStderr("\nFailed: \(error.step)\n")
+                Self.reportAddFailure(error.step)
                 Self.platformExit(128 + signal)
             }
-            Self.exit(code: .failure, message: "\nFailed: \(error.step)", output: output, kind: .runtime)
+            Self.exitAddFailed(error.step, output: output)
         case .failure:
-            Self.exit(code: .failure, message: "\nFailed: couldn't add the account.", output: output, kind: .runtime)
+            Self.exitAddFailed("couldn't add the account.", output: output)
         }
         return true
+    }
+
+    private static func exitAddFailed(_ step: String, output: CLIOutputPreferences) -> Never {
+        if output.usesJSONOutput {
+            Self.exit(code: .failure, message: "\nFailed: \(step)", output: output, kind: .runtime)
+        }
+        Self.reportAddFailure(step)
+        Self.platformExit(ExitCode.failure.rawValue)
+    }
+
+    /// Unlike `writeStderr`, survives a closed terminal: `FileHandle.write(_:)` traps when the write fails (EIO).
+    private static func reportAddFailure(_ step: String) {
+        try? FileHandle.standardError.write(contentsOf: Data("\nFailed: \(step)\n".utf8))
     }
 }
 
