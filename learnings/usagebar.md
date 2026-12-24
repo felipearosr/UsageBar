@@ -4,6 +4,12 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ## Open: fix these
 
+### Sakana and WorkBuddy plugin tests fail on the Linux CI jobs (2026-12-24)
+<!-- learning: linux-plugin-tests-time-out-under-load -->
+- **Seen:** 2026-12-24, step "Swift Test (Linux only)" of `build-linux-cli`, on diffs that touch no plugin file. PR #237 run 51590891839 (linux-arm64; linux-x64 passed on the same head): `SakanaPluginTests.swift:21,60,61,62,287` (optional GET details nil) and `WorkBuddyPluginTests.swift:200` (15.9 s against a 15 s limit). `main` run 51544990687 (linux-arm64): Sakana :21 and :287. The journals of #149 (run 51536512706, attempt 1) and #150 (run 51546171515, attempt 1) record the same, and both went green on a re-run. The likely cause is wall-clock budgets on a loaded runner (`swift test --parallel`); that is not proven.
+- **Workaround:** if every failure is one of these lines and the diff touches no plugin code, treat it as a flake, not a strike. Wait for the run to finish, then re-run its failed jobs once with `ci-log.ts <run-url> --rerun`.
+- **Fix:** no issue yet
+
 ### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
 <!-- learning: github-macos-runner-capacity-reds-ci -->
 - **Seen:** PR #211, run 51383020615, attempts 1 and 2 on 2026-12-23: `swift-build-macos-compatibility` and `swift-test-macos (0, 2)` cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts". `lint-build-test` failed only because of them.
