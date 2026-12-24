@@ -2,7 +2,7 @@ import Foundation
 
 /// UsageBar's (fork-owned) local-history fallback for OpenCode. Upstream only reads usage from the web.
 enum OpenCodeLocalHistoryFallback {
-    /// Auto can always answer from local history, and a manual cookie needs no browser import.
+    /// Auto can try local history without a browser, and a manual cookie needs no browser import.
     static let browserSupportExemption: ProviderCLIConfig.BrowserSupportExemption = { sourceMode, _, settings in
         sourceMode == .auto || settings?.opencode?.cookieSource == .manual
     }
