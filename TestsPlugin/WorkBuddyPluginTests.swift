@@ -182,22 +182,31 @@ struct WorkBuddyPluginTests {
         let source = try String(
             contentsOf: #require(bundle.url(forResource: "workbuddy", withExtension: "js")),
             encoding: .utf8)
+        let (listings, listed) = AsyncStream<URLRequest>.makeStream()
+        defer { listed.finish() }
         let runtime = try ProviderPluginRuntime(
             source: source, resourceBundle: bundle,
             transport: ProviderHTTPTransportHandler { request in
                 if request.url?.path == Self.summaryPath {
                     return try Self.response(request, body: Self.summary)
                 }
+                listed.yield(request)
                 try await Task.sleep(for: .seconds(120))
                 throw URLError(.timedOut)
             },
             timeout: web.timeout.resolve(context), engine: engine)
         let sessions = SessionTrace(headers: [Self.fixtureCookie])
-        let started = ContinuousClock.now
         let snapshot = try await runtime.fetchUsage(
             settings: values.settings, cookieSource: .manual,
             cookieSessionResolver: { _, _ in sessions.next() })
-        #expect(started.duration(to: .now) < .seconds(15))
+        listed.finish()
+        // The first stalled listing spends the shared five seconds. Elapsed time would also measure the runner's load.
+        var requests: [URLRequest] = []
+        for await request in listings {
+            requests.append(request)
+        }
+        #expect(requests.map(\.url?.path) == [Self.paidPath])
+        #expect(requests.allSatisfy { $0.timeoutInterval <= 5 })
         #expect(snapshot.primary?.usedPercent == 10)
         #expect(snapshot.primary?.resetsAt == nil)
     }

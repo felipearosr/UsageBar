@@ -254,6 +254,8 @@ struct ProviderPluginTransportTests {
             await ctx.http.get('https://example.com', { retryPolicy: 'transientIdempotent' });
             return { identity: { loginMethod: 'ok' } };
             """,
+            // The real ten-second wait leaves a loaded runner too little of the default twenty-second fetch timeout.
+            timeout: 60,
             transport: transport)
         let start = ContinuousClock.now
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ok")
@@ -270,9 +272,11 @@ struct ProviderPluginTransportTests {
             await ctx.http.get('https://example.com', { timeoutSeconds: 1, retryPolicy: 'transientIdempotent' });
             return { identity: { loginMethod: 'ok' } };
             """,
+            timeout: 60,
             transport: ProviderHTTPTransportHandler { request in
                 let response = try await counter.data(for: request)
-                try await Task.sleep(for: .seconds(5))
+                // Only the request deadline may end an attempt: a sleep can finish first on a loaded runner.
+                try await ProviderPluginContextOptions.holdUntilCancelled()
                 return response
             })
         await #expect(throws: URLError(.timedOut)) { try await runtime.fetchUsage() }

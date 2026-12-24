@@ -130,7 +130,8 @@ struct AbacusPluginTests {
         #expect(error?.localizedDescription.contains("Unauthorized") == true)
     }
 
-    @Test(arguments: [2.0, 60.0, 90.0])
+    /// Four seconds stays below the billing cap and allows the refresh 24 seconds; two allowed a loaded runner only 12.
+    @Test(arguments: [4.0, 60.0, 90.0])
     func `descriptor preserves web timeout without the prototype switch`(timeout: Double) async throws {
         let strategy = AbacusProviderDescriptor.scriptStrategy(
             timeout: timeout,

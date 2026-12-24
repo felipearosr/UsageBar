@@ -37,10 +37,29 @@ struct ProviderPluginOptionalPOSTTests {
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ready")
     }
 
-    @Test(arguments: BundledPluginTestSupport.engines)
+    @Test(.timeLimit(.minutes(1)), arguments: BundledPluginTestSupport.engines)
     func `optional POST can collect beyond the existing GET default`(engine: ProviderPluginEngineKind) async throws {
-        let runtime = try Self.runtime(engine, budget: "5") { request in
-            if request.httpMethod == "POST" { try await Task.sleep(for: .seconds(1)) }
+        let (budgets, budgetReceived) = AsyncStream<Duration>.makeStream()
+        let (primaries, primaryResponded) = AsyncStream<Void>.makeStream()
+        defer {
+            budgetReceived.finish()
+            primaryResponded.finish()
+        }
+        let options = ProviderPluginContextOptions(
+            optionalRequestTimeoutSeconds: nil,
+            waitForOptionalDeadline: { _, budget in
+                budgetReceived.yield(budget)
+                try await ProviderPluginContextOptions.holdUntilCancelled()
+            },
+            beforeHTTPAttempt: { request in
+                guard request.httpMethod == "POST" else { return }
+                // Start the POST, and its own five-second timer, only after the primary has responded.
+                var iterator = budgets.makeAsyncIterator()
+                #expect(await iterator.next() == .seconds(5))
+                for await _ in primaries {}
+            })
+        let runtime = try Self.runtime(engine, budget: "5", contextOptions: options) { request in
+            if request.httpMethod == "GET" { primaryResponded.finish() }
             return ProviderPluginConsoleCapabilitiesTests.response(request, body: "ready")
         }
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ready")
@@ -107,13 +126,14 @@ struct ProviderPluginOptionalPOSTTests {
         optional: String = "{url:'https://console.example.com/optional',method:'POST',body:{}}",
         budget: String = "5",
         suffix: String = "return {identity:{loginMethod:response.optional?.bodyText || 'none'}};",
+        contextOptions: ProviderPluginContextOptions = .withoutCollectionDeadline,
         handler: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) throws -> ProviderPluginRuntime
     {
         try ProviderPluginConsoleCapabilitiesTests.runtime(engine, body: """
         const response = await ctx.http.getWithOptional('https://console.example.com/primary',
           \(optional), {optionalBudgetSeconds:\(budget)});
         \(suffix)
-        """, transport: ProviderHTTPTransportHandler(handler))
+        """, transport: ProviderHTTPTransportHandler(handler), contextOptions: contextOptions)
     }
 
     private final class Calls: @unchecked Sendable {
