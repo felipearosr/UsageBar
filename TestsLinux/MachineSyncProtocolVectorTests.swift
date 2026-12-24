@@ -192,6 +192,13 @@ struct MachineSyncProtocolVectorTests {
     }
 
     @Test
+    func `the retired blob keeps large unknown integers exact`() throws {
+        let json = #"{"machines":{},"past53":9007199254740993,"pastInt64":18446744073709551615,"v":1}"#
+        let blob = try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: Data(json.utf8))
+        #expect(try String(bytes: MachineSyncJSON.encode(blob), encoding: .utf8) == json)
+    }
+
+    @Test
     func `the day name parser inverts the blob name`() {
         let date = MachineSyncTestContext.utc(2026, 9, 3, 23)
         #expect(MachineSyncDay.utcDate(fromBlobName: MachineSyncDay.blobName(for: date)) == "2026-09-03")

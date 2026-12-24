@@ -120,7 +120,7 @@ public enum MachineSyncManager {
                 return retiredAt
             }
 
-            // Updates an existing entry in place, which keeps the fields this version doesn't know about (§11).
+            // Updates an existing entry in place, which keeps the fields this version doesn't know about.
             blob.machines[machineID, default: .init(retiredAt: retiredAtText)].retiredAt = retiredAtText
             let plaintext = try MachineSyncJSON.encode(blob)
             let envelope = try MachineSyncEnvelope.seal(plaintext, encKey: session.keys.encKey, address: address)

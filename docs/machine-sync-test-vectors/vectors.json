@@ -77,7 +77,7 @@
       "envelope": "AUBBQkNERUZHSElKS1YVLXVMmDurmrKqsUHpka9qp8qS8sdP6gN2Xmy7XkWwp7VDiuRmGOX9KLMMPEFcewrlvZJtDFFW0htKt4M5gqjA7tSdO7aZ1ZC3sQIdf0CNKZxRR0+MVyLDIcIG4QdPHZD/Rb722mQQ2s15AyLtT7hlkoHhuF5gt3Nkg/hRcNOAIbmP3SC2OpZgIOCNlQeStp56E94W6wFNO8AZTylzgBNa4BH4S1NxPlQUu/pZe7RW9oASL33Fuj9ModIJC4AAbDfmt4RSj5KTMkaWgyzo3LM80MaMvcBb3J8IhNlj0Nxi7owIXCI1qSHcD7EM7/tMNXBGyUOhwhsqQv5pN2RKmmoiiYgosN6vBayKkfuF1xChm9qbxG+kmL5xZuk3CqBa7bHwpwAB4nU+EE/iDD1VUczQXqRG6Qc2QxqF/ieZwlA3macQUkmBMHs90Ey7RFhPs2+ldpvKdVmqM9tpLCaJh7aQo+muIWXrA2RmRMoI0iBRfykfLPXhHvz5KEAXj8LcQCEsfUSAO0s3RV4F1WCQ2ASiQ8NKLD0v4kMHmwtucCJDdF4/RwoPKiN+StD3EjX4py1izN3Wtz6JhA5BXgS/UZpnB5auRdnyEJsVRzoAl9UyRWbX0/uosEsxcMjGm6afuwkbdlX0Hml0YUOG7kTJZQ7RVkTPIVNmoDojD78CKJh/tFF/DTA+XI/1GRsR3GsFB7JRXOGKkJKqnixX8OOeGCjzaPvjYjzWA8WJL4RKgADHSOUSzA+G+9MwNXZRxIOoIW3IoW6wVbjEWwLPQzHYwETuBlnUS6WQLpIKZIb/2SgTVA1Gs46BOBcUvp0RQ6BDBV8Wl3ZohdJYVHuW6tHTL14kcnKYLPoaVNpKeYUNqS5nPDyrAigP4+fgHQsCabzIrbLdxJFAk6IioAeVOmJrZnKlL03b+kdbZqSItqT837eZcHuQMVCPfIKowNN/npcnk3oCDOBWX+KepDQjtF4oIesSezEVaq+jCbwtz6lHFOtgRITnB7smToq/lBkdbFxau/PzlDSjto59WVdIdbNIErA7aoepsDaG40mYkS/adB75kEgOBCPSvPonzVx3MOxmvGe5SaQq8bXDIjKfJ9vH+mXJ92GihoMrakHOfubxHaUh4g08eSioj2MUwWYLMLLzQjowgqNNBX2mddmx5zWh/1GjukzSc0WI1YYYia2gPC+ge0ZjuiaRP+0w9T7OlAyGTFBopqXJlq3VYeWjKOtl9RVsSWD2gtnslzSQzXrDFlIebfQ79NjMMZ4EX2NCUNwfzb7b6Ml2SZIqSGzaxujUWe3CoQZXOO2gYxxLtCzJctk26v9R7XIFISiPSKBCTsK/xAXKkPN1W63MUYItyGI4kSlBpiMkIFPPh+EbU5eggQI0"
     },
     {
-      "description": "group retired blob with two Machines and unknown fields, which a writer must keep (§11)",
+      "description": "group retired blob with two Machines and fields this version does not define",
       "machineId": "group",
       "name": "retired",
       "nonce": "606162636465666768696a6b",

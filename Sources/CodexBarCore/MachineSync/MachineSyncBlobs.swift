@@ -87,8 +87,8 @@ public struct MachineSyncDayBlob: Codable, Sendable, Equatable {
     }
 }
 
-/// `retired` (§5.3): the group blob that lists retired Machines. Every Machine rewrites the same blob, so fields
-/// this version doesn't know are kept (§11).
+/// `retired` (§5.3): the group blob that lists Retired Machines. Every Machine rewrites the same blob, so fields
+/// this version doesn't know are kept.
 public struct MachineSyncRetiredBlob: Codable, Sendable, Equatable {
     public struct Entry: Codable, Sendable, Equatable {
         /// RFC 3339, exactly as on the wire.

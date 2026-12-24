@@ -105,11 +105,11 @@ extension MachineSyncStatus {
                             provider: provider,
                             spend: entry.spend,
                             modelBreakdowns: entry.models
+                                .sorted { ($0.value.costRank, $1.key) > ($1.value.costRank, $0.key) }
                                 .map { DailyModel(
                                     modelName: $0.key,
                                     cost: $0.value.costUSD,
-                                    totalTokens: $0.value.totalTokens) }
-                                .sorted { ($0.cost ?? -1, $1.modelName) > ($1.cost ?? -1, $0.modelName) })
+                                    totalTokens: $0.value.totalTokens) })
                     }
                 return DailyEntry(date: date, spend: day.spend, providers: providers)
             }

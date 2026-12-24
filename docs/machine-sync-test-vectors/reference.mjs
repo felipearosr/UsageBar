@@ -73,8 +73,8 @@ export function openEnvelope({ encKey, aad, envelope }) {
 
 // MARK: - Retired blob (§5.3)
 
-// Checks the shape a reader needs and returns the whole object, unknown fields included, since a
-// writer has to send those back (§11).
+// Checks the shape a reader needs and returns the whole object, unknown fields included, so a
+// writer can send those back.
 export function parseRetiredBlob(plaintext) {
     const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
     const blob = JSON.parse(plaintext);
@@ -270,7 +270,7 @@ const BLOBS = [
         body: { v: 1, machines: { [OTHER_MACHINE_ID]: { retiredAt: '2026-09-01T10:00:00Z' } } },
     },
     {
-        description: 'group retired blob with two Machines and unknown fields, which a writer must keep (§11)',
+        description: 'group retired blob with two Machines and fields this version does not define',
         machineId: GROUP_MACHINE_ID,
         name: 'retired',
         nonce: sequentialBytes(0x60, 12),
