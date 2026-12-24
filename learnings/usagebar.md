@@ -10,6 +10,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Workaround:** read the cancelled jobs' annotations (`gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`). With that message and no steps run, it is an infrastructure flake, not the diff. Re-run once; if it is red the same way again, end RETRY_LATER and let a later iteration re-run it.
 - **Fix:** no issue yet
 - **Seen again:** 2026-12-24
+- **Seen again:** 2026-12-24
 
 ## Fixed: kept for context
 
