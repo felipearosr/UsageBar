@@ -14,6 +14,9 @@ import Foundation
 /// (`CLIServeCodexAccounts.swift`). Every other provider, including one with a single account, gets exactly the row
 /// plain `/usage` gives it.
 ///
+/// Each token or Codex account's fetch gets its own share of the provider's fetch budget, so one that hangs costs
+/// only its own row (`fetchProviderAccountOutputs`).
+///
 /// Tagging is all or nothing per provider: once a provider has Provider Accounts, every row it returns carries one
 /// account's fields, including a provider-level timeout, which becomes one error row per account. Clients can rely
 /// on that, and serve's per-account last-good merge (keyed on each row's `accountId`) restores each account.
@@ -39,12 +42,14 @@ extension CodexBarCLI {
         runtime: ServeRuntime,
         fetch: ProviderAccountUsageFetch? = nil,
         claudeSwap: ClaudeSwapServeSource? = nil,
-        switchGeneration: ClaudeSwapSwitchGeneration = .shared) async -> CLILocalHTTPResponse
+        switchGeneration: ClaudeSwapSwitchGeneration = .shared,
+        now: @escaping CLIServeOperationCoordinator<UsageCommandOutput>.Now = { ContinuousClock().now }) async
+        -> CLILocalHTTPResponse
     {
         guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
             return self.serveUnauthorizedResponse()
         }
-        let startedAt = ContinuousClock().now
+        let startedAt = now()
         let provider = request.queryItems["provider"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedProvider = provider?.isEmpty == false ? provider : nil
         let snapshot: CLIServeConfigSnapshot
@@ -87,17 +92,21 @@ extension CodexBarCLI {
                 provider: normalizedProvider,
                 context: context,
                 fetch: fetch,
-                claudeSwap: claudeSwap)
+                claudeSwap: claudeSwap,
+                now: now)
         })
     }
 
-    /// `claudeSwap` stands in for the live claude-swap source (tests); nil reads it from the config.
+    /// `claudeSwap` stands in for the live claude-swap source (tests); nil reads it from the config. `now` is the
+    /// clock the account shares are measured on, the same one `context.providerOperations` uses.
     static func serveProviderAccountUsage(
         provider rawProvider: String?,
         context: ServeUsageContext,
         fetch: ProviderAccountUsageFetch? = nil,
         claudeSwap: ClaudeSwapServeSource? = nil,
-        accountContext: TokenAccountCLIContext? = nil) async -> CLILocalHTTPResponse
+        accountContext: TokenAccountCLIContext? = nil,
+        now: @escaping CLIServeOperationCoordinator<UsageCommandOutput>.Now = { ContinuousClock().now }) async
+        -> CLILocalHTTPResponse
     {
         guard let providers = self.serveProviderAccountSelection(rawProvider: rawProvider, config: context.config)
         else {
@@ -130,13 +139,16 @@ extension CodexBarCLI {
         let fetchAccounts = accountsByProvider
 
         // The coordinator slot is per provider and shared with upstream's plain /usage. The fingerprint differs, so
-        // for one provider the coordinator runs the two routes' fetches one after the other, never at once, and
-        // never hands one route's rows to the other.
+        // for one provider the coordinator runs the two routes' fetches one after the other and never hands one
+        // route's rows to the other. The exception is an account fetch that timed out and ignores cancellation: it
+        // stays in its account's own slot, so the provider's slot is free and plain /usage or the next account may
+        // fetch beside it.
+        let fingerprint = self.serveUsageOperationFingerprint(
+            configFingerprint: context.configFingerprint,
+            includeAllCodexAccounts: context.includeAllCodexAccounts) + ":provider-accounts=all"
         let output = await self.serveCollectUsageOutputs(
             providers: providers,
-            configFingerprint: self.serveUsageOperationFingerprint(
-                configFingerprint: context.configFingerprint,
-                includeAllCodexAccounts: context.includeAllCodexAccounts) + ":provider-accounts=all",
+            configFingerprint: fingerprint,
             deadline: context.providerDeadline,
             operations: context.providerOperations)
         { provider in
@@ -147,6 +159,9 @@ extension CodexBarCLI {
                 return await self.fetchProviderAccountOutputs(
                     provider: provider,
                     accounts: fetchAccounts[provider] ?? [],
+                    fingerprint: fingerprint,
+                    context: context,
+                    now: now,
                     fetch: fetch)
             }
         }
@@ -247,16 +262,29 @@ extension CodexBarCLI {
     /// own error row and the others still fetch. Every row an account's fetch returns belongs to that account, so
     /// it is tagged with the account's id here, whatever cache key upstream gave it.
     ///
-    /// All accounts share the provider's one budget: when it runs out, the coordinator answers with its single
-    /// timeout row, and accounts that had already finished are lost with it (`providerAccountRows` turns that row
-    /// into one per account, which the last-good merge then restores). A deadline per account is a follow-up.
+    /// Each account's fetch has its own coordinator slot and its own deadline: when it starts, it gets an equal share
+    /// of the time left, so what fast accounts don't use goes to the ones after them. 5% of the budget stays unused,
+    /// so when several accounts hang, their own timeouts land before the provider's deadline, which would discard
+    /// the healthy accounts' rows. A fetch that outlasts its share adds a timeout row for its account only. If it also
+    /// ignores cancellation it stays in that slot until it exits: later refreshes wait one share for it rather than
+    /// start it again, and the other accounts fetch as usual. Should the provider's own deadline still pass first,
+    /// the coordinator answers with its single timeout row, which `providerAccountRows` turns into one per account.
+    ///
+    /// Without a deadline there is no budget to share, and a provider without Provider Accounts keeps all of it.
     private static func fetchProviderAccountOutputs(
         provider: UsageProvider,
         accounts: [ProviderAccount],
-        fetch: ProviderAccountUsageFetch) async -> UsageCommandOutput
+        fingerprint: String,
+        context: ServeUsageContext,
+        now: CLIServeOperationCoordinator<UsageCommandOutput>.Now = { ContinuousClock().now },
+        fetch: @escaping ProviderAccountUsageFetch) async -> UsageCommandOutput
     {
         guard !accounts.isEmpty else { return await fetch(provider, nil) }
         let refreshDelay = TokenAccountSupportCatalog.support(for: provider)?.minimumDelayBetweenAccountRefreshes
+        let accountsDeadline = context.providerDeadline.map { deadline in
+            let start = now()
+            return start.advanced(by: start.duration(to: deadline) * 19 / 20)
+        }
         var output = UsageCommandOutput()
         for (position, account) in accounts.enumerated() {
             if position > 0, let refreshDelay {
@@ -266,11 +294,42 @@ extension CodexBarCLI {
                     return output
                 }
             }
-            var accountOutput = await fetch(provider, account.selector)
+            let startedAt = now()
+            var accountOutput: UsageCommandOutput = if let accountsDeadline {
+                await context.providerOperations.value(
+                    for: "\(provider.rawValue):account:\(account.fields.accountID)",
+                    fingerprint: fingerprint,
+                    deadline: startedAt.advanced(by: self.providerAccountFetchShare(
+                        remaining: startedAt.duration(to: accountsDeadline),
+                        accountCount: accounts.count - position,
+                        refreshDelay: refreshDelay)),
+                    timeoutValue: self.serveProviderTimeoutOutput(provider: provider))
+                {
+                    // The coordinator runs this in a detached task, which doesn't inherit the caller's task locals.
+                    await ProviderInteractionContext.$current.withValue(.background) {
+                        await fetch(provider, account.selector)
+                    }
+                }
+            } else {
+                await fetch(provider, account.selector)
+            }
             accountOutput.payload = accountOutput.payload.map { $0.tagged(with: account.fields) }
             output.merge(accountOutput)
         }
         return output
+    }
+
+    /// How long the next of `accountCount` account fetches may take: an equal part of the `remaining` time after the
+    /// delays between those fetches, never negative.
+    static func providerAccountFetchShare(
+        remaining: Duration,
+        accountCount: Int,
+        refreshDelay: Duration?) -> Duration
+    {
+        guard accountCount > 0 else { return .zero }
+        let usable = remaining - (refreshDelay ?? .zero) * (accountCount - 1)
+        guard usable > .zero else { return .zero }
+        return usable / accountCount
     }
 
     /// Attaches each row's account fields, and makes tagging all or nothing per provider. A provider with Provider
@@ -301,6 +360,51 @@ extension CodexBarCLI {
             }
         }
         return rows
+    }
+
+    /// The body stale-while-revalidate answers with after a refresh that had errors: `response`, whose account rows the
+    /// last-good merge already restored, with one more repair. A provider without Provider Accounts has a row that
+    /// merge can't restore, so while `previous` (the body before this one, nil once too old) has a good row for it,
+    /// that row stays: a refresh that failed once never shows. `usesPrevious` says a row came from there.
+    static func serveRevalidationResponse(
+        _ response: CLILocalHTTPResponse,
+        previous: CLILocalHTTPResponse?) -> (response: CLILocalHTTPResponse, usesPrevious: Bool)
+    {
+        func rows(_ response: CLILocalHTTPResponse) -> [[String: Any]]? {
+            try? JSONSerialization.jsonObject(with: response.body) as? [[String: Any]]
+        }
+        func hasError(_ row: [String: Any]) -> Bool {
+            row["error"].map { !($0 is NSNull) } ?? false
+        }
+        /// The provider's row when it is its only one and belongs to no Provider Account.
+        func soleRow(_ provider: String, in rows: [[String: Any]]) -> [String: Any]? {
+            let matching = rows.filter { $0["provider"] as? String == provider }
+            guard matching.count == 1, matching[0]["accountId"] == nil else { return nil }
+            return matching[0]
+        }
+        guard let previous, var items = rows(response), let previousItems = rows(previous) else {
+            return (response, false)
+        }
+        var usesPrevious = false
+        for index in items.indices where hasError(items[index]) {
+            guard let provider = items[index]["provider"] as? String,
+                  soleRow(provider, in: items) != nil,
+                  let good = soleRow(provider, in: previousItems),
+                  !hasError(good)
+            else { continue }
+            items[index] = good
+            usesPrevious = true
+        }
+        guard usesPrevious,
+              let body = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])
+        else { return (response, false) }
+        return (
+            CLILocalHTTPResponse(
+                status: response.status,
+                body: body,
+                contentType: response.contentType,
+                usageCacheKeys: response.usageCacheKeys),
+            true)
     }
 
     /// Upstream's private `serveProviderSelection`: the `provider` query, or the enabled providers; nil for an
