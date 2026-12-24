@@ -204,6 +204,21 @@ struct CLISyncCleartextTests {
         #expect(try context.store.loadSettings() == nil)
     }
 
+    @Test(arguments: ["codexbar-sync://sync.example.com#short", "codexbar-sync+http://10.0.0.5:8787"])
+    func `pair on a paired Machine says so before looking at the link`(_ link: String) async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        try await context.create()
+        let terminal = Terminal()
+
+        await #expect(throws: MachineSyncError.alreadyPaired) {
+            _ = try await Self.pair(link, confirmation: terminal.confirmation(answer: "y"), in: context)
+        }
+
+        #expect(terminal.questions.isEmpty)
+        #expect(terminal.warnings.isEmpty)
+    }
+
     // MARK: - No question
 
     @Test(arguments: ["http://127.0.0.1:8787", "http://localhost:8787", "https://10.0.0.5:8787"])

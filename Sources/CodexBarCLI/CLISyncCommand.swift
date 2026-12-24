@@ -220,6 +220,8 @@ extension CodexBarCLI {
         confirmation: SyncConfirmation,
         environment: MachineSyncEnvironment) async throws -> MachineSyncPairResult
     {
+        // Before parsing, so a paired Machine isn't sent back to copy a bad link again.
+        guard try environment.store.loadSettings()?.isPaired != true else { throw MachineSyncError.alreadyPaired }
         let link = try MachineSyncPairingLink(parsing: rawLink.trimmingCharacters(in: .whitespacesAndNewlines))
         return try await MachineSyncPairer.pair(
             link: link,

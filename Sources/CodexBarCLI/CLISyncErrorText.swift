@@ -1,8 +1,9 @@
 import CodexBarCore
 import Foundation
 
-/// How `sync` commands report errors. Core says what went wrong; the hints naming commands and flags are added here,
-/// for text output only, because JSON output and `serve` feed surfaces that have no command line.
+/// How `sync` commands report Core's errors. Core says what went wrong; the hints naming commands and flags are added
+/// here, for text output only, because JSON output and `serve` feed surfaces that have no command line. Mistakes in a
+/// command's own arguments don't come through here.
 extension CodexBarCLI {
     /// Without a hint, for JSON output and `serve`.
     static func syncErrorMessage(_ error: Error) -> String {
