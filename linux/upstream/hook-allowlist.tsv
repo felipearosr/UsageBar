@@ -24,14 +24,15 @@ Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	15	ProviderErrorPay
 # Spend Buckets: per-row cost-scanner observer (#59; upstream candidate: #60). Bucket logic is fork-owned in
 # CostUsageRowObserver.swift, CostUsageSpendBucket.swift, SpendLedger*.swift and PiSessionCostScanner+SpendRows.swift.
 # The Claude cache keeps omittedFields (schema 6): which usage fields a log line left out is only known at parse time.
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner.swift	Spend Buckets	2	ClaudeUsageRow.omittedFields stored property; #60
-Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+Claude.swift	Spend Buckets	14	rowObserver parameter and two observer calls in claudeTemporalPricing; omittedFields capture on parse; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner.swift	Spend Buckets	5	ClaudeUsageRow.omittedFields stored property; Options.rowObserver, passed to the final Codex report build (#135); #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+Claude.swift	Spend Buckets	19	rowObserver parameter and two observer calls in claudeTemporalPricing; Options.rowObserver passed to the daily report build, and inventoryClaudeRoots no longer private (#135); omittedFields capture on parse; #60
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+ClaudeRowDecoding.swift	Spend Buckets	1	decode ClaudeUsageRow.omittedFields ("omit") in upstream's hand-written row decoder (0.73.0); #60
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageClaudeCache.swift	Spend Buckets	3	"omit" coding key and schemaVersion bump for omittedFields; #60
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+CacheHelpers.swift	Spend Buckets	3	rowObserver parameter on buildCodexReportFromCache, passed to addCodexHourly; #60
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageScanner+TemporalBuckets.swift	Spend Buckets	3	rowObserver parameter and observer call in addCodexHourly; #60
 Sources/CodexBarCore/Vendored/CostUsage/CostUsageStore+ReadView.swift	Spend Buckets	10	rowObserver passthrough on dailyReport; #60
 Sources/CodexBarCore/PiSessionCostScanner.swift	Spend Buckets	13	rowObserver parameter and observer call in parsePiSessionFile, made internal with ParseResult and pricingContext; #60
+Sources/CodexBarCore/Vendored/CostUsage/CostUsageStore.swift	Spend Buckets	1	adds the hashes in CostUsageStore+UsageBar.swift to the compatible predecessors, so an upgrade keeps the Codex store (#135)
 Sources/CodexBarCore/Generated/CodexParserHash.generated.swift	Spend Buckets	1	generated: hash of the hooked Codex scanner files; goes when the scanner hooks do; #60
 Tests/CodexBarTests/CostUsageClaudeFragmentTests.swift	Spend Buckets	2	Claude cache schema version and omittedFields in fixtures; #60
 Tests/CodexBarTests/CostUsageClaudeMetadataParsingTests.swift	Spend Buckets	3	Claude cache schema version and omittedFields in fixtures; #60

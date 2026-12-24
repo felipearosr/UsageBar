@@ -61,66 +61,7 @@ struct SpendLedgerLinuxTests {
 
     // MARK: - Codex fixtures
 
-    /// One `token_count` event; `input`, `cached` and `output` are the session's running totals.
-    private struct CodexEvent {
-        let offset: TimeInterval
-        var model = SpendLedgerLinuxTests.model
-        let input: Int
-        let cached: Int
-        let output: Int
-    }
-
-    private static func tokenCount(_ event: CodexEvent, startedAt start: Date) -> [String: Any] {
-        [
-            "type": "event_msg",
-            "timestamp": SpendBucketTestEnvironment.iso(start.addingTimeInterval(event.offset)),
-            "payload": [
-                "type": "token_count",
-                "info": ["total_token_usage": [
-                    "input_tokens": event.input,
-                    "cached_input_tokens": event.cached,
-                    "output_tokens": event.output,
-                ]],
-            ],
-        ]
-    }
-
-    @discardableResult
-    private static func writeSession(
-        _ env: SpendBucketTestEnvironment,
-        id: String,
-        startedAt start: Date,
-        events: [CodexEvent]) throws -> URL
-    {
-        var lines: [[String: Any]] = [[
-            "type": "session_meta",
-            "timestamp": SpendBucketTestEnvironment.iso(start),
-            "payload": ["id": id],
-        ]]
-        var currentModel: String?
-        for event in events {
-            if event.model != currentModel {
-                lines.append([
-                    "type": "turn_context",
-                    "timestamp": SpendBucketTestEnvironment.iso(start.addingTimeInterval(event.offset)),
-                    "payload": ["model": event.model],
-                ])
-                currentModel = event.model
-            }
-            lines.append(Self.tokenCount(event, startedAt: start))
-        }
-        let day = SpendBucketTestEnvironment.iso(start).prefix(10).replacingOccurrences(of: "-", with: "/")
-        return try env.write(root: env.codexSessionsRoot, relativePath: "\(day)/rollout-\(id).jsonl", lines: lines)
-    }
-
-    private static func options(_ env: SpendBucketTestEnvironment, cacheRoot: URL? = nil) -> CostUsageScanner.Options {
-        var options = CostUsageScanner.Options(
-            codexSessionsRoot: env.codexSessionsRoot,
-            claudeProjectsRoots: nil,
-            cacheRoot: cacheRoot ?? env.cacheRoot)
-        options.refreshMinIntervalSeconds = 0
-        return options
-    }
+    private typealias CodexEvent = SpendBucketTestEnvironment.CodexEvent
 
     private static func loadBuckets(
         _ env: SpendBucketTestEnvironment,
@@ -136,7 +77,7 @@ struct SpendLedgerLinuxTests {
 
     /// Refreshes the Codex store, then prices its rows once with an observer attached.
     private static func observeRows(_ env: SpendBucketTestEnvironment) throws -> [CostUsageObservedRow] {
-        let options = self.options(env)
+        let options = env.scannerOptions()
         let since = try SpendBucketTestEnvironment.utc(2025, 12, 19, 0)
         let until = try SpendBucketTestEnvironment.utc(2025, 12, 23, 0)
         _ = CostUsageScanner.loadDailyReport(
@@ -164,8 +105,7 @@ struct SpendLedgerLinuxTests {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
 
-        try Self.writeSession(
-            env,
+        try env.writeCodexSession(
             id: "session-a",
             startedAt: SpendBucketTestEnvironment.utc(2025, 12, 20, 22, 30),
             events: [
@@ -175,8 +115,7 @@ struct SpendLedgerLinuxTests {
                 CodexEvent(offset: 3000, model: Self.otherModel, input: 4019, cached: 1511, output: 307),
                 CodexEvent(offset: 5700, model: Self.otherModel, input: 5023, cached: 1999, output: 411),
             ])
-        try Self.writeSession(
-            env,
+        try env.writeCodexSession(
             id: "session-b",
             startedAt: SpendBucketTestEnvironment.utc(2025, 12, 20, 22, 45),
             events: [
@@ -208,7 +147,7 @@ struct SpendLedgerLinuxTests {
         defer { env.cleanup() }
 
         for id in ["session-a", "session-b"] {
-            try Self.writeSession(env, id: id, startedAt: Self.hour(), events: [
+            try env.writeCodexSession(id: id, startedAt: Self.hour(), events: [
                 CodexEvent(offset: 0, input: 1000, cached: 200, output: 50),
             ])
         }
@@ -304,10 +243,10 @@ struct SpendLedgerLinuxTests {
     }
 
     @Test
-    func `a push window after a backfill keeps the older hours in the ledger`() throws {
+    func `a push window after a backfill forgets the older hours until they are asked for again`() throws {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
-        try Self.writeSession(env, id: "session-a", startedAt: Self.hour(), events: [
+        try env.writeCodexSession(id: "session-a", startedAt: Self.hour(), events: [
             CodexEvent(offset: 0, input: 1000, cached: 200, output: 50),
             CodexEvent(offset: 86400, input: 2500, cached: 900, output: 120),
         ])
@@ -316,7 +255,8 @@ struct SpendLedgerLinuxTests {
         #expect(try backfill.map(\.hourStart) == [Self.hour(), Self.hour(24)])
         let push = try Self.loadBuckets(env, since: SpendBucketTestEnvironment.utc(2025, 12, 21, 0))
         #expect(push == Array(backfill.suffix(1)))
-        #expect(try Self.allBuckets(SpendLedger(cacheRoot: env.cacheRoot)) == backfill)
+        #expect(try Self.allBuckets(SpendLedger(cacheRoot: env.cacheRoot)) == push)
+        #expect(try Self.loadBuckets(env) == backfill)
     }
 
     @Test
@@ -324,12 +264,12 @@ struct SpendLedgerLinuxTests {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
 
-        let deleted = try Self.writeSession(env, id: "session-a", startedAt: Self.hour(), events: [
+        let deleted = try env.writeCodexSession(id: "session-a", startedAt: Self.hour(), events: [
             CodexEvent(offset: 0, input: 1000, cached: 200, output: 50),
             CodexEvent(offset: 3600, input: 2500, cached: 900, output: 120),
         ])
         let start = try Self.hour().addingTimeInterval(300)
-        let appended = try Self.writeSession(env, id: "session-b", startedAt: start, events: [
+        let appended = try env.writeCodexSession(id: "session-b", startedAt: start, events: [
             CodexEvent(offset: 0, input: 700, cached: 100, output: 30),
         ])
         #expect(try Self.loadBuckets(env).map(\.requests) == [2, 1])
@@ -341,7 +281,7 @@ struct SpendLedgerLinuxTests {
             afterDelete,
             Self.loadBuckets(env, cacheRoot: env.root.appendingPathComponent("fresh-1", isDirectory: true)))
 
-        let line = try JSONSerialization.data(withJSONObject: Self.tokenCount(
+        let line = try JSONSerialization.data(withJSONObject: SpendBucketTestEnvironment.codexTokenCount(
             CodexEvent(offset: 7200, input: 1400, cached: 500, output: 70),
             startedAt: start))
         let handle = try FileHandle(forWritingTo: appended)

@@ -6,7 +6,8 @@ import Foundation
 /// contribution instead of adding to it. Rows come either from a provider's own scanner cache or from single
 /// log files (Pi sessions), and the ledger remembers which file each of those came from. One JSON file per
 /// provider lives beside the scanner caches. It is only a cache: a file that can't be used is dropped and the
-/// next record rebuilds it.
+/// next record rebuilds it. `refresh` keeps no rows older than the window it was asked for, because each push reads
+/// and may rewrite the whole file.
 final class SpendLedger {
     private let cacheRoot: URL?
     private var spendByProvider: [UsageProvider: ProviderSpend] = [:]
@@ -29,8 +30,15 @@ final class SpendLedger {
 
     /// Records a complete read of the provider's own scanner cache for the hours starting in `since..<until`:
     /// whatever the ledger holds from it for those hours that `rows` no longer contains is dropped, so a deleted
-    /// log leaves no stale Spend. Rows of other providers or outside the window are ignored.
-    func record(_ rows: [CostUsageObservedRow], provider: UsageProvider, since: Date, until: Date) {
+    /// log leaves no stale Spend. Rows of other providers or outside the window are ignored. `fingerprint` stands
+    /// for everything the rows depend on, for `isCurrent`.
+    func record(
+        _ rows: [CostUsageObservedRow],
+        provider: UsageProvider,
+        since: Date,
+        until: Date,
+        fingerprint: String? = nil)
+    {
         let spend = self.spend(for: provider)
         spend.replace(
             with: rows.filter {
@@ -39,7 +47,21 @@ final class SpendLedger {
             },
             since: since,
             until: until)
+        spend.lastRead = fingerprint.map { SpendLedgerRead(fingerprint: $0, since: since, until: until) }
         self.saveIfNeeded(spend)
+    }
+
+    /// Whether the last complete read of the provider's scanner cache covered `since..<until` and had the same
+    /// `fingerprint`, so that reading it again would change nothing.
+    func isCurrent(provider: UsageProvider, since: Date, until: Date, fingerprint: String) -> Bool {
+        guard let read = self.spend(for: provider).lastRead else { return false }
+        return read.fingerprint == fingerprint && read.since <= since && read.until >= until
+    }
+
+    /// Drops every row in an hour before `since`. Asking for those hours again takes a new read. The next record
+    /// saves the change.
+    func forget(provider: UsageProvider, before since: Date) {
+        self.spend(for: provider).forget(before: since)
     }
 
     /// Brings the rows of single log files in line with `logs`, the complete list of files as they are now, for
@@ -122,6 +144,14 @@ struct SpendLedgerLog: Codable, Equatable {
     let size: Int64
     /// The prices the rows were read with.
     let pricingKey: String
+}
+
+/// One complete read of a provider's scanner cache.
+private struct SpendLedgerRead: Codable, Equatable {
+    /// Stands for the logs, prices and settings the rows came from.
+    let fingerprint: String
+    var since: Date
+    let until: Date
 }
 
 // MARK: - Row rules
@@ -214,6 +244,13 @@ private final class ProviderSpend {
 
     let provider: UsageProvider
     var hasUnsavedChanges = false
+    /// `nil` when it isn't known what the scanner cache's rows depend on.
+    var lastRead: SpendLedgerRead? {
+        didSet {
+            if self.lastRead != oldValue { self.hasUnsavedChanges = true }
+        }
+    }
+
     private var cells: [CostUsageSpendBucket.Key: Cell] = [:]
     /// Every row with this identity: at most one from the scanner cache and one per log file.
     private var locations: [String: [Location]] = [:]
@@ -293,6 +330,26 @@ private final class ProviderSpend {
                 self.logs[path]?.read = nil
             }
             if held.read != nil {
+                self.hasUnsavedChanges = true
+            }
+        }
+    }
+
+    func forget(before since: Date) {
+        for (key, cell) in self.cells where key.hourStart < since {
+            for (sequence, row) in cell.rows {
+                self.remove(Location(cell: key, sequence: sequence, log: row.log))
+            }
+        }
+        if let read = self.lastRead, read.since < since {
+            self.lastRead?.since = since
+        }
+        for (path, held) in self.logs {
+            if let read = held.read, read.since < since {
+                self.logs[path]?.read = (read.log, since)
+                self.hasUnsavedChanges = true
+            } else if held.read == nil, self.logs[path]?.cells.isEmpty == true {
+                self.logs[path] = nil
                 self.hasUnsavedChanges = true
             }
         }
@@ -417,6 +474,7 @@ private final class ProviderSpend {
     // MARK: Cache content
 
     func restore(_ file: SpendLedgerFile) {
+        self.lastRead = file.lastRead
         for log in file.logs {
             var held = HeldLog()
             if let read = log.read, let since = log.since {
@@ -441,10 +499,11 @@ private final class ProviderSpend {
         for (key, bucket) in totals {
             self.cells[key]?.totals = bucket
         }
+        self.hasUnsavedChanges = false
     }
 
     func file() -> SpendLedgerFile {
-        var file = SpendLedgerFile(provider: self.provider.rawValue)
+        var file = SpendLedgerFile(provider: self.provider.rawValue, lastRead: self.lastRead)
         var logIndexes: [String: Int] = [:]
         for path in self.logs.keys.sorted() {
             guard let held = self.logs[path] else { continue }
@@ -489,6 +548,7 @@ private struct SpendLedgerFile: Codable {
 
     var version = Self.currentVersion
     var provider: String
+    var lastRead: SpendLedgerRead?
     var logs: [Log] = []
     /// Keyed by `CostUsageSpendBucket.epochHour`, then model. `Int` because `Int64` keys don't encode as a
     /// JSON object.

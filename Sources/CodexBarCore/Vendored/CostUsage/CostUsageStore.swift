@@ -694,7 +694,7 @@ extension CostUsageStore {
             parserHash: storedHash)
         let canAdoptPredecessor = self.expectedParserHash == CodexParserHash.value
             && self.expectedSchemaVersion == Self.schemaVersion
-            && Self.compatiblePredecessorParserHashes.contains(storedHash)
+            && Self.compatiblePredecessorParserHashes.union(Self.forkPredecessorParserHashes).contains(storedHash)
             && actualVersion == Int64(predecessorVersion)
         return (storedHash, isCurrent, canAdoptPredecessor)
     }

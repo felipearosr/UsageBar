@@ -4,26 +4,6 @@ import Testing
 
 @Suite
 struct PiSpendBucketLinuxTests {
-    private static func assistant(
-        at date: Date,
-        provider: String = "anthropic",
-        model: String = "claude-sonnet-4-6",
-        usage: [String: Any] = ["input": 80, "output": 20, "cacheRead": 4, "cacheWrite": 6, "totalTokens": 110])
-        -> [String: Any]
-    {
-        [
-            "type": "message",
-            "timestamp": SpendBucketTestEnvironment.iso(date),
-            "message": [
-                "role": "assistant",
-                "provider": provider,
-                "model": model,
-                "timestamp": Int(date.timeIntervalSince1970 * 1000),
-                "usage": usage,
-            ],
-        ]
-    }
-
     private static func options(_ env: SpendBucketTestEnvironment) -> PiSessionCostScanner.Options {
         PiSessionCostScanner.Options(
             piSessionsRoot: env.piSessionsRoot,
@@ -48,9 +28,9 @@ struct PiSpendBucketLinuxTests {
         let late = try SpendBucketTestEnvironment.utc(2026, 4, 2, 23, 40)
         let early = try SpendBucketTestEnvironment.utc(2026, 4, 3, 0, 5)
         try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T23-00-00-000Z_s.jsonl", lines: [
-            Self.assistant(at: late),
-            Self.assistant(at: late.addingTimeInterval(60)),
-            Self.assistant(at: early),
+            SpendBucketTestEnvironment.piMessage(at: late),
+            SpendBucketTestEnvironment.piMessage(at: late.addingTimeInterval(60)),
+            SpendBucketTestEnvironment.piMessage(at: early),
         ])
 
         let buckets = try Self.load(
@@ -89,7 +69,7 @@ struct PiSpendBucketLinuxTests {
 
         let at = try SpendBucketTestEnvironment.utc(2026, 4, 2, 10, 0)
         try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T10-00-00-000Z_s.jsonl", lines: [
-            Self.assistant(at: at, usage: ["input": 50, "output": 5]),
+            SpendBucketTestEnvironment.piMessage(at: at, usage: ["input": 50, "output": 5]),
         ])
 
         let buckets = try Self.load(
@@ -113,7 +93,7 @@ struct PiSpendBucketLinuxTests {
 
         let at = try SpendBucketTestEnvironment.utc(2026, 4, 2, 10, 0)
         func nonsense(_ timestamp: Double) -> [String: Any] {
-            var line = Self.assistant(at: at)
+            var line = SpendBucketTestEnvironment.piMessage(at: at)
             var message = line["message"] as? [String: Any] ?? [:]
             message["timestamp"] = timestamp
             line["message"] = message
@@ -123,7 +103,7 @@ struct PiSpendBucketLinuxTests {
         try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T10-00-00-000Z_s.jsonl", lines: [
             nonsense(1e26),
             nonsense(1e18),
-            Self.assistant(at: at),
+            SpendBucketTestEnvironment.piMessage(at: at),
         ])
 
         let buckets = try Self.load(
@@ -141,7 +121,7 @@ struct PiSpendBucketLinuxTests {
 
         let at = try SpendBucketTestEnvironment.utc(2026, 4, 2, 10, 0)
         try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T10-00-00-000Z_s.jsonl", lines: [
-            Self.assistant(at: at, model: "claude-fictional-model-x"),
+            SpendBucketTestEnvironment.piMessage(at: at, model: "claude-fictional-model-x"),
         ])
 
         let buckets = try Self.load(
@@ -164,13 +144,14 @@ struct PiSpendBucketLinuxTests {
         let since = try SpendBucketTestEnvironment.utc(2026, 4, 2, 0)
         let until = try SpendBucketTestEnvironment.utc(2026, 4, 3, 0)
         let url = try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T10-00-00-000Z_s.jsonl", lines: [
-            Self.assistant(at: at),
+            SpendBucketTestEnvironment.piMessage(at: at),
         ])
         #expect(try Self.load(env, provider: .claude, since: since, until: until).first?.requests == 1)
 
         let handle = try FileHandle(forWritingTo: url)
         try handle.seekToEnd()
-        let line = try JSONSerialization.data(withJSONObject: Self.assistant(at: at.addingTimeInterval(120)))
+        let line = try JSONSerialization.data(
+            withJSONObject: SpendBucketTestEnvironment.piMessage(at: at.addingTimeInterval(120)))
         try handle.write(contentsOf: line + Data("\n".utf8))
         try handle.close()
 
@@ -184,9 +165,9 @@ struct PiSpendBucketLinuxTests {
 
         let at = try SpendBucketTestEnvironment.utc(2026, 4, 2, 12, 0)
         try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T12-00-00-000Z_s.jsonl", lines: [
-            Self.assistant(at: at),
-            Self.assistant(at: at.addingTimeInterval(3600)),
-            Self.assistant(
+            SpendBucketTestEnvironment.piMessage(at: at),
+            SpendBucketTestEnvironment.piMessage(at: at.addingTimeInterval(3600)),
+            SpendBucketTestEnvironment.piMessage(
                 at: at,
                 provider: "openai-codex",
                 model: "openai/gpt-5.4",

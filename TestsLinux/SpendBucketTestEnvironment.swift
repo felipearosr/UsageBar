@@ -28,6 +28,16 @@ struct SpendBucketTestEnvironment {
         try? FileManager.default.removeItem(at: self.root)
     }
 
+    /// Reads this environment's logs, on every scan.
+    func scannerOptions(cacheRoot: URL? = nil) -> CostUsageScanner.Options {
+        var options = CostUsageScanner.Options(
+            codexSessionsRoot: self.codexSessionsRoot,
+            claudeProjectsRoots: [self.claudeProjectsRoot],
+            cacheRoot: cacheRoot ?? self.cacheRoot)
+        options.refreshMinIntervalSeconds = 0
+        return options
+    }
+
     /// Refreshes the Spend Ledger from this environment's logs and reads the buckets back.
     func spendBuckets(
         provider: UsageProvider,
@@ -36,18 +46,13 @@ struct SpendBucketTestEnvironment {
         cacheRoot: URL? = nil) throws -> [CostUsageSpendBucket]
     {
         let cacheRoot = cacheRoot ?? self.cacheRoot
-        var scannerOptions = CostUsageScanner.Options(
-            codexSessionsRoot: self.codexSessionsRoot,
-            claudeProjectsRoots: [self.claudeProjectsRoot],
-            cacheRoot: cacheRoot)
-        scannerOptions.refreshMinIntervalSeconds = 0
         let ledger = SpendLedger(cacheRoot: cacheRoot)
         try ledger.refresh(
             provider: provider,
             since: since,
             until: until,
             now: until,
-            scannerOptions: scannerOptions,
+            scannerOptions: self.scannerOptions(cacheRoot: cacheRoot),
             piOptions: PiSessionCostScanner.Options(
                 piSessionsRoot: self.piSessionsRoot,
                 refreshMinIntervalSeconds: 0))
@@ -106,5 +111,104 @@ struct SpendBucketTestEnvironment {
         }.joined(separator: "\n") + "\n"
         try text.write(to: url, atomically: true, encoding: .utf8)
         return url
+    }
+
+    // MARK: - Log lines
+
+    static func claudeMessage(
+        at date: Date,
+        model: String = "claude-sonnet-4-20250514",
+        messageId: String,
+        input: Int = 100,
+        cacheCreate: Int = 50,
+        cacheRead: Int = 25,
+        output: Int = 10) -> [String: Any]
+    {
+        [
+            "type": "assistant",
+            "timestamp": self.iso(date),
+            "requestId": "req_\(messageId)",
+            "message": [
+                "id": messageId,
+                "model": model,
+                "usage": [
+                    "input_tokens": input,
+                    "cache_creation_input_tokens": cacheCreate,
+                    "cache_read_input_tokens": cacheRead,
+                    "output_tokens": output,
+                ],
+            ],
+        ]
+    }
+
+    static func piMessage(
+        at date: Date,
+        provider: String = "anthropic",
+        model: String = "claude-sonnet-4-6",
+        usage: [String: Any] = ["input": 80, "output": 20, "cacheRead": 4, "cacheWrite": 6, "totalTokens": 110])
+        -> [String: Any]
+    {
+        [
+            "type": "message",
+            "timestamp": self.iso(date),
+            "message": [
+                "role": "assistant",
+                "provider": provider,
+                "model": model,
+                "timestamp": Int(date.timeIntervalSince1970 * 1000),
+                "usage": usage,
+            ],
+        ]
+    }
+
+    /// One `token_count` event; `input`, `cached` and `output` are the session's running totals.
+    struct CodexEvent {
+        let offset: TimeInterval
+        var model = "gpt-5.4"
+        let input: Int
+        let cached: Int
+        let output: Int
+    }
+
+    static func codexTokenCount(_ event: CodexEvent, startedAt start: Date) -> [String: Any] {
+        [
+            "type": "event_msg",
+            "timestamp": self.iso(start.addingTimeInterval(event.offset)),
+            "payload": [
+                "type": "token_count",
+                "info": ["total_token_usage": [
+                    "input_tokens": event.input,
+                    "cached_input_tokens": event.cached,
+                    "output_tokens": event.output,
+                ]],
+            ],
+        ]
+    }
+
+    @discardableResult
+    func writeCodexSession(
+        id: String,
+        startedAt start: Date,
+        events: [CodexEvent]) throws -> URL
+    {
+        var lines: [[String: Any]] = [[
+            "type": "session_meta",
+            "timestamp": Self.iso(start),
+            "payload": ["id": id],
+        ]]
+        var currentModel: String?
+        for event in events {
+            if event.model != currentModel {
+                lines.append([
+                    "type": "turn_context",
+                    "timestamp": Self.iso(start.addingTimeInterval(event.offset)),
+                    "payload": ["model": event.model],
+                ])
+                currentModel = event.model
+            }
+            lines.append(Self.codexTokenCount(event, startedAt: start))
+        }
+        let day = Self.iso(start).prefix(10).replacingOccurrences(of: "-", with: "/")
+        return try self.write(root: self.codexSessionsRoot, relativePath: "\(day)/rollout-\(id).jsonl", lines: lines)
     }
 }
