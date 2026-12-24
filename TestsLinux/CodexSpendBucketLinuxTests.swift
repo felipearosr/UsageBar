@@ -160,6 +160,7 @@ struct CodexSpendBucketLinuxTests {
 
         #expect(buckets.count == 1)
         #expect(buckets.first?.costUSD == nil)
+        #expect(buckets.first?.unpricedRequests == 1)
         #expect(buckets.first?.totalTokens == 110)
     }
 

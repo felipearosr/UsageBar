@@ -3,7 +3,8 @@ import Foundation
 /// One Machine's local-log Spend for one provider and model within one UTC hour.
 ///
 /// Numeric fields are `nil` when the log source doesn't report them, never `0`.
-/// `costUSD` is `nil` when any contributing event has unknown pricing.
+/// `costUSD` adds up the requests that could be priced and is `nil` when none could; `unpricedRequests` counts the
+/// others.
 public struct CostUsageSpendBucket: Sendable, Equatable {
     /// Start of the UTC hour this bucket covers.
     public let hourStart: Date
@@ -16,6 +17,8 @@ public struct CostUsageSpendBucket: Sendable, Equatable {
     public var cacheCreationTokens: Int?
     public var totalTokens: Int?
     public var requests: Int?
+    /// Requests whose cost is unknown and so missing from `costUSD`.
+    public var unpricedRequests: Int
 
     public init(
         hourStart: Date,
@@ -27,7 +30,8 @@ public struct CostUsageSpendBucket: Sendable, Equatable {
         cacheReadTokens: Int?,
         cacheCreationTokens: Int?,
         totalTokens: Int?,
-        requests: Int?)
+        requests: Int?,
+        unpricedRequests: Int = 0)
     {
         self.hourStart = hourStart
         self.provider = provider
@@ -39,6 +43,7 @@ public struct CostUsageSpendBucket: Sendable, Equatable {
         self.cacheCreationTokens = cacheCreationTokens
         self.totalTokens = totalTokens
         self.requests = requests
+        self.unpricedRequests = unpricedRequests
     }
 }
 

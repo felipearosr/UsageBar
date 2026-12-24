@@ -15,6 +15,9 @@ struct CostUsageObservedRow: Equatable {
     var totalTokens: Int?
     var costUSD: Double?
     var requests: Int?
+    /// How many of `requests` have no price. `nil` for a row that is priced as a whole: none when `costUSD` is set,
+    /// else all of them.
+    var unpricedRequests: Int?
     /// Identifies the log entry, so a later read of the same entry can replace this row instead of adding to it.
     /// Codex and Claude: built by their adapters below, unique within one pass and the same on every rescan.
     /// Pi: the entry's own id, which forked session files repeat, or `nil` when the entry has none.
@@ -151,6 +154,9 @@ extension CostUsageRowObserver {
     /// One Pi assistant message as `parsePiSessionFile` priced it.
     func observePi(provider: UsageProvider, model: String, timestamp: Date, usage: PiPackedUsage, entryID: String?) {
         guard !usage.isZero else { return }
+        // One usage can stand for several requests, of which only some were priced. The counts can come from a
+        // cache file, so nonsense ones must not trap.
+        let unpricedRequests = usage.usageSampleCount.map { max(0, max(0, $0) - max(0, usage.costSampleCount)) }
         self.observe(CostUsageObservedRow(
             provider: provider,
             model: model,
@@ -160,11 +166,9 @@ extension CostUsageRowObserver {
             cacheReadTokens: SpendLedger.reported(usage.cacheReadTokens),
             cacheCreationTokens: SpendLedger.reported(usage.cacheWriteTokens),
             totalTokens: SpendLedger.reported(usage.totalTokens),
-            costUSD: SpendLedger.knownCost(
-                Double(usage.costNanos) / PiSessionCostScanner.costScale,
-                pricedRequests: usage.costSampleCount,
-                requests: usage.usageSampleCount ?? 0),
+            costUSD: usage.costSampleCount > 0 ? Double(usage.costNanos) / PiSessionCostScanner.costScale : nil,
             requests: usage.usageSampleCount,
+            unpricedRequests: unpricedRequests,
             entryID: entryID))
     }
 }
