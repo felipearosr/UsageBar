@@ -1,10 +1,10 @@
 // Provider Account actions: which providers offer "Add account…", which
 // account rows offer rename and remove, and the serve requests behind them.
-// Dependency-free so the Node tests can exercise it without GJS.
+// Imports only pure modules so the Node tests can exercise it without GJS.
 //
 // Serve advertises each action on /health (providerAccountKinds,
 // providerAccountAddKey, providerAccountAddCliLogin, providerAccountRename,
-// providerAccountRemove).
+// providerAccountRemove), and the account list as providerAccountList.
 // GET /accounts/kinds says, per provider, the kind of account it can add,
 // whether its account rows can be renamed and removed, and whether the first
 // add replaces a credential UsageBar can't keep. The extension dispatches
@@ -15,8 +15,17 @@
 //   claude-swap  claude-swap's add flow in a terminal (#172)
 // A kind only counts when serve also advertises the action that adds it, so
 // a newer serve's kind never reaches an extension without its handler.
+//
+// A provider with exactly one token account has an untagged /usage row (no
+// accountId), so its card alone can't say which account to rename or remove.
+// GET /accounts?provider=<id> lists the provider's token accounts; the
+// extension asks it for those cards only (wantsAccounts, soleAccount).
+
+import {accountLabels} from './accountlabels.js';
+import {hasAccountId} from './payload.js';
 
 export const KINDS_CAPABILITY = 'providerAccountKinds';
+export const LIST_CAPABILITY = 'providerAccountList';
 export const RENAME_CAPABILITY = 'providerAccountRename';
 export const REMOVE_CAPABILITY = 'providerAccountRemove';
 
@@ -110,6 +119,41 @@ export function rowActions(account, {provider = null, kinds = null, capabilities
         rename: token && entry?.rename === true && has(capabilities, RENAME_CAPABILITY),
         remove: token && entry?.remove === true && has(capabilities, REMOVE_CAPABILITY),
     };
+}
+
+// GET /accounts?provider=<id> → [{accountId, accountLabel,
+// accountLabelIsDefault, active}], token accounts only; [] for a malformed
+// answer.
+export function readAccounts(json) {
+    if (!Array.isArray(json))
+        return [];
+    return json.filter(entry => isTokenAccount({id: entry?.accountId})).map(entry => ({
+        accountId: entry.accountId,
+        accountLabel: typeof entry.accountLabel === 'string' ? entry.accountLabel : null,
+        accountLabelIsDefault: entry.accountLabelIsDefault === true,
+        active: entry.active === true,
+    }));
+}
+
+// Should the extension ask serve which account a card's row belongs to? Only
+// for a single card whose row doesn't say, and only when the answer could
+// offer rename or remove.
+export function wantsAccounts(row, multi, {kinds = null, capabilities = null} = {}) {
+    if (!row || multi || hasAccountId(row) || !has(capabilities, LIST_CAPABILITY))
+        return false;
+    const actions = rowActions({id: 'token:x'}, {provider: row.provider, kinds, capabilities});
+    return actions.rename || actions.remove;
+}
+
+// {id, label} of the one account behind a single card's untagged row, or null
+// when that isn't certain. `accounts` comes from readAccounts. The label
+// follows the same rules as an account row's: "Account 1" with Hide Personal
+// Info, and the row's own identity when the user gave no label.
+export function soleAccount(row, multi, accounts, {hidePersonalInfo = false} = {}) {
+    if (!row || multi || hasAccountId(row) || !Array.isArray(accounts) || accounts.length !== 1)
+        return null;
+    const [{label}] = accountLabels([{...row, ...accounts[0]}], {hidePersonalInfo});
+    return {id: accounts[0].accountId, label};
 }
 
 // The add-key form: null when it can be sent, else what to fix.

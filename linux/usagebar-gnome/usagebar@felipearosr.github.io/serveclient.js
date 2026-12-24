@@ -160,6 +160,13 @@ export class ServeClient {
         this._request({path: '/accounts/kinds'}, cb);
     }
 
+    // One provider's token accounts (accountactions.js readAccounts). Never
+    // shared: a call after an account change must not get an answer that was
+    // requested before it.
+    accounts(provider, cb) {
+        this._request({path: `/accounts?provider=${encodeURIComponent(provider)}`, shared: false}, cb);
+    }
+
     // `request` comes from accountactions.js and its neighbours. Its body can
     // hold a key and the header holds serve's secret: neither is ever logged,
     // and two actions are always two requests.
