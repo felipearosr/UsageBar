@@ -230,6 +230,40 @@ struct CLISyncErrorJSONTests {
         #expect(!Self.render(ForeignError(), pretty: true).contains("reason"))
     }
 
+    /// `syncFailurePayload` copies upstream's payload to add a reason; without one, both must print the same.
+    @Test
+    func `without a reason the output matches upstream's own error output`() {
+        let upstream = CodexBarCLI.makeCLIErrorPayload(
+            message: "The disk is full.",
+            code: .failure,
+            kind: .runtime,
+            pretty: true)
+        #expect(Self.render(ForeignError(), pretty: true) == upstream)
+    }
+
+    /// Mistakes in a `sync` command's own arguments go through upstream's exit and carry no reason.
+    @Test
+    func `argument errors keep their exact JSON`() {
+        let output = CodexBarCLI.makeCLIErrorPayload(
+            message: "Missing --server <url>.",
+            code: .failure,
+            kind: .args,
+            pretty: true)
+        #expect(output == """
+        [
+          {
+            "error" : {
+              "code" : 1,
+              "kind" : "args",
+              "message" : "Missing --server <url>."
+            },
+            "provider" : "cli",
+            "source" : "cli"
+          }
+        ]
+        """)
+    }
+
     /// Compact output doesn't sort its keys, so its text differs between runs.
     @Test
     func `compact JSON output is one line with the same content`() throws {

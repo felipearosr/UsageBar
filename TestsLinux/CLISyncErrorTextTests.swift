@@ -192,10 +192,8 @@ struct CLISyncErrorTextTests {
 
     @Test
     func `text output shows the full text of every error`() {
-        let output = CLIOutputPreferences(format: .text, jsonOnly: false, pretty: false)
         for golden in Self.table {
             #expect(CodexBarCLI.syncErrorText(golden.error) == golden.text)
-            #expect(CodexBarCLI.syncFailMessage(golden.error, output: output) == golden.text)
         }
     }
 
@@ -234,13 +232,10 @@ struct CLISyncErrorTextTests {
 
     @Test
     func `JSON output and serve show Core's text without a hint`() {
-        let json = CLIOutputPreferences(format: .json, jsonOnly: false, pretty: false)
-        let jsonOnly = CLIOutputPreferences(format: .text, jsonOnly: true, pretty: false)
         for golden in Self.table {
             let message = (golden.error as? any LocalizedError)?.errorDescription
             #expect(CodexBarCLI.syncErrorMessage(golden.error) == message)
-            #expect(CodexBarCLI.syncFailMessage(golden.error, output: json) == message)
-            #expect(CodexBarCLI.syncFailMessage(golden.error, output: jsonOnly) == message)
+            #expect(CodexBarCLI.syncFailurePayload(MachineSyncFailure(golden.error)).error?.message == message)
         }
         #expect(CodexBarCLI.syncErrorMessage(MachineSyncError.notPaired) == "Machine Sync is off.")
     }

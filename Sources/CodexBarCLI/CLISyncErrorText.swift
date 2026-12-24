@@ -26,12 +26,7 @@ extension CodexBarCLI {
         return "\(failure.message) \(hint)"
     }
 
-    /// What `syncFail` prints: the hint is left out when `output` is JSON.
-    static func syncFailMessage(_ error: Error, output: CLIOutputPreferences) -> String {
-        output.usesJSONOutput ? self.syncErrorMessage(error) : self.syncErrorText(error)
-    }
-
-    /// The JSON output for `failure`.
+    /// The JSON output for `failure`, without a hint.
     ///
     /// `error.reason` is a stable name for the failure (`machine_limit`, `enrollment_expired`, ...), so callers can
     /// explain it without matching on `message`. It is left out for errors that have none.
@@ -55,10 +50,7 @@ extension CodexBarCLI {
 
     /// Exits with `error`, adding its `reason` to JSON output.
     static func syncFail(_ error: Error, output: CLIOutputPreferences) -> Never {
-        self.exitSyncFailure(
-            MachineSyncFailure(error),
-            text: self.syncFailMessage(error, output: output),
-            output: output)
+        self.exitSyncFailure(MachineSyncFailure(error), text: self.syncErrorText(error), output: output)
     }
 
     static func syncFail(_ failure: MachineSyncFailure, output: CLIOutputPreferences) -> Never {
