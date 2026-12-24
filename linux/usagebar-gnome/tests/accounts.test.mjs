@@ -325,14 +325,16 @@ test('forgetAccount keeps a removed account from coming back as a stale row', ()
 test('forgetAccount drops the only account\'s untagged row, so an error can\'t show its old Quota', () => {
     const rows = singlePayload();
     const errorRow = () => [{provider: 'openrouter', error: {message: 'no key'}}];
-    const pruned = forgetAccount(rows, 'openrouter', WORK);
+    const pruned = forgetAccount(rows, 'openrouter', WORK, {sole: true});
     assert.deepEqual(pruned, [rows[0]]);
     assert.deepEqual(mergeStale(pruned, errorRow()), errorRow());
     // Without forgetting, the removed key's Quota would come back as stale.
     assert.equal(mergeStale(rows, errorRow())[0].stale, true);
+    // One of two removed, and the answer already has the other's untagged row: it stays.
+    assert.deepEqual(forgetAccount(rows, 'openrouter', PERSONAL), rows);
     // A provider without rows changes nothing.
-    assert.deepEqual(forgetAccount(rows, 'copilot', WORK), rows);
-    assert.deepEqual(forgetAccount(null, 'openrouter', WORK), []);
+    assert.deepEqual(forgetAccount(rows, 'copilot', WORK, {sole: true}), rows);
+    assert.deepEqual(forgetAccount(null, 'openrouter', WORK, {sole: true}), []);
 });
 
 test('a single untagged row keeps its card shape', () => {

@@ -132,6 +132,7 @@ import {
     addAction,
     addKeyRequest,
     cliLoginArgv,
+    keyAccountActions,
     keyFormError,
     readAccounts,
     readKinds,
@@ -1788,7 +1789,8 @@ export default class UsageBarExtension extends Extension {
         // Provider → its key accounts as GET /accounts listed them, for the
         // cards whose one row doesn't name its account.
         this._accountLists = new Map();
-        this._accountListsAsked = 0;
+        this._accountListsRound = 0;
+        // Accounts removed while the current /usage fetch is out.
         this._removedAccounts = [];
         this._names = {};
         this._namesVersion = 0;
@@ -2237,7 +2239,7 @@ export default class UsageBarExtension extends Extension {
         this._accountKindsInFlight = false;
         this._accountKinds = null;
         this._accountLists = new Map();
-        this._accountListsAsked = 0;
+        this._accountListsRound = 0;
         this._removedAccounts = [];
         this._accountSwitch = idleSwitch();
         this._usageWaiters = [];
@@ -2624,12 +2626,14 @@ export default class UsageBarExtension extends Extension {
                 return;
             this._fetchInFlight = false;
             this._retryInFlight = false;
+            // Only this fetch may predate them, whether it worked or not.
+            const removed = this._removedAccounts.splice(0);
             let failure = error;
             if (!failure) {
                 // Rows that can't be applied count as a failed fetch: polling
                 // and whoever waits for this refresh must go on.
                 try {
-                    this._applyUsage(rows, accountRows);
+                    this._applyUsage(rows, accountRows, removed);
                 } catch (e) {
                     console.error(e, 'usagebar: usage update failed');
                     failure = e;
@@ -2651,12 +2655,12 @@ export default class UsageBarExtension extends Extension {
         });
     }
 
-    _applyUsage(rows, accountRows) {
+    _applyUsage(rows, accountRows, removed = []) {
         this._usageAccountRows = accountRows;
         this._usageRows = mergeStale(this._usageRows ?? [], rows);
-        // Accounts removed while this fetch was out are in its answer again.
-        for (const {provider, id} of this._removedAccounts.splice(0))
-            this._usageRows = forgetAccount(this._usageRows, provider, id);
+        // Accounts removed while this fetch was out may be in its answer.
+        for (const {provider, id, sole} of removed)
+            this._usageRows = forgetAccount(this._usageRows, provider, id, {sole});
         this._buildAccountCards();
         this._fetchAccountLists();
         this._loadClaudeAccountPlan();
@@ -8472,8 +8476,8 @@ export default class UsageBarExtension extends Extension {
         return JSON.stringify([
             this._soleAccount(row),
             this._addAccountAction(provider)?.kind ?? null,
-            rowActions({id: 'token:x'},
-                {provider, kinds: this._accountKinds, capabilities: this._accountCapabilities()}),
+            keyAccountActions(provider,
+                {kinds: this._accountKinds, capabilities: this._accountCapabilities()}),
             this._addAccountAction(provider)?.replacesCurrent ?? false,
         ]);
     }
@@ -8489,14 +8493,14 @@ export default class UsageBarExtension extends Extension {
     // remove, after every /usage, kinds report and account change. Only the
     // latest round counts: an earlier one may predate a change.
     _fetchAccountLists() {
-        const round = ++this._accountListsAsked;
+        const round = ++this._accountListsRound;
         const options = {kinds: this._accountKinds, capabilities: this._accountCapabilities()};
         for (const row of this._rows ?? []) {
             const provider = row.provider;
             if (!wantsAccounts(row, !!this._accountCards?.get(provider)?.multi, options))
                 continue;
             this._serve.accounts(provider, (payload, error) => {
-                if (round !== this._accountListsAsked)
+                if (round !== this._accountListsRound)
                     return;
                 if (error) {
                     console.warn(`usagebar: accounts of ${provider} unavailable: ${error.message}`);
@@ -8950,6 +8954,7 @@ export default class UsageBarExtension extends Extension {
 
     _showRemoveAccountDialog(provider, account) {
         const name = this._displayName(provider);
+        const sole = !this._accountCards?.get(provider)?.multi;
         return this._openAccountDialog({
             title: `Remove ${account.label ?? 'this account'}?`,
             description: `UsageBar deletes this ${name} key from its config file and stops showing the ` +
@@ -8962,9 +8967,9 @@ export default class UsageBarExtension extends Extension {
                     fail,
                     done: () => {
                         // Never let a later provider error bring it back.
-                        this._usageRows = forgetAccount(this._usageRows, provider, account.id);
+                        this._usageRows = forgetAccount(this._usageRows, provider, account.id, {sole});
                         if (this._fetchInFlight)
-                            this._removedAccounts.push({provider, id: account.id});
+                            this._removedAccounts.push({provider, id: account.id, sole});
                         this._accountLists.delete(provider);
                         done();
                     },

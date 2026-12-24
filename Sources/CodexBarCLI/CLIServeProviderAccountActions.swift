@@ -202,8 +202,8 @@ extension CodexBarCLI {
     }
 
     /// The token accounts `rawProvider`'s `/usage` row uses, in store order. Empty when it uses none: no accounts, a
-    /// source mode that ignores them, Codex (its accounts are Codex homes), or Claude while claude-swap supplies its
-    /// rows. Only reads the config; claude-swap never runs.
+    /// source mode that ignores them, Codex (its accounts are Codex homes), or Claude while claude-swap is on
+    /// (even with no slots to show). Only reads the config; claude-swap never runs.
     static func providerAccountList(
         provider rawProvider: String?,
         store: CodexBarConfigStore) throws -> [ProviderAccountListEntry]

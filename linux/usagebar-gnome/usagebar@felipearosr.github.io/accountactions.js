@@ -121,6 +121,11 @@ export function rowActions(account, {provider = null, kinds = null, capabilities
     };
 }
 
+// {rename, remove} for any key account of `provider`.
+export function keyAccountActions(provider, {kinds = null, capabilities = null} = {}) {
+    return rowActions({id: 'token:any'}, {provider, kinds, capabilities});
+}
+
 // GET /accounts?provider=<id> → [{accountId, accountLabel,
 // accountLabelIsDefault, active}], token accounts only; [] for a malformed
 // answer.
@@ -141,7 +146,7 @@ export function readAccounts(json) {
 export function wantsAccounts(row, multi, {kinds = null, capabilities = null} = {}) {
     if (!row || multi || hasAccountId(row) || !has(capabilities, LIST_CAPABILITY))
         return false;
-    const actions = rowActions({id: 'token:x'}, {provider: row.provider, kinds, capabilities});
+    const actions = keyAccountActions(row.provider, {kinds, capabilities});
     return actions.rename || actions.remove;
 }
 
