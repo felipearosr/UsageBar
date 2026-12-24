@@ -74,24 +74,27 @@ struct SakanaPluginTests {
             payAsYouGoDelayAfterBilling: .milliseconds(500))
         let (budgets, budgetReceived) = AsyncStream<Duration>.makeStream()
         defer { budgetReceived.finish() }
-        let usage = try await Self.fetch(transport, engine: engine, contextOptions: ProviderPluginContextOptions(
-            optionalRequestTimeoutSeconds: nil,
-            optionalCollectionBudget: .seconds(3),
-            waitForOptionalDeadline: { _, budget in
-                budgetReceived.yield(budget)
-                // A loaded runner can spend a real budget on scheduling, so only cancellation ends this one.
-                let (pending, release) = AsyncStream<Void>.makeStream()
-                defer { release.finish() }
-                for await _ in pending {}
-                try Task.checkCancellation()
-            },
-            beforeHTTPAttempt: { request in
-                guard request.url?.query == "tab=payAsYouGo" else { return }
-                // Wait here, before the optional request's own timer starts, for the budget and the primary.
-                var iterator = budgets.makeAsyncIterator()
-                #expect(await iterator.next() == .seconds(3))
-                await transport.waitForBillingCompletion()
-            }))
+        let usage = try await Self.fetch(
+            transport,
+            engine: engine,
+            contextOptions: ProviderPluginContextOptions(
+                optionalRequestTimeoutSeconds: nil,
+                optionalCollectionBudget: .seconds(3),
+                waitForOptionalDeadline: { _, budget in
+                    budgetReceived.yield(budget)
+                    // A loaded runner can spend a real budget on scheduling, so only cancellation ends this one.
+                    let (pending, release) = AsyncStream<Void>.makeStream()
+                    defer { release.finish() }
+                    for await _ in pending {}
+                    try Task.checkCancellation()
+                },
+                beforeHTTPAttempt: { request in
+                    guard request.url?.query == "tab=payAsYouGo" else { return }
+                    // Wait here, before the optional request's own timer starts, for the budget and the primary.
+                    var iterator = budgets.makeAsyncIterator()
+                    #expect(await iterator.next() == .seconds(3))
+                    await transport.waitForBillingCompletion()
+                }))
         #expect(usage.detailRow(label: "Balance")?.value == "$12.34")
         #expect(await transport.capturedRequestsSnapshot().map(\.url) == [
             "https://console.sakana.ai/billing",
