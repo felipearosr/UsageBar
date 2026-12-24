@@ -77,5 +77,6 @@ docs/claude-multi-account-and-status-items.md	claude-swap rows in serve	26	Usage
 Scripts/ci_macos_test_gate.sh	CI: macOS test gate	19	A case for fork-owned files that requires no macOS tests, a case that leaves shared Swift (Core, CLI, TestsLinux, TestsPlugin) to the runs on main when the event is a pull request, and their skip reasons
 Scripts/test_ci_path_gate.sh	CI: macOS test gate	33	Cases for those two rules and the skip reasons they expect; pins GITHUB_EVENT_NAME
 
-# CI: plugin test that raced two independent sleeps (upstream candidate: #222)
+# CI: plugin tests that raced real clocks (upstream candidates: #222, #228)
 TestsPlugin/ProviderPluginOptionalRequestTests.swift	CI: plugin test timing	12	The slow-primary test waits for the optional handler to finish before the primary's 1 s sleep, instead of racing two sleeps, and gains a one-minute time limit; upstream candidate; #222
+TestsPlugin/SakanaPluginTests.swift	CI: plugin test timing	35	The late-optional-response test holds the collection deadline open and asserts its budget, instead of racing a real 3 s budget; it waits for the primary before the optional request's own 5 s timer starts, and gains a one-minute time limit; upstream candidate; #228
