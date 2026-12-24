@@ -4230,7 +4230,7 @@ export default class UsageBarExtension extends Extension {
             ready();
         };
 
-        // Waits for `done()` (up to 15 s), then runs `then`.
+        // Waits for `done()` (60 polls, about 15 s), then runs `then`.
         const waitFor = (done, then) => {
             let waited = 0;
             const poll = () => {
@@ -4608,12 +4608,7 @@ export default class UsageBarExtension extends Extension {
                     done(error);
                     return;
                 }
-                // Reopening lands on the All tab.
-                later(300, () => {
-                    this._indicator.menu.open();
-                    this._render();
-                });
-                later(1000, () => {
+                const checkRow = () => {
                     try {
                         const row = this._overviewView?.rows?.get('claude')?.rowBox;
                         const dots = descendants(row).filter(actor => hasStyle(actor, 'usagebar-compact-account-dot'))
@@ -4628,6 +4623,12 @@ export default class UsageBarExtension extends Extension {
                         return;
                     }
                     capture('overview-accounts.png', () => done());
+                };
+                // Reopening lands on the All tab.
+                later(300, () => {
+                    this._indicator.menu.open();
+                    this._render();
+                    later(700, checkRow);
                 });
             };
         };
