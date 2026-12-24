@@ -51,6 +51,14 @@ test('transport, rate-limit and setup errors are not auth', () => {
         assert.equal(isAuthError(provider(message)), false, message);
 });
 
+test('claude-swap\'s wrong live credential offers no Sign in', () => {
+    // Its "Re-authenticate" is claude-swap's repair, not `claude auth login`.
+    const error = provider('claude-swap reports the live credential belongs to a different account. '
+        + 'Re-authenticate this account in claude-swap to restore its saved login.');
+    assert.equal(isAuthError(error), false);
+    assert.equal(loginActionFor({provider: 'claude', error}), null);
+});
+
 test('structured code and kind rule errors out before the message is read', () => {
     assert.equal(isAuthError({code: 2, kind: 'provider', message: 'Run `codex login`'}), false);
     assert.equal(isAuthError({code: 4, kind: 'provider', message: 'token expired'}), false);

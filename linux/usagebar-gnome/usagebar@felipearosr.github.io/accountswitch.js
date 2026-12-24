@@ -1,11 +1,17 @@
-// Switching the active Claude account (#171): which account rows offer
-// Switch, the serve request behind it, and the progress a switch shows on
-// its row. Dependency-free so the Node tests can exercise it without GJS.
+// Switching the active Claude account (#171) and repairing its login (#187):
+// which account rows offer Switch or Re-authenticate, the serve request
+// behind both, and the progress it shows on its row. Dependency-free so the
+// Node tests can exercise it without GJS.
 //
 // Serve advertises the action on /health (providerAccountSwitch) and marks
 // each row it can target with `canSwitch: true`: an inactive claude-swap
 // slot whose credential claude-swap can activate. Expired, missing and
 // unknown credentials never carry it, so they never offer Switch.
+//
+// The active slot can hold a login that belongs to another account. Serve
+// marks that row `canReauthenticate: true`, and it offers Re-authenticate:
+// the same request with `reauthenticate: true`, which has claude-swap restore
+// the slot's saved login. It is a switch in everything below, texts included.
 //
 // One switch at a time, through three phases:
 //   switching    POST /accounts/switch is out: "Switching account…"
@@ -17,8 +23,8 @@
 //   idle         the reload landed. The card's active account is whatever
 //                that reload says; a switch error stays on the row it was
 //                for until the next switch.
-// The requested row keeps its progress, and every Switch on the card stays
-// disabled, through every phase.
+// The requested row keeps its progress, and every Switch and Re-authenticate
+// on the card stays disabled, through every phase.
 //
 // A switch remembers claude-swap's configuration (enabled and executable)
 // from when it started. When that configuration changes, its progress and
@@ -111,35 +117,56 @@ export function switchRefreshed(state, seq) {
 }
 
 // The POST. The account comes from a row serve sent, never typed text.
-export function switchRequest({provider, accountId}) {
-    return {method: 'POST', path: SWITCH_PATH, body: {provider, accountId}};
+// `reauthenticate` repairs the active slot; a plain switch leaves the key out.
+export function switchRequest({provider, accountId, reauthenticate = false}) {
+    const body = {provider, accountId};
+    if (reauthenticate === true)
+        body.reauthenticate = true;
+    return {method: 'POST', path: SWITCH_PATH, body};
 }
 
-// What one account row shows: a Switch button (enabled unless a switch is
-// out), the progress text while its own switch is out, and its switch error.
-// The error is redacted like row errors with Hide Personal Info.
+// The account behind a single-account card's claude-swap row, in the shape
+// rowSwitchView takes, or null for any other row. A provider's only account is
+// the one its tools use, as in accounts.js. With Hide Personal Info the row,
+// and so the label, is already scrubbed.
+export function soleSwitchAccount(row) {
+    if (!isSwitchableId(row?.accountId))
+        return null;
+    return {id: row.accountId, active: true, label: row.accountLabel ?? null, row};
+}
+
+// What one account row shows: a button (enabled unless a switch is out) that
+// is Re-authenticate with `reauthenticate` and Switch without, the progress
+// text while its own switch is out, and its switch error. The error is
+// redacted like row errors with Hide Personal Info.
 export function rowSwitchView(account, {provider = null, state = null, capabilities = null,
     hidePersonalInfo = false} = {}) {
     const mine = !!state && state.provider === provider && state.accountId === account?.id;
-    const offered = has(capabilities, SWITCH_CAPABILITY) && !!provider && isSwitchableId(account?.id) &&
-        account?.active !== true && account?.row?.canSwitch === true;
+    const supported = has(capabilities, SWITCH_CAPABILITY) && !!provider && isSwitchableId(account?.id);
+    const active = account?.active === true;
+    const reauthenticate = supported && active && account.row?.canReauthenticate === true;
+    const offered = reauthenticate || (supported && !active && account.row?.canSwitch === true);
     let error = mine && state.error ? state.error : null;
     if (error && hidePersonalInfo)
         error = redactEmails(error);
     return {
         button: offered,
+        reauthenticate,
         enabled: offered && !isBusy(state),
         progress: mine && isBusy(state) ? PHASE_TEXT[state.phase] : null,
         error,
     };
 }
 
-// What a card's switch rendering depends on, for its render cache.
+// What a card's switch rendering depends on, for its render cache. A
+// single-account card ({provider, row}) counts when its row is a claude-swap
+// slot.
 export function switchRenderKey(card, opts = {}) {
-    if (!card?.multi)
+    const sole = card?.multi ? null : soleSwitchAccount(card?.row);
+    if (!card?.multi && !sole)
         return '';
-    return JSON.stringify(card.accounts.map(account => {
+    return JSON.stringify((sole ? [sole] : card.accounts).map(account => {
         const view = rowSwitchView(account, {...opts, provider: card.provider});
-        return [account.id, view.button, view.enabled, view.progress, view.error];
+        return [account.id, account.label, view.button, view.reauthenticate, view.enabled, view.progress, view.error];
     }));
 }
