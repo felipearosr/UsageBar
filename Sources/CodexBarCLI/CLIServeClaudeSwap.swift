@@ -420,18 +420,33 @@ extension CodexBarCLI {
     }
 
     /// The plain `/usage` hook in upstream's `serveUsageOutput`. claude-swap answers only when the route asked for it
-    /// (`context.claudeSwapRows`); the dashboard snapshot keeps upstream's fetch. `ambient` stands in for upstream's
-    /// fetch in tests, so none reaches a real provider.
+    /// (`context.claudeSwapRows`); the dashboard snapshot keeps upstream's fetch. Codex goes through `fetchCodexPlain`,
+    /// which keeps the everyday login's PAT off other accounts' rows (CLIServeCodexAccounts.swift, #183). `ambient`
+    /// and `codexFetcher` stand in for upstream's fetches in tests, so none reaches a real provider.
     static func forkServeFetchUsageOutputs(
         provider: UsageProvider,
         tokenContext: TokenAccountCLIContext,
         command: UsageCommandContext,
         context: ServeUsageContext,
         state: ClaudeSwapServeState = .shared,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        codexFetcher: CodexAccountFetcher? = nil,
         ambient: (@Sendable () async -> UsageCommandOutput)? = nil) async -> UsageCommandOutput
     {
         let fetch: @Sendable () async -> UsageCommandOutput = ambient ?? {
-            await self.fetchUsageOutputs(provider: provider, status: nil, tokenContext: tokenContext, command: command)
+            // Provider-specific by design: only Codex reads one login's PAT for another account's home.
+            if provider == .codex {
+                return await self.fetchCodexPlain(
+                    tokenContext: tokenContext,
+                    command: command,
+                    base: environment,
+                    fetcher: codexFetcher)
+            }
+            return await self.fetchUsageOutputs(
+                provider: provider,
+                status: nil,
+                tokenContext: tokenContext,
+                command: command)
         }
         guard context.claudeSwapRows, provider == ClaudeSwapServeSource.provider else { return await fetch() }
         let claudeSwap = await ClaudeSwapServeSource.live(
