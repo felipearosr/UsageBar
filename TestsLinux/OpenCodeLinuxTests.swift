@@ -163,8 +163,8 @@ struct OpenCodeLinuxTests {
     }
 
     private static func configureIdleWAL(at url: URL) throws {
-        try Self.execute("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);", at: url)
-        for path in Self.sidecarPaths(for: url) where FileManager.default.fileExists(atPath: path) {
+        try self.execute("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);", at: url)
+        for path in self.sidecarPaths(for: url) where FileManager.default.fileExists(atPath: path) {
             try FileManager.default.removeItem(atPath: path)
         }
     }
@@ -172,14 +172,14 @@ struct OpenCodeLinuxTests {
     /// Makes the ordinary open fail with SQLITE_CANTOPEN, as it does on macOS. SQLite on Linux would otherwise
     /// recreate the sidecars. Dangling links stop that even for root, which ignores directory permissions.
     private static func blockSidecars(for url: URL) throws {
-        for path in Self.sidecarPaths(for: url) {
+        for path in self.sidecarPaths(for: url) {
             try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "\(path)-missing/file")
         }
     }
 
     /// False for a dangling link, so a link from `blockSidecars` only counts once something was written through it.
     private static func sidecarsExist(for url: URL) -> Bool {
-        Self.sidecarPaths(for: url).contains { FileManager.default.fileExists(atPath: $0) }
+        self.sidecarPaths(for: url).contains { FileManager.default.fileExists(atPath: $0) }
     }
 
     /// Bytes 18 and 19 of a SQLite header are 2 while the database is in WAL mode.
