@@ -31,22 +31,26 @@ export function infoArgs(server) {
 
 // The server and token as flags: without a token, or when `createLinkArgs`
 // can't be used. The token is in argv here, so prefer `runCreate`.
-export function createArgs({server, token = '', name = '', allowCleartext = false}) {
+export function createArgs({server, token = '', name = '', replace = false, allowCleartext = false}) {
     const args = ['sync', 'create', '--server', server.trim()];
     if (token.trim())
         args.push('--token', token.trim());
     if (name.trim())
         args.push('--name', name.trim());
+    if (replace)
+        args.push('--replace');
     if (allowCleartext)
         args.push('--yes');
     return [...args, JSON_FLAG];
 }
 
 // `-` makes the CLI read an Enrollment Link from stdin.
-export function createLinkArgs({name = '', allowCleartext = false} = {}) {
+export function createLinkArgs({name = '', replace = false, allowCleartext = false} = {}) {
     const args = ['sync', 'create', '-'];
     if (name.trim())
         args.push('--name', name.trim());
+    if (replace)
+        args.push('--replace');
     if (allowCleartext)
         args.push('--yes');
     return [...args, JSON_FLAG];
@@ -59,9 +63,19 @@ export function refusedLinkArgument(result) {
 }
 
 // Creates the Sync Group with `run(args, stdin)`. The token is single-use:
-// only `refusedLinkArgument` allows a second try, with the flags.
+// only `refusedLinkArgument` allows a second try, with the flags. With
+// `replace` there is none: a CLI that can't read a link can't replace either,
+// and the token would end up in argv for nothing.
 export async function runCreate(run, options) {
     const link = enrollmentLink(options);
+    if (options.replace) {
+        const result = link
+            ? await run(createLinkArgs(options), pairStdin(link))
+            : await run(createArgs(options), null);
+        const refused = !result.ok && !result.reason &&
+            /unknown option|unexpected argument/i.test(result.message ?? '');
+        return refused ? {ok: false, reason: 'replace_unsupported', message: ''} : result;
+    }
     if (link) {
         const result = await run(createLinkArgs(options), pairStdin(link));
         if (!refusedLinkArgument(result))
@@ -168,6 +182,14 @@ export function parseEnrollmentLink(text) {
     if (!/^[A-Za-z0-9\-._~+/=]+$/.test(token))
         return {reason: 'invalid_enrollment_link'};
     return {server, token};
+}
+
+// An Enrollment Link clicked in a browser: {server, token} or {reason}. Unlike
+// pasted text, it can't be a plain server URL, and there is no address the
+// user could correct.
+export function openedEnrollmentLink(text) {
+    const link = parseEnrollmentLink(text);
+    return !link || link.reason === 'invalid_address' ? {reason: 'invalid_enrollment_link'} : link;
 }
 
 // The Enrollment Link for a server URL and token, or null when there is no
@@ -309,6 +331,8 @@ const REASONS = {
         'link again, including the part after “#”.',
     already_paired: 'This Machine is already in a Sync Group. Leave it before creating or ' +
         'joining another.',
+    replace_unsupported: 'This UsageBar CLI is too old to replace a Sync Group. Update the ' +
+        'UsageBar CLI, or leave the current Sync Group first.',
     not_paired: 'This Machine isn’t in a Sync Group.',
     push_in_progress: 'A push is running right now. Try again in a moment.',
     is_this_machine: 'That is this Machine. To take it out of the group, use Leave Sync Group.',
@@ -344,6 +368,13 @@ export const RECOVERY_GUIDANCE =
 export const LEAVE_WARNING =
     'This Machine stops syncing and forgets the Pairing Link. Its Spend stays on the Sync ' +
     'Server. To rejoin later you need the Pairing Link from another Machine or your notes.';
+
+export function replaceWarning(currentServer, newServer) {
+    return `This Machine already belongs to a Sync Group on ${currentServer}. Continuing ` +
+        `replaces it with a new Sync Group on ${newServer}. This Machine then stops sharing ` +
+        'Spend with the other Machines of the old group, and its Spend already there stays on ' +
+        'that server. Save the current Pairing Link first: it is the only way back.';
+}
 
 export function forgetWarning(label) {
     return `This deletes all of ${label}’s Spend from the Sync Server, for every Machine in ` +

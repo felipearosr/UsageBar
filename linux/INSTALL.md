@@ -45,6 +45,12 @@ another executable. To run it from a terminal, call
 it by its full path, or also install a [CLI channel](#the-command-line-helper)
 below; you don't need one for the extension.
 
+The package also registers Enrollment Links (`codexbar-sync-enroll://…`):
+clicking one opens Settings → Machine Sync with the server and token filled
+in, as long as UsageBar is turned on. The other installs don't register them;
+paste the link into the server field there. Removing the package removes the
+registration.
+
 Verified on Fedora 43 / GNOME 49 and Fedora 44 / GNOME 50 (Wayland), and on
 Ubuntu 24.04 / GNOME 46 packages (Wayland and X11, headless).
 

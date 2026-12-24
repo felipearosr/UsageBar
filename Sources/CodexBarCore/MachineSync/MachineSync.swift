@@ -77,15 +77,24 @@ public enum MachineSyncGroupCreator {
     /// Link. Nothing touches the network until the server address has been validated.
     ///
     /// - Parameter allowCleartext: the user confirmed plain `http://` to a host that isn't loopback (§2).
+    /// - Parameter replacingExisting: when this Machine already belongs to a Sync Group, move it to the new one
+    ///   instead of throwing `alreadyPaired`. The old group stays in place until the server accepts the new one.
     public static func create(
         serverURL: String,
         enrollmentToken: String?,
         displayName: String?,
         allowCleartext: Bool,
+        replacingExisting: Bool = false,
         environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
     {
         let existing = try environment.store.loadSettings()
-        guard existing?.isPaired != true else { throw MachineSyncError.alreadyPaired }
+        let replacing = existing?.isPaired == true
+        guard !replacing || replacingExisting else { throw MachineSyncError.alreadyPaired }
+
+        // Taken before any request: a push in progress must not cost the user a single-use Enrollment Token.
+        let lock = replacing ? try MachineSyncPushLock.acquire(at: environment.store.lockURL) : nil
+        if replacing, lock == nil { throw MachineSyncError.pushInProgress }
+        defer { withExtendedLifetime(lock) {} }
 
         let link = try MachineSyncPairingLink(serverURL: serverURL, rootKey: .generate())
         if link.cleartextWarning, !allowCleartext { throw MachineSyncError.cleartextNotConfirmed(host: link.host) }
@@ -100,16 +109,26 @@ public enum MachineSyncGroupCreator {
             keys: keys,
             enrollmentToken: info.enrollment == "none" ? nil : token)
 
+        // A rename or a new Reporting Day saved while the server answered must survive.
+        let current = (try? environment.store.loadSettings()) ?? existing
         let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let settings = MachineSyncSettings(
-            machineID: existing?.machineID ?? MachineSyncMachineID.generate(),
-            displayName: name ?? existing?.displayName ?? environment.hostName,
+            machineID: current?.machineID ?? MachineSyncMachineID.generate(),
+            displayName: name ?? current?.displayName ?? environment.hostName,
             pairingLink: link.link,
-            reportingDay: existing?.reportingDay)
-        try environment.store.saveSettings(settings)
-        try environment.store.saveState(MachineSyncPushState(
+            reportingDay: current?.reportingDay)
+        let state = MachineSyncPushState(
             groupID: keys.groupIDBase64URL,
-            retentionDays: limits.retentionDays ?? info.retentionDays))
+            retentionDays: limits.retentionDays ?? info.retentionDays)
+        try environment.store.saveSettings(settings)
+        if replacing {
+            // The Machine is in the new group now, so failing here would only hide its Pairing Link. State and
+            // cache name their group, and leftovers from the old one are ignored and overwritten.
+            try? environment.store.saveState(state)
+            try? FileManager.default.removeItem(at: environment.store.cacheURL)
+        } else {
+            try environment.store.saveState(state)
+        }
         return MachineSyncCreateResult(link: link, limits: limits, settings: settings)
     }
 }

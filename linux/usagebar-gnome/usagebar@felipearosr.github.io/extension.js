@@ -54,6 +54,7 @@ import {HttpTransport} from './httptransport.js';
 import {ReportGate} from './reportgate.js';
 import {SyncMonitor} from './syncmonitor.js';
 import {FakeServe} from './fakeserve.js';
+import {EnrollmentLinkService} from './enrollmentbus.js';
 import {PANEL_POSITIONS, panelPlacement} from './panelposition.js';
 import {PROVIDER_META} from './providermeta.js';
 import {
@@ -2008,6 +2009,12 @@ export default class UsageBarExtension extends Extension {
         const {box, index} = panelPlacement(this._settings.get_string('panel-position'));
         Main.panel.addToStatusArea(this.uuid, this._indicator, index, box);
 
+        // prefs.js takes the link itself: `prefs-page` is a file on disk.
+        this._enrollmentLinks = new EnrollmentLinkService({
+            onOpened: () => this._openPrefsPage('sync-link'),
+            onActivate: () => this.openPreferences(),
+        });
+
         const uiSmokeResult = GLib.getenv('USAGEBAR_UI_SMOKE_RESULT');
         if (uiSmokeResult)
             this._scheduleUISmoke(uiSmokeResult);
@@ -2200,6 +2207,8 @@ export default class UsageBarExtension extends Extension {
             this._settings.disconnect(this._settingsChangedId);
             this._settingsChangedId = 0;
         }
+        this._enrollmentLinks?.destroy();
+        this._enrollmentLinks = null;
         this._aboutDialog?.destroy();
         this._aboutDialog = null;
         this._issuesDialog?.destroy();

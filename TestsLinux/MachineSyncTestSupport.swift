@@ -34,6 +34,8 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     private var _afterPut: [String: () -> Void] = [:]
     var enrollment = "none"
     var protocols = [1]
+    /// Runs when a request arrives, before it is answered.
+    var onRequest: (() throws -> Void)?
     var retentionDays: Int? = 400
     /// `limits.expiresAt`; `nil` is sent as `null`.
     var expiresAt: String?
@@ -135,6 +137,7 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try self.onRequest?()
         let (failure, networkFailure) = self.lock.withLock { () -> (Failure?, Bool) in
             self._requests.append(request)
             if self._networkFailures > 0 {

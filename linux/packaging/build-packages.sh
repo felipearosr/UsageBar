@@ -37,6 +37,10 @@ tar -xzf "$cli_tarball" -C "$libexec"
 install -m 0755 "$repo/linux/packaging/usagebar-first-login" "$libexec/usagebar-first-login"
 install -Dm 0644 "$repo/linux/packaging/usagebar-first-login.desktop" \
     "$root/etc/xdg/autostart/usagebar-first-login.desktop"
+# Hands Enrollment Links to the extension; desktop-file-utils' package triggers
+# add its schemes to the MIME cache and drop them on removal.
+install -Dm 0644 "$repo/linux/packaging/io.github.felipearosr.UsageBar.desktop" \
+    "$root/usr/share/applications/io.github.felipearosr.UsageBar.desktop"
 
 # The extension, stamped with the release version.
 ext="$root/usr/share/gnome-shell/extensions/$uuid"
@@ -77,7 +81,7 @@ installed_kb="$(du -sk "$root" | cut -f1)"
     echo "Architecture: $deb_arch"
     echo "Maintainer: $maintainer"
     echo "Installed-Size: $installed_kb"
-    echo "Depends: gnome-shell (>= 46), gjs, libcurl4t64 | libcurl4, libsqlite3-0, libstdc++6, curl"
+    echo "Depends: gnome-shell (>= 46), gjs, libcurl4t64 | libcurl4, libsqlite3-0, libstdc++6, curl, desktop-file-utils"
     echo "Recommends: librsvg2-common"
     echo "Section: gnome"
     echo "Priority: optional"
@@ -110,6 +114,7 @@ BuildArch:      $arch
 Requires:       gnome-shell >= 46
 Requires:       gjs
 Requires:       curl
+Requires:       desktop-file-utils
 Requires:       libcurl
 Recommends:     librsvg2
 
@@ -122,6 +127,7 @@ cp -a "$root/." %{buildroot}/
 %files
 /usr/libexec/usagebar
 /usr/share/gnome-shell/extensions/$uuid
+/usr/share/applications/io.github.felipearosr.UsageBar.desktop
 %config(noreplace) /etc/xdg/autostart/usagebar-first-login.desktop
 SPEC
 rpmbuild --quiet -bb --target "$arch" --define "_topdir $rpm_top" "$rpm_top/SPECS/usagebar.spec"
