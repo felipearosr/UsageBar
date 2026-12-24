@@ -84,7 +84,7 @@ struct CLISyncNotPairedTests {
         #expect(context.server.requests.isEmpty)
     }
 
-    /// Runs what a `sync` subcommand runs and checks what `syncFail` would print for its error.
+    /// Runs what a `sync` subcommand runs and checks what `syncFail` would put in JSON for its error.
     private static func expectNotPaired(_ command: () async throws -> Void) async {
         do {
             try await command()

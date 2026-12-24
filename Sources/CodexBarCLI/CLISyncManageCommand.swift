@@ -63,7 +63,7 @@ extension CodexBarCLI {
         }
         switch output.format {
         case .text:
-            print(Self.syncRenameText(settings, pushError: pushError.map(Self.syncErrorMessage)))
+            print(Self.syncRenameText(settings, pushError: pushError.map(Self.syncErrorText)))
         case .json:
             Self.printJSON(
                 SyncRenamePayload(
@@ -153,15 +153,7 @@ extension CodexBarCLI {
         values: ParsedValues,
         output: CLIOutputPreferences) -> Bool
     {
-        self.confirmSyncAction(
-            prompt,
-            yes: values.flags.contains("yes"),
-            jsonOutput: output.usesJSONOutput,
-            isTerminal: isatty(STDIN_FILENO) == 1,
-            ask: { question in
-                writeStderr("\(question) [y/N] ")
-                return readLine()
-            })
+        SyncConfirmation(values: values, output: output).confirm(prompt)
     }
 
     /// `true` with `--yes`, or when the user answers yes at a terminal. JSON output and runs without a terminal
@@ -215,6 +207,40 @@ extension CodexBarCLI {
             "This Machine left the Sync Group. Its Spend stays on the server.",
             "Pair again with the Pairing Link to rejoin as the same Machine (\(settings.machineID)).",
         ].joined(separator: "\n")
+    }
+}
+
+/// Everything a `sync` command needs to ask a yes/no question, so tests can answer without a terminal.
+struct SyncConfirmation {
+    let yes: Bool
+    let jsonOutput: Bool
+    let isTerminal: Bool
+    let ask: (String) -> String?
+    /// Shows text that is printed even when nothing is asked.
+    let warn: (String) -> Void
+
+    func confirm(_ prompt: String) -> Bool {
+        CodexBarCLI.confirmSyncAction(
+            prompt,
+            yes: self.yes,
+            jsonOutput: self.jsonOutput,
+            isTerminal: self.isTerminal,
+            ask: self.ask)
+    }
+}
+
+extension SyncConfirmation {
+    /// Asks on stderr and reads the answer from stdin.
+    init(values: ParsedValues, output: CLIOutputPreferences) {
+        self.init(
+            yes: values.flags.contains("yes"),
+            jsonOutput: output.usesJSONOutput,
+            isTerminal: isatty(STDIN_FILENO) == 1,
+            ask: { question in
+                CodexBarCLI.writeStderr("\(question) [y/N] ")
+                return readLine()
+            },
+            warn: { CodexBarCLI.writeStderr($0) })
     }
 }
 

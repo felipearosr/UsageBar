@@ -73,11 +73,7 @@ struct MachineSyncPairTests {
             laptop.cleanup()
             desk.cleanup()
         }
-        let created = try await MachineSyncGroupCreator.create(
-            serverURL: "http://10.0.0.5:8787",
-            enrollmentToken: nil,
-            displayName: nil,
-            environment: laptop.environment)
+        let created = try await laptop.create(serverURL: "http://10.0.0.5:8787", allowCleartext: true)
         let requests = laptop.server.requests.count
 
         await #expect(throws: MachineSyncError.cleartextNotConfirmed(host: "10.0.0.5")) {
@@ -98,11 +94,7 @@ struct MachineSyncPairTests {
             laptop.cleanup()
             desk.cleanup()
         }
-        let created = try await MachineSyncGroupCreator.create(
-            serverURL: "http://127.0.0.1:8787",
-            enrollmentToken: nil,
-            displayName: nil,
-            environment: laptop.environment)
+        let created = try await laptop.create(serverURL: "http://127.0.0.1:8787")
 
         try await desk.pair(created.link.link)
 

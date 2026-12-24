@@ -1,12 +1,5 @@
 import CodexBarCore
 import Commander
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#elseif canImport(Musl)
-import Musl
-#endif
 import Foundation
 
 extension CodexBarCLI {
@@ -41,25 +34,13 @@ extension CodexBarCLI {
         } catch {
             Self.syncFail(error, output: output)
         }
-        // Checked against a throwaway key so the warning comes before any request.
-        if let preview = try? MachineSyncPairingLink(serverURL: source.serverURL, rootKey: .generate()),
-           !Self.confirmCleartext(preview, values: values, output: output)
-        {
-            let error = MachineSyncError.cleartextNotConfirmed(host: preview.host)
-            Self.exit(
-                code: .failure,
-                message: error.errorDescription,
-                output: output,
-                kind: .args,
-                reason: error.reason)
-        }
 
         let result: MachineSyncCreateResult
         do {
-            result = try await MachineSyncGroupCreator.create(
-                serverURL: source.serverURL,
-                enrollmentToken: source.enrollmentToken,
+            result = try await Self.syncCreate(
+                source,
                 displayName: values.options["name"]?.last,
+                confirmation: SyncConfirmation(values: values, output: output),
                 environment: Self.syncEnvironment())
         } catch {
             Self.syncFail(error, output: output)
@@ -75,7 +56,7 @@ extension CodexBarCLI {
 
         switch output.format {
         case .text:
-            print(Self.syncCreateText(result, pushError: pushError.map(Self.syncErrorMessage)))
+            print(Self.syncCreateText(result, pushError: pushError.map(Self.syncErrorText)))
         case .json:
             Self.printJSON(
                 SyncCreatePayload(
@@ -114,17 +95,13 @@ extension CodexBarCLI {
         guard !rawLink.isEmpty else {
             Self.exit(code: .failure, message: "Missing <pairing-link>.", output: output, kind: .args)
         }
-        // An unparseable link gets its real error from `pair` below.
-        let allowCleartext = (try? MachineSyncPairingLink(
-            parsing: rawLink.trimmingCharacters(in: .whitespacesAndNewlines)))
-            .map { Self.confirmCleartext($0, values: values, output: output) } ?? false
 
         let result: MachineSyncPairResult
         do {
-            result = try await MachineSyncPairer.pair(
-                pairingLink: rawLink,
+            result = try await Self.syncPair(
+                rawLink,
                 displayName: values.options["name"]?.last,
-                allowCleartext: allowCleartext,
+                confirmation: SyncConfirmation(values: values, output: output),
                 environment: Self.syncEnvironment())
         } catch {
             Self.syncFail(error, output: output)
@@ -145,7 +122,7 @@ extension CodexBarCLI {
             print(Self.syncPairText(
                 result,
                 backfilledDays: backfilledDays,
-                pushError: pushError.map(Self.syncErrorMessage)))
+                pushError: pushError.map(Self.syncErrorText)))
         case .json:
             Self.printJSON(
                 SyncPairPayload(
@@ -219,22 +196,46 @@ extension CodexBarCLI {
         return reportingDay
     }
 
+    /// Asks about plain http if `source` needs it, then creates the Sync Group.
+    static func syncCreate(
+        _ source: SyncCreateSource,
+        displayName: String?,
+        confirmation: SyncConfirmation,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
+    {
+        // Parsed with a throwaway key so the question comes before any request. `create` reports a bad address.
+        let preview = try? MachineSyncPairingLink(serverURL: source.serverURL, rootKey: .generate())
+        return try await MachineSyncGroupCreator.create(
+            serverURL: source.serverURL,
+            enrollmentToken: source.enrollmentToken,
+            displayName: displayName,
+            allowCleartext: preview.map { self.confirmCleartext($0, confirmation: confirmation) } ?? false,
+            environment: environment)
+    }
+
+    /// Asks about plain http if `rawLink` needs it, then joins its Sync Group.
+    static func syncPair(
+        _ rawLink: String,
+        displayName: String?,
+        confirmation: SyncConfirmation,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncPairResult
+    {
+        // Before parsing, so a paired Machine isn't sent back to copy a bad link again.
+        guard try environment.store.loadSettings()?.isPaired != true else { throw MachineSyncError.alreadyPaired }
+        let link = try MachineSyncPairingLink(parsing: rawLink.trimmingCharacters(in: .whitespacesAndNewlines))
+        return try await MachineSyncPairer.pair(
+            link: link,
+            displayName: displayName,
+            allowCleartext: self.confirmCleartext(link, confirmation: confirmation),
+            environment: environment)
+    }
+
     /// `true` unless `link` is plain http to a host that isn't loopback and the user didn't pass `--yes` or
     /// answer yes at the prompt (§2). Non-interactive runs without `--yes` are refused.
-    private static func confirmCleartext(
-        _ link: MachineSyncPairingLink,
-        values: ParsedValues,
-        output: CLIOutputPreferences) -> Bool
-    {
+    private static func confirmCleartext(_ link: MachineSyncPairingLink, confirmation: SyncConfirmation) -> Bool {
         guard link.cleartextWarning else { return true }
-        writeStderr(self.syncCleartextWarning(host: link.host))
-        if values.flags.contains("yes") {
-            return true
-        }
-        guard !output.usesJSONOutput, isatty(STDIN_FILENO) == 1 else { return false }
-        writeStderr("Continue over plain http:// anyway? [y/N] ")
-        let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-        return ["y", "yes"].contains(answer)
+        confirmation.warn(self.syncCleartextWarning(host: link.host))
+        return confirmation.confirm("Continue over plain http:// anyway?")
     }
 
     private static func uploadedDays(_ outcome: MachineSyncPushOutcome?) -> Int {
@@ -244,24 +245,6 @@ extension CodexBarCLI {
 
     static func syncEnvironment() -> MachineSyncEnvironment {
         MachineSyncEnvironment(clientVersion: currentVersion() ?? "unknown")
-    }
-
-    static func syncErrorMessage(_ error: Error) -> String {
-        MachineSyncFailure(error).message
-    }
-
-    /// The `reason` a JSON error carries, for errors that have one.
-    static func syncErrorReason(_ error: Error) -> String? {
-        MachineSyncFailure(error).reason
-    }
-
-    /// Exits with `error`, adding its `reason` to JSON output.
-    static func syncFail(_ error: Error, output: CLIOutputPreferences) -> Never {
-        self.syncFail(MachineSyncFailure(error), output: output)
-    }
-
-    private static func syncFail(_ failure: MachineSyncFailure, output: CLIOutputPreferences) -> Never {
-        self.exit(code: .failure, message: failure.message, output: output, kind: .runtime, reason: failure.reason)
     }
 
     private static func readSyncStdin() -> String {
@@ -327,12 +310,12 @@ extension CodexBarCLI {
 
     /// Every Machine, under a note saying how old the data is when the refresh failed.
     static func syncStatusText(_ snapshot: MachineSyncSnapshot) -> String {
-        guard let status = snapshot.status else { return snapshot.failure?.message ?? "" }
+        guard let status = snapshot.status else { return snapshot.failure.map { Self.syncFailureText($0) } ?? "" }
         let text = Self.syncMachinesText(status)
         guard let failure = snapshot.failure else { return text }
         let age = snapshot.refreshedAt.map { "from \(Self.syncLastSeenText($0, now: status.generatedAt))" }
             ?? "of unknown age"
-        return "Stale: showing data \(age). \(failure.message)\n\n\(text)"
+        return "Stale: showing data \(age). \(Self.syncFailureText(failure))\n\n\(text)"
     }
 
     private static func syncMachinesText(_ status: MachineSyncStatus) -> String {

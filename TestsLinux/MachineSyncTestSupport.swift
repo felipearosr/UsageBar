@@ -358,18 +358,23 @@ struct MachineSyncTestContext {
     }
 
     @discardableResult
-    func create(token: String? = nil) async throws -> MachineSyncCreateResult {
+    func create(
+        serverURL: String = "https://sync.example.com/base",
+        token: String? = nil,
+        allowCleartext: Bool = false) async throws -> MachineSyncCreateResult
+    {
         try await MachineSyncGroupCreator.create(
-            serverURL: "https://sync.example.com/base",
+            serverURL: serverURL,
             enrollmentToken: token,
             displayName: nil,
+            allowCleartext: allowCleartext,
             environment: self.environment)
     }
 
     @discardableResult
     func pair(_ link: String, allowCleartext: Bool = false) async throws -> MachineSyncPairResult {
         try await MachineSyncPairer.pair(
-            pairingLink: link,
+            link: MachineSyncPairingLink(parsing: link),
             displayName: nil,
             allowCleartext: allowCleartext,
             environment: self.environment)
