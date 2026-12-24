@@ -5,7 +5,7 @@ import Testing
 @Suite
 struct SpendBucketMergeLinuxTests {
     @Test
-    func `local-log loader merges Pi sessions into the provider's own buckets`() throws {
+    func `a Pi session without a header shares the bucket of the native rows`() throws {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
 

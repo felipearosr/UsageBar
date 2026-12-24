@@ -59,6 +59,8 @@ extension PiSessionCostScanner {
         PiSpendHourCache.remove(cacheRoot: options.cacheRoot)
     }
 
+    private static let endOfYear9999 = Date(timeIntervalSince1970: 253_402_300_800)
+
     /// Every row of one session file, or `nil` when it can't be read completely.
     private static func spendRows(
         log: SpendLedgerLog,
@@ -72,7 +74,10 @@ extension PiSessionCostScanner {
             range: range,
             pricingContext: pricingContext,
             checkCancellation: checkCancellation,
-            rowObserver: CostUsageRowObserver { rows.append($0) })
+            rowObserver: CostUsageRowObserver { row in
+                // `range` compares day keys as text, so it lets years past 9999 through.
+                if row.timestamp < Self.endOfYear9999 { rows.append(row) }
+            })
         guard parsed.isComplete else { return nil }
         return self.identified(rows, sessionID: parsed.sessionID)
     }
@@ -125,13 +130,14 @@ private struct PiSpendHourCache: Decodable {
     var scanUntilKey: String?
     var files: [String: File]
 
-    private static func directory(cacheRoot: URL?) -> URL {
-        PiSessionCostCacheIO.cacheFileURL(cacheRoot: cacheRoot).deletingLastPathComponent()
+    private static func fileURL(cacheRoot: URL?) -> URL {
+        PiSessionCostCacheIO.cacheFileURL(cacheRoot: cacheRoot)
+            .deletingLastPathComponent()
+            .appendingPathComponent("pi-spend-hours-v1.json", isDirectory: false)
     }
 
     static func load(cacheRoot: URL?) -> Self? {
-        let url = self.directory(cacheRoot: cacheRoot).appendingPathComponent("pi-spend-hours-v1.json")
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? Data(contentsOf: self.fileURL(cacheRoot: cacheRoot)),
               let cache = try? JSONDecoder().decode(Self.self, from: data),
               cache.version == 1
         else { return nil }
@@ -139,10 +145,7 @@ private struct PiSpendHourCache: Decodable {
     }
 
     static func remove(cacheRoot: URL?) {
-        // Still earlier fork builds kept hour data inside upstream's Pi cache as artifact v10.
-        for name in ["pi-spend-hours-v1.json", "pi-sessions-v10.json"] {
-            try? FileManager.default.removeItem(at: self.directory(cacheRoot: cacheRoot).appendingPathComponent(name))
-        }
+        try? FileManager.default.removeItem(at: self.fileURL(cacheRoot: cacheRoot))
     }
 
     func covers(_ range: CostUsageScanner.CostUsageDayRange, pricingKey: String) -> Bool {

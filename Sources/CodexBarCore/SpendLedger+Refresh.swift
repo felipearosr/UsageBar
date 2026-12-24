@@ -12,12 +12,12 @@ extension SpendLedger {
         piOptions: PiSessionCostScanner.Options = PiSessionCostScanner.Options(),
         checkCancellation: CostUsageScanner.CancellationCheck? = nil) throws
     {
+        // Provider-specific by design: only the Codex and Claude local logs have Spend Buckets.
+        guard provider == .codex || provider == .claude else { return }
         var piOptions = piOptions
         if piOptions.cacheRoot == nil {
             piOptions.cacheRoot = scannerOptions.cacheRoot
         }
-        // Provider-specific by design: only the Codex and Claude local logs have Spend Buckets.
-        guard provider == .codex || provider == .claude else { return }
         // The daily report refreshes and saves the scanner's cache; the same rows are then read back from it.
         _ = try CostUsageScanner.loadDailyReportCancellable(
             provider: provider,
