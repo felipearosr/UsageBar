@@ -59,7 +59,12 @@ struct ProviderPluginOptionalPOSTTests {
                 for await _ in primaries {}
             })
         let runtime = try Self.runtime(engine, budget: "5", contextOptions: options) { request in
-            if request.httpMethod == "GET" { primaryResponded.finish() }
+            if request.httpMethod == "GET" {
+                primaryResponded.finish()
+            } else {
+                // Let the primary be collected first; load can only make this longer.
+                try await Task.sleep(for: .milliseconds(500))
+            }
             return ProviderPluginConsoleCapabilitiesTests.response(request, body: "ready")
         }
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ready")

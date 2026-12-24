@@ -260,6 +260,7 @@ struct ProviderPluginTransportTests {
         let start = ContinuousClock.now
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ok")
         #expect(start.duration(to: .now) >= .seconds(10))
+        #expect(ProviderHTTPRetryPolicy.transientIdempotent.maxDelaySeconds == 10)
         #expect(await transport.count == 2)
     }
 

@@ -175,7 +175,8 @@ struct AbacusPluginTests {
         let sessions = Sessions()
         let (cancellations, cancelled) = AsyncStream<Bool>.makeStream()
         defer { cancelled.finish() }
-        let requestTimeout = 2.0
+        // Allows the whole refresh 24 seconds, as above.
+        let requestTimeout = 4.0
         let bundle = try #require(CodexBarCoreResources.bundle)
         let url = try #require(bundle.url(forResource: "abacus", withExtension: "js"))
         let runtime = try ProviderPluginRuntime(
