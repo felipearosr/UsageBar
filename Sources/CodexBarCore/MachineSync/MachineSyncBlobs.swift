@@ -258,7 +258,7 @@ struct MachineSyncJSONKey: CodingKey, Hashable {
     }
 
     init?(intValue _: Int) {
-        return nil
+        nil
     }
 }
 

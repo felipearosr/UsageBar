@@ -193,9 +193,9 @@ struct MachineSyncStatusDailyTests {
         let status = Self.status(cache)
         let machine = try #require(status.machines.first)
         let day = try #require(machine.daily.first)
-        for spend in [
+        for spend in try [
             status.total.today, status.total.last30Days, machine.today, machine.last30Days, day.spend,
-            try #require(machine.models.first).spend, try #require(machine.days.first).spend,
+            #require(machine.models.first).spend, #require(machine.days.first).spend,
         ] {
             #expect(spend.costUSD == nil)
             #expect(spend.costIncomplete)
@@ -207,7 +207,7 @@ struct MachineSyncStatusDailyTests {
     }
 
     @Test
-    func `a free bucket is priced at zero and an empty Machine has no cost`() throws {
+    func `a free bucket is priced at zero and an empty Machine has no cost`() {
         var cache = MachineSyncCache(groupID: "g")
         cache.machines[Self.laptopID] = MachineSyncCache.Machine(lastSeen: Self.now)
         #expect(Self.status(cache).total.today == MachineSyncStatus.Spend())
