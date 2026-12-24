@@ -104,6 +104,8 @@ struct ClaudeSpendBucketLinuxTests {
             output: 0)
         var message = try #require(incomplete["message"] as? [String: Any])
         message["stop_reason"] = NSNull()
+        // The scanner takes a message for incomplete only when its usage has no cache fields at all.
+        message["usage"] = ["input_tokens": 100, "output_tokens": 0]
         incomplete["message"] = message
         try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [
             SpendBucketTestEnvironment.claudeMessage(at: start, messageId: "msg_1"),
