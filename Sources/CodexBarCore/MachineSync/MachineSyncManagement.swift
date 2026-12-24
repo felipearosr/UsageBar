@@ -109,28 +109,20 @@ public enum MachineSyncManager {
         let address = MachineSyncBlobAddress(
             groupID: session.keys.groupIDBase64URL,
             machineID: MachineSyncMachineID.group,
-            name: "retired")
+            name: MachineSyncBlobName.retired)
 
         var verifyingCreate = false
         for _ in 0..<Self.maxRetireAttempts {
             let current = try await session.client.getBlob(at: address, keys: session.keys)
             var blob = try current.map { try self.decodeRetired($0.envelope, keys: session.keys, address: address) }
-                ?? ["v": 1, "machines": [String: Any]()]
-            var machines = blob["machines"] as? [String: Any] ?? [:]
-            if verifyingCreate, let entry = machines[machineID] as? [String: Any],
-               entry["retiredAt"] as? String == retiredAtText
-            {
+                ?? MachineSyncRetiredBlob()
+            if verifyingCreate, blob.machines[machineID]?.retiredAt == retiredAtText {
                 return retiredAt
             }
 
-            // Keep any fields this version doesn't know about (§11).
-            var entry = machines[machineID] as? [String: Any] ?? [:]
-            entry["retiredAt"] = retiredAtText
-            machines[machineID] = entry
-            blob["machines"] = machines
-            let plaintext = try JSONSerialization.data(
-                withJSONObject: blob,
-                options: [.sortedKeys, .withoutEscapingSlashes])
+            // Updates an existing entry in place, which keeps the fields this version doesn't know about (§11).
+            blob.machines[machineID, default: .init(retiredAt: retiredAtText)].retiredAt = retiredAtText
+            let plaintext = try MachineSyncJSON.encode(blob)
             let envelope = try MachineSyncEnvelope.seal(plaintext, encKey: session.keys.encKey, address: address)
             do {
                 try await session.client.putBlob(
@@ -148,18 +140,18 @@ public enum MachineSyncManager {
         throw MachineSyncError.retiredConflict
     }
 
-    /// The `retired` blob as a JSON object. Refuses to go on with a blob it can't read or a newer `v`, since
+    /// Decodes the `retired` blob. Refuses to go on with a blob it can't read or a newer `v`, since
     /// rewriting it would drop the entries it holds.
     private static func decodeRetired(
         _ envelope: Data,
         keys: MachineSyncKeys,
-        address: MachineSyncBlobAddress) throws -> [String: Any]
+        address: MachineSyncBlobAddress) throws -> MachineSyncRetiredBlob
     {
         guard let plaintext = try? MachineSyncEnvelope.open(envelope, encKey: keys.encKey, address: address),
-              let object = try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any],
-              object["v"] as? Int == 1
+              let blob = try? JSONDecoder().decode(MachineSyncRetiredBlob.self, from: plaintext),
+              blob.v == 1
         else { throw MachineSyncError.unreadableRetiredBlob }
-        return object
+        return blob
     }
 
     // MARK: Forget

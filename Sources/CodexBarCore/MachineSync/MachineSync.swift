@@ -206,8 +206,6 @@ public enum MachineSyncPusher {
     /// `profile` is re-uploaded at least this often so Last Seen stays under the 5-minute active threshold (§8.3)
     /// on a Machine that is online but has no new Spend.
     public static let heartbeatInterval: TimeInterval = 120
-    /// How far back the backfill reaches when the server doesn't report `retentionDays`.
-    public static let defaultBackfillDays = 400
 
     /// One push cycle (§8.1): take the lock, scan today and yesterday (UTC), and PUT each `day-*` blob and
     /// `profile` whose plaintext changed since the last successful upload. The first push after `create` or
@@ -278,8 +276,7 @@ private struct PushCycle {
         if backfilling, state.retentionDays == nil {
             state.retentionDays = try await self.client.info().retentionDays
         }
-        let retentionStart = today.addingTimeInterval(
-            -86400 * Double(state.retentionDays ?? MachineSyncPusher.defaultBackfillDays))
+        let retentionStart = MachineSyncDay.oldestRetainedDay(retentionDays: state.retentionDays, now: now)
         // Never upload a day the server would already have dropped (§7).
         let firstDay = max(backfilling ? retentionStart : today.addingTimeInterval(-86400), retentionStart)
         let window = stride(from: firstDay, through: today, by: 86400).map(MachineSyncDay.blobName(for:))
@@ -287,20 +284,23 @@ private struct PushCycle {
         let days = MachineSyncDayBlob.days(from: buckets)
 
         // Hashes of days that left the window are never needed again.
-        state.uploadedHashes = state.uploadedHashes.filter { $0.key == "profile" || window.contains($0.key) }
+        state.uploadedHashes = state.uploadedHashes.filter {
+            $0.key == MachineSyncBlobName.profile || window.contains($0.key)
+        }
 
         for name in window {
-            guard let day = days[name], !day.buckets.isEmpty else { continue }
+            guard let day = days[name], !day.buckets.isEmpty,
+                  let date = MachineSyncDay.utcDate(fromBlobName: name)
+            else { continue }
             let plaintext = try MachineSyncJSON.encode(day)
             try await self.putIfChanged(name: name, plaintext: plaintext, hashed: plaintext, state: &state)
-            let date = String(name.dropFirst("day-".count))
             state.coverageStart = min(state.coverageStart ?? date, date)
         }
         if backfilling {
             state.backfilledAt = now
         }
         // The server deletes days older than retention, so Coverage can't start before the oldest kept day.
-        if state.retentionDays != nil, let coverageStart = state.coverageStart {
+        if let coverageStart = state.coverageStart {
             state.coverageStart = max(coverageStart, MachineSyncDay.dateString(for: retentionStart))
         }
 
@@ -318,7 +318,7 @@ private struct PushCycle {
             .map { now.timeIntervalSince($0) >= MachineSyncPusher.heartbeatInterval } ?? true
         let uploadedBefore = self.uploaded.count
         try await self.putIfChanged(
-            name: "profile",
+            name: MachineSyncBlobName.profile,
             plaintext: MachineSyncJSON.encode(profile),
             hashed: hashed,
             force: heartbeatDue,
