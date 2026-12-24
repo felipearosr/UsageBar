@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=UsageBar
+Comment=Opens Enrollment Links in UsageBar’s Machine Sync settings
+Icon=utilities-system-monitor
+DBusActivatable=true
+NoDisplay=true
+OnlyShowIn=GNOME;
+MimeType=x-scheme-handler/codexbar-sync-enroll;x-scheme-handler/codexbar-sync-enroll+http;

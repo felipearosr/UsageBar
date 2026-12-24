@@ -15,13 +15,15 @@ public enum MachineSyncSpend {
         { since, until in
             await ModelsDevPricingPipeline.refreshIfNeeded(cacheRoot: cacheRoot)
             return try await CostUsageScanExecutor.run { checkCancellation in
-                try Self.providers.flatMap { provider in
-                    try CostUsageSpendBucket.loadLocalLogBuckets(
+                let ledger = SpendLedger(cacheRoot: cacheRoot)
+                return try Self.providers.flatMap { provider in
+                    try ledger.refresh(
                         provider: provider,
                         since: since,
                         until: until,
                         scannerOptions: CostUsageScanner.Options(cacheRoot: cacheRoot),
                         checkCancellation: checkCancellation)
+                    return ledger.buckets(provider: provider, since: since, until: until)
                 }
             }
         }
@@ -73,16 +75,29 @@ public struct MachineSyncCreateResult: Sendable {
 public enum MachineSyncGroupCreator {
     /// Generates a Sync Group key on this Machine, registers the group on the server, and saves the Pairing
     /// Link. Nothing touches the network until the server address has been validated.
+    ///
+    /// - Parameter allowCleartext: the user confirmed plain `http://` to a host that isn't loopback (§2).
+    /// - Parameter replacingExisting: when this Machine already belongs to a Sync Group, move it to the new one
+    ///   instead of throwing `alreadyPaired`. The old group stays in place until the server accepts the new one.
     public static func create(
         serverURL: String,
         enrollmentToken: String?,
         displayName: String?,
+        allowCleartext: Bool,
+        replacingExisting: Bool = false,
         environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
     {
         let existing = try environment.store.loadSettings()
-        guard existing?.pairingLink == nil else { throw MachineSyncError.alreadyPaired }
+        let replacing = existing?.isPaired == true
+        guard !replacing || replacingExisting else { throw MachineSyncError.alreadyPaired }
+
+        // Taken before any request: a push in progress must not cost the user a single-use Enrollment Token.
+        let lock = replacing ? try MachineSyncPushLock.acquire(at: environment.store.lockURL) : nil
+        if replacing, lock == nil { throw MachineSyncError.pushInProgress }
+        defer { withExtendedLifetime(lock) {} }
 
         let link = try MachineSyncPairingLink(serverURL: serverURL, rootKey: .generate())
+        if link.cleartextWarning, !allowCleartext { throw MachineSyncError.cleartextNotConfirmed(host: link.host) }
         let keys = link.keys
         let client = MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport)
         let token = enrollmentToken?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -94,16 +109,26 @@ public enum MachineSyncGroupCreator {
             keys: keys,
             enrollmentToken: info.enrollment == "none" ? nil : token)
 
+        // A rename or a new Reporting Day saved while the server answered must survive.
+        let current = (try? environment.store.loadSettings()) ?? existing
         let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let settings = MachineSyncSettings(
-            machineID: existing?.machineID ?? MachineSyncMachineID.generate(),
-            displayName: name ?? existing?.displayName ?? environment.hostName,
+            machineID: current?.machineID ?? MachineSyncMachineID.generate(),
+            displayName: name ?? current?.displayName ?? environment.hostName,
             pairingLink: link.link,
-            reportingDay: existing?.reportingDay)
-        try environment.store.saveSettings(settings)
-        try environment.store.saveState(MachineSyncPushState(
+            reportingDay: current?.reportingDay)
+        let state = MachineSyncPushState(
             groupID: keys.groupIDBase64URL,
-            retentionDays: limits.retentionDays ?? info.retentionDays))
+            retentionDays: limits.retentionDays ?? info.retentionDays)
+        try environment.store.saveSettings(settings)
+        if replacing {
+            // The Machine is in the new group now, so failing here would only hide its Pairing Link. State and
+            // cache name their group, and leftovers from the old one are ignored and overwritten.
+            try? environment.store.saveState(state)
+            try? FileManager.default.removeItem(at: environment.store.cacheURL)
+        } else {
+            try environment.store.saveState(state)
+        }
         return MachineSyncCreateResult(link: link, limits: limits, settings: settings)
     }
 }
@@ -148,20 +173,19 @@ public struct MachineSyncPairResult: Sendable {
 }
 
 public enum MachineSyncPairer {
-    /// Joins the Sync Group in `pairingLink`. The server and the key are checked before anything is saved, and
+    /// Joins the Sync Group in `link`. The server and the key are checked before anything is saved, and
     /// the next push backfills this Machine's Spend (§8.2).
     ///
     /// - Parameter allowCleartext: the user confirmed plain `http://` to a host that isn't loopback (§2).
     public static func pair(
-        pairingLink: String,
+        link: MachineSyncPairingLink,
         displayName: String?,
         allowCleartext: Bool,
         environment: MachineSyncEnvironment) async throws -> MachineSyncPairResult
     {
         let existing = try environment.store.loadSettings()
-        guard existing?.pairingLink == nil else { throw MachineSyncError.alreadyPaired }
+        guard existing?.isPaired != true else { throw MachineSyncError.alreadyPaired }
 
-        let link = try MachineSyncPairingLink(parsing: pairingLink.trimmingCharacters(in: .whitespacesAndNewlines))
         if link.cleartextWarning, !allowCleartext { throw MachineSyncError.cleartextNotConfirmed(host: link.host) }
         let keys = link.keys
         let client = MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport)
@@ -203,23 +227,18 @@ public enum MachineSyncPusher {
     /// `profile` is re-uploaded at least this often so Last Seen stays under the 5-minute active threshold (§8.3)
     /// on a Machine that is online but has no new Spend.
     public static let heartbeatInterval: TimeInterval = 120
-    /// How far back the backfill reaches when the server doesn't report `retentionDays`.
-    public static let defaultBackfillDays = 400
 
     /// One push cycle (§8.1): take the lock, scan today and yesterday (UTC), and PUT each `day-*` blob and
     /// `profile` whose plaintext changed since the last successful upload. The first push after `create` or
     /// `pair` backfills every day inside the retention window instead (§8.2).
     public static func push(environment: MachineSyncEnvironment) async throws -> MachineSyncPushOutcome {
-        guard let settings = try environment.store.loadSettings(), let rawLink = settings.pairingLink else {
-            throw MachineSyncError.notPaired
-        }
-        let link = try MachineSyncPairingLink(parsing: rawLink)
+        let session = try MachineSyncSession.open(environment: environment)
         guard let lock = try MachineSyncPushLock.acquire(at: environment.store.lockURL) else {
             return .skippedLocked
         }
         defer { withExtendedLifetime(lock) {} }
 
-        let keys = link.keys
+        let keys = session.keys
         let now = environment.now()
         var state = try environment.store.loadState() ?? MachineSyncPushState()
         if state.groupID != keys.groupIDBase64URL {
@@ -230,11 +249,11 @@ public enum MachineSyncPusher {
         }
 
         var cycle = PushCycle(
-            client: MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport),
+            client: session.client,
             keys: keys,
-            machineID: settings.machineID)
+            machineID: session.settings.machineID)
         do {
-            try await cycle.run(settings: settings, environment: environment, now: now, state: &state)
+            try await cycle.run(settings: session.settings, environment: environment, now: now, state: &state)
         } catch let error as MachineSyncError where error.isTransient {
             state.consecutiveFailures += 1
             state.nextAttemptAt = now.addingTimeInterval(Self.backoffDelay(
@@ -278,8 +297,7 @@ private struct PushCycle {
         if backfilling, state.retentionDays == nil {
             state.retentionDays = try await self.client.info().retentionDays
         }
-        let retentionStart = today.addingTimeInterval(
-            -86400 * Double(state.retentionDays ?? MachineSyncPusher.defaultBackfillDays))
+        let retentionStart = MachineSyncDay.oldestRetainedDay(retentionDays: state.retentionDays, now: now)
         // Never upload a day the server would already have dropped (§7).
         let firstDay = max(backfilling ? retentionStart : today.addingTimeInterval(-86400), retentionStart)
         let window = stride(from: firstDay, through: today, by: 86400).map(MachineSyncDay.blobName(for:))
@@ -287,20 +305,23 @@ private struct PushCycle {
         let days = MachineSyncDayBlob.days(from: buckets)
 
         // Hashes of days that left the window are never needed again.
-        state.uploadedHashes = state.uploadedHashes.filter { $0.key == "profile" || window.contains($0.key) }
+        state.uploadedHashes = state.uploadedHashes.filter {
+            $0.key == MachineSyncBlobName.profile || window.contains($0.key)
+        }
 
         for name in window {
-            guard let day = days[name], !day.buckets.isEmpty else { continue }
+            guard let day = days[name], !day.buckets.isEmpty,
+                  let date = MachineSyncDay.utcDate(fromBlobName: name)
+            else { continue }
             let plaintext = try MachineSyncJSON.encode(day)
             try await self.putIfChanged(name: name, plaintext: plaintext, hashed: plaintext, state: &state)
-            let date = String(name.dropFirst("day-".count))
             state.coverageStart = min(state.coverageStart ?? date, date)
         }
         if backfilling {
             state.backfilledAt = now
         }
         // The server deletes days older than retention, so Coverage can't start before the oldest kept day.
-        if state.retentionDays != nil, let coverageStart = state.coverageStart {
+        if let coverageStart = state.coverageStart {
             state.coverageStart = max(coverageStart, MachineSyncDay.dateString(for: retentionStart))
         }
 
@@ -318,7 +339,7 @@ private struct PushCycle {
             .map { now.timeIntervalSince($0) >= MachineSyncPusher.heartbeatInterval } ?? true
         let uploadedBefore = self.uploaded.count
         try await self.putIfChanged(
-            name: "profile",
+            name: MachineSyncBlobName.profile,
             plaintext: MachineSyncJSON.encode(profile),
             hashed: hashed,
             force: heartbeatDue,

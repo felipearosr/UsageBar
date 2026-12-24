@@ -8,12 +8,21 @@ actor CLIServeSyncCoordinator {
     /// builds once.
     static let shared = CLIServeSyncCoordinator()
 
-    private var refreshTask: Task<Result<MachineSyncRefreshResult, any Error>, Never>?
+    private var refreshTask: Task<Result<MachineSyncSnapshot, any Error>, Never>?
     private var pushTask: Task<Result<MachineSyncPushOutcome, any Error>, Never>?
 
-    func refresh(environment: MachineSyncEnvironment) async -> Result<MachineSyncRefreshResult, any Error> {
+    /// Opens this Machine's session and reads its Sync Group from the server. A failed read is a snapshot with a
+    /// `failure`; the result fails only when there is no session to read with, or on cancellation.
+    func refresh(environment: MachineSyncEnvironment) async -> Result<MachineSyncSnapshot, any Error> {
         if let running = self.refreshTask { return await running.value }
-        let task = Task { await Self.capture { try await MachineSyncReader.refresh(environment: environment) } }
+        let task = Task {
+            await Self.capture {
+                try await MachineSyncSnapshot.read(
+                    session: MachineSyncSession.open(environment: environment),
+                    refresh: true,
+                    environment: environment)
+            }
+        }
         self.refreshTask = task
         let result = await task.value
         self.refreshTask = nil
@@ -38,7 +47,7 @@ actor CLIServeSyncCoordinator {
     }
 }
 
-/// The `/sync/*` routes `codexbar serve` answers through ``CodexBarCLI/forkServeResponse(_:runtime:)``.
+/// The `/sync/*` routes `codexbar serve` answers through `forkServeResponse`.
 enum CLIServeSyncRoute: Equatable {
     /// This Machine's view of its Sync Group. `refresh` pulls new blobs from the Sync Server first.
     case syncStatus(refresh: Bool)
@@ -62,7 +71,7 @@ enum CLIServeSyncRoute: Equatable {
 
 /// `GET /sync/status`: what the Machines view shows.
 struct ServeSyncStatusPayload: Encodable {
-    /// `false` hides every Machine Sync surface; the other fields are then absent.
+    /// `false` hides every Machine Sync surface; of the other fields only `reason` is then present.
     let paired: Bool
     /// Built from the decrypted cache. After a failed refresh this is the last good data.
     let status: MachineSyncStatus?
@@ -70,8 +79,26 @@ struct ServeSyncStatusPayload: Encodable {
     let refreshedAt: Date?
     /// Why this request's refresh failed; `status` is then stale.
     let error: String?
+    /// Machine-readable: `not_paired`, or why the refresh failed when that error has a reason.
+    let reason: String?
 
-    static let notPaired = ServeSyncStatusPayload(paired: false, status: nil, refreshedAt: nil, error: nil)
+    static let notPaired = ServeSyncStatusPayload(
+        paired: false,
+        status: nil,
+        refreshedAt: nil,
+        error: nil,
+        reason: MachineSyncError.notPaired.reason)
+}
+
+extension ServeSyncStatusPayload {
+    init(_ snapshot: MachineSyncSnapshot) {
+        self.init(
+            paired: true,
+            status: snapshot.status,
+            refreshedAt: snapshot.refreshedAt,
+            error: snapshot.failure?.message,
+            reason: snapshot.failure?.reason)
+    }
 }
 
 extension CodexBarCLI {
@@ -80,12 +107,12 @@ extension CodexBarCLI {
         _ route: CLIServeSyncRoute,
         request: CLILocalHTTPRequest,
         runtime: ServeRuntime,
+        environment: MachineSyncEnvironment,
         coordinator: CLIServeSyncCoordinator = .shared) async -> CLILocalHTTPResponse
     {
         guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
             return self.serveUnauthorizedResponse()
         }
-        let environment = self.serveSyncEnvironment()
         switch route {
         case let .syncStatus(refresh):
             return await self.addingNoStore(self.serveSyncStatus(
@@ -95,6 +122,31 @@ extension CodexBarCLI {
         case .syncPush:
             return await self.addingNoStore(self.serveSyncPush(environment: environment, coordinator: coordinator))
         }
+    }
+
+    /// What a `/sync/*` request that passed `--request-timeout` gets instead of a 504, or `nil` for the 504: a
+    /// refresh falls back to the last good data and says why, as after any other failed refresh.
+    static func serveSyncTimeoutResponse(
+        _ route: CLIServeSyncRoute,
+        request: CLILocalHTTPRequest,
+        runtime: ServeRuntime,
+        environment: MachineSyncEnvironment) async -> CLILocalHTTPResponse?
+    {
+        guard route == .syncStatus(refresh: true),
+              !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request),
+              let session = try? MachineSyncSession.open(environment: environment),
+              let snapshot = try? await MachineSyncSnapshot.read(
+                  session: session,
+                  refresh: false,
+                  environment: environment),
+              let status = snapshot.status
+        else { return nil }
+        return self.addingNoStore(self.forkServeJSON(ServeSyncStatusPayload(
+            paired: true,
+            status: status,
+            refreshedAt: snapshot.refreshedAt,
+            error: "The Sync Server didn't answer in time.",
+            reason: "network")))
     }
 
     static func serveSyncEnvironment() -> MachineSyncEnvironment {
@@ -112,48 +164,30 @@ extension CodexBarCLI {
                 environment: environment,
                 coordinator: coordinator))
         } catch {
-            return self.forkServeError(status: .internalServerError, message: self.syncErrorMessage(error))
+            return self.serveSyncError(error, status: .internalServerError)
         }
     }
 
     /// Reads only local files unless `refresh` is set, so surfaces can call it on every poll to learn whether this
-    /// Machine is paired. A refresh that fails falls back to the cached copy and reports why.
+    /// Machine is paired.
     static func serveSyncStatusPayload(
         refresh: Bool,
         environment: MachineSyncEnvironment,
         coordinator: CLIServeSyncCoordinator) async throws -> ServeSyncStatusPayload
     {
-        guard let settings = try environment.store.loadSettings(), let rawLink = settings.pairingLink else {
+        do {
+            let snapshot = if refresh {
+                try await coordinator.refresh(environment: environment).get()
+            } else {
+                try await MachineSyncSnapshot.read(
+                    session: MachineSyncSession.open(environment: environment),
+                    refresh: false,
+                    environment: environment)
+            }
+            return ServeSyncStatusPayload(snapshot)
+        } catch MachineSyncError.notPaired {
             return .notPaired
         }
-        let groupID = try MachineSyncPairingLink(parsing: rawLink).keys.groupIDBase64URL
-
-        var cache: MachineSyncCache?
-        var refreshError: String?
-        if refresh {
-            switch await coordinator.refresh(environment: environment) {
-            case let .success(result):
-                cache = result.cache
-            case let .failure(error):
-                if case MachineSyncError.notPaired = error { return .notPaired }
-                refreshError = self.syncErrorMessage(error)
-            }
-        }
-        if cache == nil, let saved = try? environment.store.loadCache(), saved.groupID == groupID {
-            cache = saved
-        }
-        let status = cache.map {
-            MachineSyncStatus(
-                cache: $0,
-                thisMachineID: settings.machineID,
-                reportingDay: settings.reportingDay ?? MachineSyncReportingDay(),
-                now: environment.now())
-        }
-        return ServeSyncStatusPayload(
-            paired: true,
-            status: status,
-            refreshedAt: cache?.refreshedAt,
-            error: refreshError)
     }
 
     /// `POST /sync/push`: `409` when this Machine isn't paired, `502` when the push failed.
@@ -166,9 +200,16 @@ extension CodexBarCLI {
             return self.forkServeJSON(SyncPushPayload(outcome))
         case let .failure(error):
             if case MachineSyncError.notPaired = error {
-                return self.forkServeError(status: .conflict, message: self.syncErrorMessage(error))
+                return self.serveSyncError(error, status: .conflict)
             }
-            return self.forkServeError(status: .badGateway, message: self.syncErrorMessage(error))
+            return self.serveSyncError(error, status: .badGateway)
         }
+    }
+
+    private static func serveSyncError(_ error: any Error, status: CLIHTTPStatus) -> CLILocalHTTPResponse {
+        self.forkServeError(
+            status: status,
+            message: self.syncErrorMessage(error),
+            reason: self.syncErrorReason(error))
     }
 }

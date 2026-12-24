@@ -1,12 +1,5 @@
 import CodexBarCore
 import Commander
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#elseif canImport(Musl)
-import Musl
-#endif
 import Foundation
 
 extension CodexBarCLI {
@@ -33,28 +26,22 @@ extension CodexBarCLI {
 
     static func runSyncCreate(_ values: ParsedValues) async {
         let output = CLIOutputPreferences.from(values: values)
-        guard let server = values.options["server"]?.last else {
-            Self.exit(code: .failure, message: "Missing --server <url>.", output: output, kind: .args)
-        }
-        // Checked against a throwaway key so the warning comes before any request.
-        if let preview = try? MachineSyncPairingLink(serverURL: server, rootKey: .generate()),
-           !Self.confirmCleartext(preview, values: values, output: output)
-        {
-            let error = MachineSyncError.cleartextNotConfirmed(host: preview.host)
-            Self.exit(
-                code: .failure,
-                message: error.errorDescription,
-                output: output,
-                kind: .args,
-                reason: error.reason)
+        let source: SyncCreateSource
+        do {
+            source = try SyncCreateSource(values: values, readStdin: Self.readSyncStdin)
+        } catch let error as SyncCreateArgumentError {
+            Self.exit(code: .failure, message: error.message, output: output, kind: .args)
+        } catch {
+            Self.syncFail(error, output: output)
         }
 
         let result: MachineSyncCreateResult
         do {
-            result = try await MachineSyncGroupCreator.create(
-                serverURL: server,
-                enrollmentToken: values.options["token"]?.last,
+            result = try await Self.syncCreate(
+                source,
                 displayName: values.options["name"]?.last,
+                replacingExisting: values.flags.contains("replace"),
+                confirmation: SyncConfirmation(values: values, output: output),
                 environment: Self.syncEnvironment())
         } catch {
             Self.syncFail(error, output: output)
@@ -70,7 +57,7 @@ extension CodexBarCLI {
 
         switch output.format {
         case .text:
-            print(Self.syncCreateText(result, pushError: pushError.map(Self.syncErrorMessage)))
+            print(Self.syncCreateText(result, pushError: pushError.map(Self.syncErrorText)))
         case .json:
             Self.printJSON(
                 SyncCreatePayload(
@@ -109,17 +96,13 @@ extension CodexBarCLI {
         guard !rawLink.isEmpty else {
             Self.exit(code: .failure, message: "Missing <pairing-link>.", output: output, kind: .args)
         }
-        // An unparseable link gets its real error from `pair` below.
-        let allowCleartext = (try? MachineSyncPairingLink(
-            parsing: rawLink.trimmingCharacters(in: .whitespacesAndNewlines)))
-            .map { Self.confirmCleartext($0, values: values, output: output) } ?? false
 
         let result: MachineSyncPairResult
         do {
-            result = try await MachineSyncPairer.pair(
-                pairingLink: rawLink,
+            result = try await Self.syncPair(
+                rawLink,
                 displayName: values.options["name"]?.last,
-                allowCleartext: allowCleartext,
+                confirmation: SyncConfirmation(values: values, output: output),
                 environment: Self.syncEnvironment())
         } catch {
             Self.syncFail(error, output: output)
@@ -140,7 +123,7 @@ extension CodexBarCLI {
             print(Self.syncPairText(
                 result,
                 backfilledDays: backfilledDays,
-                pushError: pushError.map(Self.syncErrorMessage)))
+                pushError: pushError.map(Self.syncErrorText)))
         case .json:
             Self.printJSON(
                 SyncPairPayload(
@@ -157,104 +140,114 @@ extension CodexBarCLI {
 
     static func runSyncStatus(_ values: ParsedValues) async {
         let output = CLIOutputPreferences.from(values: values)
-        let environment = Self.syncEnvironment()
-        let settings: MachineSyncSettings?
+        let snapshot: MachineSyncSnapshot
         do {
-            settings = try environment.store.loadSettings()
+            snapshot = try await Self.readSyncStatus(values, environment: Self.syncEnvironment())
+        } catch let error as SyncStatusArgumentError {
+            Self.exit(code: .failure, message: error.message, output: output, kind: .args)
         } catch {
             Self.syncFail(error, output: output)
         }
-        var reportingDay = settings?.reportingDay ?? MachineSyncReportingDay()
+        // Without any earlier data to show, a failed refresh fails the command.
+        if snapshot.status == nil, let failure = snapshot.failure {
+            Self.syncFail(failure, output: output)
+        }
+
+        switch output.format {
+        case .text:
+            print(Self.syncStatusText(snapshot))
+        case .json:
+            Self.printJSON(SyncStatusPayload(snapshot), pretty: output.pretty)
+        }
+        Self.exit(code: .success, output: output)
+    }
+
+    /// Refreshes and reads this Machine's Sync Group, with the Reporting Day `values` ask for.
+    static func readSyncStatus(
+        _ values: ParsedValues,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncSnapshot
+    {
+        let session = try MachineSyncSession.open(environment: environment)
+        return try await MachineSyncSnapshot.read(
+            session: session,
+            refresh: true,
+            reportingDay: Self.syncStatusReportingDay(values, saved: session.settings.reportingDay),
+            environment: environment)
+    }
+
+    /// The saved Reporting Day with `--timezone` and `--day-start` applied; each replaces only its own half.
+    static func syncStatusReportingDay(
+        _ values: ParsedValues,
+        saved: MachineSyncReportingDay?) throws -> MachineSyncReportingDay
+    {
+        var reportingDay = saved ?? MachineSyncReportingDay()
         if let timeZone = values.options["timezone"]?.last {
             reportingDay.timeZone = timeZone
         }
         if let rawHour = values.options["dayStart"]?.last {
             guard let hour = Int(rawHour) else {
-                Self.exit(
-                    code: .failure,
-                    message: "--day-start takes an hour from 0 to 23.",
-                    output: output,
-                    kind: .args)
+                throw SyncStatusArgumentError(message: "--day-start takes an hour from 0 to 23.")
             }
             reportingDay.startHour = hour
         }
         guard reportingDay.isValid else {
-            Self.exit(
-                code: .failure,
-                message: "Invalid Reporting Day: use an IANA timezone (e.g. Europe/Berlin) and a start hour 0-23.",
-                output: output,
-                kind: .args)
+            throw SyncStatusArgumentError(
+                message: "Invalid Reporting Day: use an IANA timezone (e.g. Europe/Berlin) and a start hour 0-23.")
         }
+        return reportingDay
+    }
 
-        let refresh: MachineSyncRefreshResult
-        do {
-            refresh = try await MachineSyncReader.refresh(environment: environment)
-        } catch {
-            Self.syncFail(error, output: output)
-        }
-        let status = MachineSyncStatus(
-            cache: refresh.cache,
-            thisMachineID: settings?.machineID,
-            reportingDay: reportingDay,
-            now: environment.now())
+    /// Asks about plain http if `source` needs it, then creates the Sync Group.
+    static func syncCreate(
+        _ source: SyncCreateSource,
+        displayName: String?,
+        replacingExisting: Bool = false,
+        confirmation: SyncConfirmation,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
+    {
+        // Parsed with a throwaway key so the question comes before any request. `create` reports a bad address.
+        let preview = try? MachineSyncPairingLink(serverURL: source.serverURL, rootKey: .generate())
+        return try await MachineSyncGroupCreator.create(
+            serverURL: source.serverURL,
+            enrollmentToken: source.enrollmentToken,
+            displayName: displayName,
+            allowCleartext: preview.map { self.confirmCleartext($0, confirmation: confirmation) } ?? false,
+            replacingExisting: replacingExisting,
+            environment: environment)
+    }
 
-        switch output.format {
-        case .text:
-            print(Self.syncStatusText(status))
-        case .json:
-            Self.printJSON(status, pretty: output.pretty)
-        }
-        Self.exit(code: .success, output: output)
+    /// Asks about plain http if `rawLink` needs it, then joins its Sync Group.
+    static func syncPair(
+        _ rawLink: String,
+        displayName: String?,
+        confirmation: SyncConfirmation,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncPairResult
+    {
+        // Before parsing, so a paired Machine isn't sent back to copy a bad link again.
+        guard try environment.store.loadSettings()?.isPaired != true else { throw MachineSyncError.alreadyPaired }
+        let link = try MachineSyncPairingLink(parsing: rawLink.trimmingCharacters(in: .whitespacesAndNewlines))
+        return try await MachineSyncPairer.pair(
+            link: link,
+            displayName: displayName,
+            allowCleartext: self.confirmCleartext(link, confirmation: confirmation),
+            environment: environment)
     }
 
     /// `true` unless `link` is plain http to a host that isn't loopback and the user didn't pass `--yes` or
     /// answer yes at the prompt (§2). Non-interactive runs without `--yes` are refused.
-    private static func confirmCleartext(
-        _ link: MachineSyncPairingLink,
-        values: ParsedValues,
-        output: CLIOutputPreferences) -> Bool
-    {
+    private static func confirmCleartext(_ link: MachineSyncPairingLink, confirmation: SyncConfirmation) -> Bool {
         guard link.cleartextWarning else { return true }
-        writeStderr(self.syncCleartextWarning(host: link.host))
-        if values.flags.contains("yes") {
-            return true
-        }
-        guard !output.usesJSONOutput, isatty(STDIN_FILENO) == 1 else { return false }
-        writeStderr("Continue over plain http:// anyway? [y/N] ")
-        let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-        return ["y", "yes"].contains(answer)
+        confirmation.warn(self.syncCleartextWarning(host: link.host))
+        return confirmation.confirm("Continue over plain http:// anyway?")
     }
 
     private static func uploadedDays(_ outcome: MachineSyncPushOutcome?) -> Int {
         guard case let .pushed(uploaded, _) = outcome else { return 0 }
-        return uploaded.count(where: { $0.hasPrefix("day-") })
+        return uploaded.count(where: { MachineSyncDay.utcDate(fromBlobName: $0) != nil })
     }
 
     static func syncEnvironment() -> MachineSyncEnvironment {
         MachineSyncEnvironment(clientVersion: currentVersion() ?? "unknown")
-    }
-
-    static func syncErrorMessage(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-    }
-
-    /// The `reason` a JSON error carries, for errors that have one.
-    static func syncErrorReason(_ error: Error) -> String? {
-        switch error {
-        case let error as MachineSyncError: error.reason
-        case let error as MachineSyncPairingLinkError: error.reason
-        default: nil
-        }
-    }
-
-    /// Exits with `error`, adding its `reason` to JSON output.
-    static func syncFail(_ error: Error, output: CLIOutputPreferences) -> Never {
-        exit(
-            code: .failure,
-            message: self.syncErrorMessage(error),
-            output: output,
-            kind: .runtime,
-            reason: self.syncErrorReason(error))
     }
 
     private static func readSyncStdin() -> String {
@@ -301,11 +294,41 @@ extension CodexBarCLI {
         return lines.joined(separator: "\n")
     }
 
-    static func syncStatusText(_ status: MachineSyncStatus) -> String {
+    /// When the Sync Group's writes stop, or how long its data stays readable once they have. Dates are in the
+    /// Reporting Day's time zone.
+    static func syncExpiryText(_ expiresAt: Date, status: MachineSyncStatus) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: status.reportingDay.timeZone) ?? .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        let left = expiresAt.timeIntervalSince(status.generatedAt)
+        if left > 0 {
+            let days = Int((left / 86400).rounded(.up))
+            return "Sync ends in \(days) \(days == 1 ? "day" : "days") (\(formatter.string(from: expiresAt)))."
+        }
+        guard -left < MachineSyncStatus.readOnlyWindow else { return "Sync has ended." }
+        let readOnlyUntil = expiresAt.addingTimeInterval(MachineSyncStatus.readOnlyWindow)
+        return "Sync has ended, data is read-only until \(formatter.string(from: readOnlyUntil))."
+    }
+
+    /// Every Machine, under a note saying how old the data is when the refresh failed.
+    static func syncStatusText(_ snapshot: MachineSyncSnapshot) -> String {
+        guard let status = snapshot.status else { return snapshot.failure.map { Self.syncFailureText($0) } ?? "" }
+        let text = Self.syncMachinesText(status)
+        guard let failure = snapshot.failure else { return text }
+        let age = snapshot.refreshedAt.map { "from \(Self.syncLastSeenText($0, now: status.generatedAt))" }
+            ?? "of unknown age"
+        return "Stale: showing data \(age). \(Self.syncFailureText(failure))\n\n\(text)"
+    }
+
+    private static func syncMachinesText(_ status: MachineSyncStatus) -> String {
         let boundary = String(format: "%02d:00", status.reportingDay.startHour)
         var lines = [
             "Today is \(status.today) (Reporting Day: \(status.reportingDay.timeZone), days start at \(boundary)).",
         ]
+        if let expiresAt = status.expiresAt {
+            lines.append(Self.syncExpiryText(expiresAt, status: status))
+        }
         if status.machines.isEmpty {
             lines.append("")
             lines.append("No Machine has pushed Spend yet.")
@@ -352,7 +375,8 @@ extension CodexBarCLI {
     }
 
     private static func syncCostText(_ spend: MachineSyncStatus.Spend) -> String {
-        let cost = UsageFormatter.currencyString(spend.costUSD, currencyCode: "USD")
+        if spend.costUSD == nil, spend.costIncomplete { return "unpriced" }
+        let cost = UsageFormatter.currencyString(spend.costUSD ?? 0, currencyCode: "USD")
         return spend.costIncomplete ? "\(cost) + unpriced" : cost
     }
 
@@ -404,6 +428,35 @@ private struct SyncPairPayload: Encodable {
     let pushErrorReason: String?
 }
 
+/// A `sync status` flag that can't be used.
+struct SyncStatusArgumentError: Error, Equatable {
+    let message: String
+}
+
+/// `sync status --json`: every `MachineSyncStatus` field at the top level, plus how fresh the data is.
+struct SyncStatusPayload: Encodable {
+    private enum CodingKeys: String, CodingKey {
+        case refreshedAt
+        case error
+        case reason
+    }
+
+    let snapshot: MachineSyncSnapshot
+
+    init(_ snapshot: MachineSyncSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        try self.snapshot.status?.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.snapshot.refreshedAt, forKey: .refreshedAt)
+        // Only after a failed refresh. `errors`, from the status, lists unreadable blobs instead.
+        try container.encodeIfPresent(self.snapshot.failure?.message, forKey: .error)
+        try container.encodeIfPresent(self.snapshot.failure?.reason, forKey: .reason)
+    }
+}
+
 struct SyncPushPayload: Encodable {
     let status: String
     let uploaded: [String]
@@ -453,6 +506,9 @@ struct SyncCreateOptions: CommanderParsable {
     @Flag(name: .long("pretty"), help: "Pretty-print JSON output")
     var pretty: Bool = false
 
+    @Argument(help: "Enrollment Link (codexbar-sync-enroll://...), or - to read it from stdin")
+    var link: String = ""
+
     @Option(name: .long("server"), help: "Sync Server URL (https://...)")
     var server: String?
 
@@ -461,6 +517,9 @@ struct SyncCreateOptions: CommanderParsable {
 
     @Option(name: .long("name"), help: "Display name for this Machine (default: hostname)")
     var name: String?
+
+    @Flag(name: .long("replace"), help: "Move this Machine out of its current Sync Group into the new one")
+    var replace: Bool = false
 
     @Flag(names: [.short("y"), .long("yes")], help: "Use plain http:// to a non-loopback host without asking")
     var yes: Bool = false

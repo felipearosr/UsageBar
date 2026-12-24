@@ -52,6 +52,10 @@ _Avoid_: Cloud, backend, relay
 A credential a Sync Server issues that allows exactly one Sync Group to exist on it, with a cap on Machines and an expiry. The hosted plan uses it to limit the server to paying subscribers and people on a trial.
 _Avoid_: License key, API key, subscription code
 
+**Enrollment Link**:
+A single string holding a Sync Server's address and one Enrollment Token, used once to create a Sync Group. It never holds the group's key, so it can't open or join a Sync Group.
+_Avoid_: Pairing Link, invite, activation link
+
 **Spend Bucket**:
 One Machine's Spend for one provider and model within one UTC hour. It is the unit Machine Sync exchanges, and a newer copy of a bucket replaces the older one.
 _Avoid_: Record, event, entry

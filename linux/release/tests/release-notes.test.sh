@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for linux/release/release-notes.sh: notes for a final release, a
 # pre-release and a first release, built from a scratch git repository with
-# PR merge commits and usagebar-v* tags.
+# PR merge commits and usagebar-v* tags. Also runs the download steps in the
+# notes and linux/INSTALL.md, and checks linux/RELEASING.md's.
 #
 #   linux/release/tests/release-notes.test.sh
 set -euo pipefail
@@ -10,6 +11,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 notes=$here/../release-notes.sh
 resolver=$here/../resolve-version.sh
 install_md=$here/../../INSTALL.md
+releasing_md=$here/../../RELEASING.md
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
@@ -92,6 +94,75 @@ if missing or not used:
 PY
 }
 
+# A curl that serves $FIXTURES and never touches the network. It takes only the
+# documented `-fL -o NAME URL`, and only %40 URLs of the release at $RELEASE_URL.
+mkdir "$work/bin"
+cat > "$work/bin/curl" << 'EOF'
+#!/usr/bin/env bash
+[[ $# -eq 4 && $1 == -fL && $2 == -o ]] || { echo "stub curl: unexpected arguments: $*" >&2; exit 2; }
+[[ $4 == "$RELEASE_URL"/usagebar%40* ]] || { echo "stub curl: unexpected URL: $4" >&2; exit 22; }
+name=${4##*/}
+cat "$FIXTURES/${name/\%40/@}" > "$3"
+EOF
+chmod +x "$work/bin/curl"
+
+# zip_steps_work NAME FILE HEADING VERSION: runs the first sh block after
+# HEADING in FILE as documented, with good fixtures and with a corrupted zip.
+zip_steps_work() {
+    local name=$1 file=$2 heading=$3 v=$4 d status zip
+    zip=usagebar@felipearosr.github.io-$v.shell-extension.zip
+    d=$(mktemp -d "$work/steps.XXXXXX")
+    mkdir "$d/fixtures" "$d/good" "$d/bad"
+    awk -v heading="$heading" '
+        index($0, heading) { found = 1 }
+        inside && /^ *```$/ { exit }
+        inside { print }
+        found && /^ *```sh$/ { inside = 1 }
+    ' "$file" | sed "s/^ *v=.*/v=$v/" > "$d/steps.sh"
+    echo "zip bytes" > "$d/fixtures/$zip"
+    (cd "$d/fixtures" && sha256sum "$zip" > "$zip.sha256")
+    run_steps() { # run_steps DIR
+        (cd "$1" && PATH="$work/bin:$PATH" FIXTURES="$d/fixtures" LC_ALL=C \
+            RELEASE_URL="https://github.com/felipearosr/UsageBar/releases/download/usagebar-v$v" \
+            bash "$d/steps.sh") > "$1.log" 2>&1
+    }
+
+    status=0
+    run_steps "$d/good" || status=$?
+    if [[ $status -eq 0 && -f "$d/good/$zip" ]] && grep -Fxq "$zip: OK" "$d/good.log"; then
+        pass "$name: the steps save the zip under its @ name and check it"
+    else
+        flunk "$name: steps exited $status: $(cat "$d/steps.sh" "$d/good.log")"
+    fi
+
+    echo "corrupted" > "$d/fixtures/$zip"
+    status=0
+    run_steps "$d/bad" || status=$?
+    if [[ $status -ne 0 ]] && grep -Fxq "$zip: FAILED" "$d/bad.log"; then
+        pass "$name: a corrupted zip fails the check"
+    else
+        flunk "$name: corrupted zip: status $status: $(cat "$d/bad.log")"
+    fi
+}
+
+# download_steps NAME FILE VERSION: the zip and Verify text of the notes.
+download_steps() {
+    local name=$1 file=$2 v=$3 zip url
+    zip=usagebar@felipearosr.github.io-$v.shell-extension.zip
+    url=https://github.com/felipearosr/UsageBar/releases/download/usagebar-v$v/usagebar%40felipearosr.github.io-$v.shell-extension.zip
+    has "$name: saves the zip under its @ name" "$file" "curl -fL -o $zip "
+    has "$name: zip URL at the tag, with %40" "$file" "    $url"
+    has "$name: checksum URL at the tag, with %40" "$file" "    $url.sha256"
+    has "$name: checks the zip by name" "$file" "sha256sum -c $zip.sha256"
+    has "$name: downloads every asset with gh" "$file" \
+        "gh release download usagebar-v$v -R felipearosr/UsageBar -D usagebar-$v &&"
+    has "$name: checks every asset strictly" "$file" "  sha256sum -c ./*.sha256"
+    has "$name: a failed cd can't reach the check" "$file" "  cd usagebar-$v &&"
+    has "$name: checks some files one by one" "$file" "\`sha256sum -c <file>.sha256\`"
+    has "$name: warns about curl -O" "$file" "\`curl -O\` saves the extension zip as \`usagebar%40"
+    lacks "$name: no check skips missing files" "$file" "--ignore-missing"
+}
+
 # ---------- final release ----------
 git_ tag usagebar-v1.1.0
 final=$work/final.md
@@ -118,6 +189,8 @@ has "install script for this version" "$final" \
     "curl -fsSL https://raw.githubusercontent.com/felipearosr/UsageBar/usagebar-v1.1.0/linux/packaging/install-cli.sh | sh -s -- 1.1.0"
 has "extension install uses the resolved zip name" "$final" \
     "gnome-extensions install --force usagebar@felipearosr.github.io-1.1.0.shell-extension.zip"
+download_steps "final notes" "$final" 1.1.0
+zip_steps_work "final notes" "$final" "**The extension from the zip:**" 1.1.0
 has "UsageBar package for a final release" "$final" "the UsageBar package (\`.deb\` or \`.rpm\` below)"
 missing_rows=()
 for f in "$work/assets-1.1.0"/*; do
@@ -147,10 +220,14 @@ has "pre-release install script names the version" "$rc" "| sh -s -- 1.2.0-rc.1"
 lacks "no UsageBar package bullet for a pre-release" "$rc" "the UsageBar package (\`.deb\`"
 has "pre-release CLI version string" "$rc" "CodexBar 0.72.0+usagebar.1.2.0-rc.1"
 
+download_steps "pre-release notes" "$rc" 1.2.0-rc.1
+zip_steps_work "pre-release notes" "$rc" "**The extension from the zip:**" 1.2.0-rc.1
+
 # --ref: a dry run of an untagged commit links that commit.
 dry=$work/dry.md
 run_notes "$dry" --ref 0123abc "$(resolve 1.2.0-rc.1)" "$work/assets-1.2.0-rc.1" || flunk "dry run: $(cat "$work/stderr")"
 has "--ref sets the link target" "$dry" "/blob/0123abc/linux/INSTALL.md"
+download_steps "dry-run notes" "$dry" 1.2.0-rc.1
 has "--ref sets the diff end" "$dry" "compare/usagebar-v1.1.0...0123abc"
 
 # ---------- first release ----------
@@ -160,6 +237,13 @@ run_notes "$first" "$(resolve 1.0.0)" "$(assets 1.0.0 distro)" || flunk "first r
 has "no previous tag is the first release" "$first" "First UsageBar release."
 lacks "the first release has no diff link" "$first" "compare/"
 git_ checkout -q main
+
+# ---------- the docs ----------
+zip_steps_work "INSTALL.md" "$install_md" "## The extension from extensions.gnome.org" 1.1.0
+lacks "INSTALL.md: no check skips missing files" "$install_md" "--ignore-missing"
+has "RELEASING.md: downloads every asset with gh" "$releasing_md" "gh release download usagebar-v<version>-rc.N -R felipearosr/UsageBar -D <dir>"
+has "RELEASING.md: checks every asset strictly" "$releasing_md" "\`sha256sum -c ./*.sha256\`"
+lacks "RELEASING.md: no check skips missing files" "$releasing_md" "--ignore-missing"
 
 # ---------- refusals ----------
 d=$(assets 1.1.0 distro)

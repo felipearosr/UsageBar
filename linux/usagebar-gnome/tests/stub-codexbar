@@ -4,9 +4,12 @@
 Point the extension at it with CODEXBAR_BIN=<this file>. It never reads
 accounts, credentials or the network. STUB_CODEXBAR_SYNC=0 makes it behave
 like upstream's CLI: no `codexbar sync` and no /sync/* routes in `serve`.
-STUB_CODEXBAR_REPORT=1 adds a capability report to /health.
+STUB_CODEXBAR_REPORT=1 adds a capability report to /health and makes `--version
+--json` print one; without it both answer like a CLI that predates the report.
 STUB_CODEXBAR_PAIRED=1 (with sync) pretends this Machine is in a Sync Group
 with one other Machine, so the Machines tab and the paired Settings page show.
+STUB_CODEXBAR_SYNC_ENDS_DAYS=N (with PAIRED) makes that Sync Group expire N days
+from now (fractions work; negative has expired).
 STUB_CODEXBAR_ISSUES=1 makes /usage return one healthy provider and one of
 each provider error state, for the issues banner and Details dialog.
 STUB_CODEXBAR_ACCOUNTS=1 advertises providerAccountRows on /health and answers
@@ -61,6 +64,7 @@ seconds after serve starts, like a serve that isn't ready yet.
 import hmac
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,6 +77,8 @@ from urllib.parse import urlsplit
 SYNC = os.environ.get("STUB_CODEXBAR_SYNC", "1") != "0"
 REPORT = os.environ.get("STUB_CODEXBAR_REPORT") == "1"
 PAIRED = SYNC and os.environ.get("STUB_CODEXBAR_PAIRED") == "1"
+SYNC_ENDS_DAYS = os.environ.get("STUB_CODEXBAR_SYNC_ENDS_DAYS")
+LOADED_AT = time.time()
 ISSUES = os.environ.get("STUB_CODEXBAR_ISSUES") == "1"
 ACCOUNTS = os.environ.get("STUB_CODEXBAR_ACCOUNTS") in ("1", "3")
 SPARE = os.environ.get("STUB_CODEXBAR_ACCOUNTS") == "3"
@@ -87,7 +93,9 @@ if SHOWCASE:
     ACCOUNTS = SPARE = CLAUDE_SWAP = CLAUDE_SWITCH = CODEX_ACCOUNTS = True
 HEALTH_FAIL_SECS = float(os.environ.get("STUB_CODEXBAR_HEALTH_FAIL_SECS") or 0)
 STARTED = time.monotonic()
-VERSION = "0.69.0"
+UPSTREAM_BASE = "0.73.0"
+USAGEBAR_VERSION = "1.1.0"
+VERSION = f"{UPSTREAM_BASE}+usagebar.{USAGEBAR_VERSION}"
 REPORTING_DAY = {"timeZone": None, "startHour": 0, "effectiveTimeZone": "UTC"}
 
 
@@ -109,13 +117,17 @@ def machine(machine_id, this, cost, provider):
 def sync_status():
     if not PAIRED:
         return {"paired": False}
-    return {"paired": True,
-            "refreshedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "status": {"today": time.strftime("%Y-%m-%d"),
-                       "total": {"today": spend(10 / 3), "last30Days": spend(10)},
-                       "errors": [],
-                       "machines": [machine("stub-laptop", True, 6, "claude"),
-                                    machine("stub-desk", False, 4, "codex")]}}
+    answer = {"paired": True,
+              "refreshedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "status": {"today": time.strftime("%Y-%m-%d"),
+                         "total": {"today": spend(10 / 3), "last30Days": spend(10)},
+                         "errors": [],
+                         "machines": [machine("stub-laptop", True, 6, "claude"),
+                                      machine("stub-desk", False, 4, "codex")]}}
+    if SYNC_ENDS_DAYS:
+        answer["status"]["expiresAt"] = time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(LOADED_AT + float(SYNC_ENDS_DAYS) * 86400))
+    return answer
 
 
 def issue_rows():
@@ -458,8 +470,8 @@ class Handler(BaseHTTPRequestHandler):
                                              if c not in ACCOUNT_CAPABILITIES] if SHOWCASE else
                      ACCOUNT_CAPABILITIES if ACCOUNTS else
                      CODEX_ACCOUNT_CAPABILITIES if CODEX_ACCOUNTS else [])
-                body["usagebarVersion"] = VERSION
-                body["upstreamVersion"] = VERSION
+                body["usagebarVersion"] = USAGEBAR_VERSION
+                body["upstreamBase"] = UPSTREAM_BASE
             self.send_json(200, body)
         elif path == "/usage" and SHOWCASE:
             all_accounts = "accounts=all" in parts.query.split("&")
@@ -555,9 +567,23 @@ def serve(argv):
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
+def version_json():
+    """The `--version --json` payload: every capability in the extension's generated table."""
+    table = os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir,
+                         "usagebar@felipearosr.github.io", "clifeatures.js")
+    with open(table, encoding="utf-8") as handle:
+        names = re.findall(r"^    (\w+): \{label: ", handle.read(), re.MULTILINE)
+    assert names, "no capabilities found in clifeatures.js"
+    return {"version": VERSION, "usagebarVersion": USAGEBAR_VERSION, "upstreamBase": UPSTREAM_BASE,
+            "capabilities": [name for name in names if SYNC or name != "machineSync"]}
+
+
 def main():
     argv = sys.argv[1:]
     if "--version" in argv or "-V" in argv:
+        if "--json" in argv and REPORT:
+            print(json.dumps(version_json()))
+            return
         print(f"CodexBar {VERSION}")
         return
     command = argv[0] if argv else ""

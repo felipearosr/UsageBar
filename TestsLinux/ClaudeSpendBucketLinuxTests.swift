@@ -6,49 +6,12 @@ import Testing
 struct ClaudeSpendBucketLinuxTests {
     private static let pricedModel = "claude-sonnet-4-20250514"
 
-    private static func assistant(
-        at date: Date,
-        model: String = Self.pricedModel,
-        messageId: String,
-        input: Int = 100,
-        cacheCreate: Int = 50,
-        cacheRead: Int = 25,
-        output: Int = 10) -> [String: Any]
-    {
-        [
-            "type": "assistant",
-            "timestamp": SpendBucketTestEnvironment.iso(date),
-            "requestId": "req_\(messageId)",
-            "message": [
-                "id": messageId,
-                "model": model,
-                "usage": [
-                    "input_tokens": input,
-                    "cache_creation_input_tokens": cacheCreate,
-                    "cache_read_input_tokens": cacheRead,
-                    "output_tokens": output,
-                ],
-            ],
-        ]
-    }
-
     private static func load(
         _ env: SpendBucketTestEnvironment,
         since: Date,
         until: Date) throws -> [CostUsageSpendBucket]
     {
-        var options = CostUsageScanner.Options(
-            codexSessionsRoot: nil,
-            claudeProjectsRoots: [env.claudeProjectsRoot],
-            cacheRoot: env.cacheRoot)
-        options.refreshMinIntervalSeconds = 0
-        return try CostUsageScanner.loadSpendBuckets(
-            provider: .claude,
-            since: since,
-            until: until,
-            now: until,
-            options: options,
-            checkCancellation: nil)
+        try env.spendBuckets(provider: .claude, since: since, until: until)
     }
 
     @Test
@@ -60,9 +23,9 @@ struct ClaudeSpendBucketLinuxTests {
         let alsoBeforeMidnight = try SpendBucketTestEnvironment.utc(2025, 12, 20, 23, 50)
         let afterMidnight = try SpendBucketTestEnvironment.utc(2025, 12, 21, 0, 15)
         try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [
-            Self.assistant(at: beforeMidnight, messageId: "msg_1"),
-            Self.assistant(at: alsoBeforeMidnight, messageId: "msg_2", input: 1, output: 2),
-            Self.assistant(at: afterMidnight, messageId: "msg_3"),
+            SpendBucketTestEnvironment.claudeMessage(at: beforeMidnight, messageId: "msg_1"),
+            SpendBucketTestEnvironment.claudeMessage(at: alsoBeforeMidnight, messageId: "msg_2", input: 1, output: 2),
+            SpendBucketTestEnvironment.claudeMessage(at: afterMidnight, messageId: "msg_3"),
         ])
 
         let buckets = try Self.load(
@@ -94,8 +57,8 @@ struct ClaudeSpendBucketLinuxTests {
 
         let start = try SpendBucketTestEnvironment.utc(2025, 12, 20, 14, 0)
         try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [
-            Self.assistant(at: start, messageId: "msg_1"),
-            Self.assistant(at: start.addingTimeInterval(1), messageId: "msg_1"),
+            SpendBucketTestEnvironment.claudeMessage(at: start, messageId: "msg_1"),
+            SpendBucketTestEnvironment.claudeMessage(at: start.addingTimeInterval(1), messageId: "msg_1"),
         ])
 
         let buckets = try Self.load(
@@ -115,7 +78,7 @@ struct ClaudeSpendBucketLinuxTests {
 
         let start = try SpendBucketTestEnvironment.utc(2025, 12, 20, 9, 0)
         try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [
-            Self.assistant(at: start, model: "claude-fictional-model-x", messageId: "msg_1"),
+            SpendBucketTestEnvironment.claudeMessage(at: start, model: "claude-fictional-model-x", messageId: "msg_1"),
         ])
 
         let buckets = try Self.load(
@@ -134,8 +97,12 @@ struct ClaudeSpendBucketLinuxTests {
         defer { env.cleanup() }
 
         try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [
-            Self.assistant(at: SpendBucketTestEnvironment.utc(2025, 12, 20, 9, 30), messageId: "msg_1"),
-            Self.assistant(at: SpendBucketTestEnvironment.utc(2025, 12, 20, 10, 30), messageId: "msg_2"),
+            SpendBucketTestEnvironment.claudeMessage(
+                at: SpendBucketTestEnvironment.utc(2025, 12, 20, 9, 30),
+                messageId: "msg_1"),
+            SpendBucketTestEnvironment.claudeMessage(
+                at: SpendBucketTestEnvironment.utc(2025, 12, 20, 10, 30),
+                messageId: "msg_2"),
         ])
 
         let buckets = try Self.load(

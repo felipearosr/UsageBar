@@ -5,7 +5,9 @@
 // GET /sync/status poll.
 //
 // The Pairing Link is a secret: it goes to the CLI on stdin, is shown only in
-// the dialog that offers to copy it, and is never logged.
+// the dialog that offers to copy it, and is never logged. An Enrollment Link
+// pasted into the server field, or opened from a browser (`openLink`), is split
+// into the server and token rows.
 
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
@@ -14,15 +16,16 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 import Pango from 'gi://Pango';
 
+import {capabilityReportVerb} from './cli.js';
 import {needsCliNote} from './clicompat.js';
 import {hexColor} from './modelprefs.js';
+import {expiryNotice} from './syncexpiry.js';
 import {
     CLI_WITHOUT_SYNC,
     canCreate,
     cleartextHost,
     cleartextWarning,
     colorMachines,
-    createArgs,
     createdText,
     forgetArgs,
     forgetWarning,
@@ -32,18 +35,24 @@ import {
     LEAVE_WARNING,
     leaveArgs,
     linkArgs,
+    openedEnrollmentLink,
     otherMachines,
     pairArgs,
     pairedText,
     pairStdin,
+    parseEnrollmentLink,
     pushArgs,
     pushText,
     RECOVERY_GUIDANCE,
     renameArgs,
+    readSyncSettings,
+    replaceWarning,
     reportingDaySummary,
     retireArgs,
+    runCreate,
     serverSummary,
     settingsArgs,
+    staleStatusNote,
     statusArgs,
     syncVerb,
     timeZoneChoices,
@@ -76,6 +85,11 @@ function copyText(widget, text) {
     widget.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(value));
 }
 
+// Resolves once the Adw.AlertDialog was answered or closed.
+function answered(dialog) {
+    return new Promise(resolve => dialog.connect('response', () => resolve()));
+}
+
 export class MachineSyncPage {
     constructor(window, cli, settings = null) {
         this._window = window;
@@ -85,6 +99,11 @@ export class MachineSyncPage {
         this._groups = [];
         this._alive = true;
         this._infoTimer = 0;
+        this._loadState = 'loading'; // or 'ready', 'failed'
+        this._loadSeq = 0;
+        this._pendingLink = null; // opened Enrollment Link not shown yet
+        this._linkHolds = 0;
+        this._linkDialog = null; // the dialog about an opened link
         this.page = new Adw.PreferencesPage({
             title: 'Machine Sync',
             icon_name: 'usagebar-machines-symbolic',
@@ -132,14 +151,15 @@ export class MachineSyncPage {
 
     _alert(heading, body) {
         if (!this._alive)
-            return;
+            return null;
         const dialog = new Adw.AlertDialog({heading, body});
         dialog.add_response('close', 'Close');
         dialog.present(this._window);
+        return dialog;
     }
 
     _failed(heading, result) {
-        this._alert(heading, friendlyError(result));
+        return this._alert(heading, friendlyError(result));
     }
 
     // Resolves true when the user picked `confirmLabel`.
@@ -180,6 +200,7 @@ export class MachineSyncPage {
                 this._copyLink(link);
         });
         dialog.present(this._window);
+        return dialog;
     }
 
     _copyLink(link) {
@@ -192,25 +213,108 @@ export class MachineSyncPage {
         if (!this._alive)
             return;
         if (!result.ok) {
-            this._failed('Couldn’t read the Pairing Link', result);
+            await answered(this._failed('Couldn’t read the Pairing Link', result));
             return;
         }
-        action(result.data.pairingLink);
+        await action(result.data.pairingLink);
+    }
+
+    // ---------- Enrollment Links opened from a browser ----------
+
+    // Shows the link once the page can: it only fills in the create form or
+    // asks about replacing the group, and never creates anything by itself.
+    openLink(text) {
+        this._pendingLink = text;
+        if (this._loadState === 'failed')
+            this.reload();
+        else
+            this._showPendingLink();
+    }
+
+    // Opened links wait until `action` is done.
+    async _holdLinks(action) {
+        this._linkHolds++;
+        try {
+            await action();
+        } finally {
+            this._linkHolds--;
+            this._showPendingLink();
+        }
+    }
+
+    _showPendingLink() {
+        if (!this._alive || this._loadState !== 'ready' || this._linkHolds || this._pendingLink === null)
+            return;
+        const text = this._pendingLink;
+        this._pendingLink = null;
+        const previous = this._linkDialog;
+        this._linkDialog = null; // its answer no longer counts
+        previous?.close();
+
+        const link = openedEnrollmentLink(text);
+        if (link.reason)
+            this._trackLinkDialog(this._failed('Can’t open this Enrollment Link', link));
+        else if (this._settings.paired)
+            this._askReplace(text, link.server);
+        else
+            this._fillCreateForm(text);
+    }
+
+    _trackLinkDialog(dialog, onResponse = null) {
+        this._linkDialog = dialog;
+        dialog.connect('response', (_d, response) => {
+            if (this._linkDialog !== dialog)
+                return;
+            this._linkDialog = null;
+            onResponse?.(response);
+        });
+    }
+
+    _askReplace(text, server) {
+        const dialog = new Adw.AlertDialog({
+            heading: 'This Machine is already in a Sync Group',
+            body: replaceWarning(this._settings.server, server),
+        });
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('link', 'Show Pairing Link');
+        dialog.add_response('continue', 'Continue');
+        dialog.set_response_appearance('continue', Adw.ResponseAppearance.DESTRUCTIVE);
+        dialog.default_response = 'cancel';
+        dialog.close_response = 'cancel';
+        this._trackLinkDialog(dialog, response => {
+            if (response === 'continue') {
+                this._renderReplace(text, server);
+            } else if (response === 'link') {
+                // Asks again afterwards, unless a newer link came in.
+                this._pendingLink = text;
+                this._holdLinks(() => this._withLink(link => answered(this._showLink(link))));
+            }
+        });
+        dialog.present(this._window);
     }
 
     // ---------- state ----------
 
     async reload() {
+        const seq = ++this._loadSeq;
+        this._loadState = 'loading';
         if (!this._cli.binary) {
+            this._loadFailed();
             this._setGroups([new Adw.PreferencesGroup({
                 title: 'Machine Sync',
                 description: 'codexbar CLI not found — install it to use Machine Sync.',
             })]);
             return;
         }
-        const result = await this._run(settingsArgs());
-        if (!this._alive)
+        // Asked again on every reload: the CLI may have been upgraded since.
+        const report = await this._cli.run(capabilityReportVerb());
+        if (!this._alive || seq !== this._loadSeq)
             return;
+        const result = await readSyncSettings(this._cli, report);
+        if (!this._alive || seq !== this._loadSeq)
+            return;
+        if (!result.ok)
+            this._loadFailed();
         if (result.reason === CLI_WITHOUT_SYNC) {
             this._setGroups([this._needsCliGroup()]);
             return;
@@ -227,6 +331,14 @@ export class MachineSyncPage {
             this._renderPaired();
         else
             this._renderUnpaired();
+        this._loadState = 'ready';
+        this._showPendingLink();
+    }
+
+    // The page says what is wrong, so an opened link needs no dialog.
+    _loadFailed() {
+        this._loadState = 'failed';
+        this._pendingLink = null;
     }
 
     // Upstream's CLI has no `codexbar sync`: say so instead of showing the
@@ -251,29 +363,61 @@ export class MachineSyncPage {
                 'the server can’t read it. Start a Sync Group here, or join one you started ' +
                 'on another Machine.',
         });
-        const nameRow = new Adw.EntryRow({title: 'Name of this Machine (optional)'});
-        nameRow.text = this._settings.displayName ?? '';
+        const nameRow = this._optionalNameRow();
         intro.add(nameRow);
 
         this._setGroups([intro, this._createGroup(nameRow), this._joinGroup(nameRow)]);
     }
 
-    _createGroup(nameRow) {
+    _optionalNameRow() {
+        const nameRow = new Adw.EntryRow({title: 'Name of this Machine (optional)'});
+        nameRow.text = this._settings.displayName ?? '';
+        return nameRow;
+    }
+
+    // The create form for a Machine that is already in a Sync Group.
+    _renderReplace(text, server) {
+        const intro = new Adw.PreferencesGroup();
+        const nameRow = this._optionalNameRow();
+        intro.add(nameRow);
+        this._setGroups([intro, this._createGroup(nameRow, server)]);
+        this._fillCreateForm(text);
+    }
+
+    // With `replacingWith`, the new group's server, the form replaces the
+    // current Sync Group.
+    _createGroup(nameRow, replacingWith = null) {
+        const replace = replacingWith !== null;
+        // Group descriptions are markup, and a server URL may hold an “&”.
+        const warning = server =>
+            GLib.markup_escape_text(replaceWarning(this._settings.server, server), -1);
         const group = new Adw.PreferencesGroup({
-            title: 'Create a Sync Group',
-            description: 'Enter the address of a Sync Server you run yourself, or one whose ' +
-                'operator gave you access.',
+            title: replace ? 'Replace your Sync Group' : 'Create a Sync Group',
+            description: replace
+                ? warning(replacingWith)
+                : 'Enter the address of a Sync Server you run yourself, or one whose ' +
+                    'operator gave you access. If you have an Enrollment Link, paste it instead.',
         });
-        const serverRow = new Adw.EntryRow({title: 'Sync Server URL', show_apply_button: true});
+        const serverRow = new Adw.EntryRow({
+            title: 'Sync Server URL or Enrollment Link',
+            show_apply_button: true,
+        });
         serverRow.input_purpose = Gtk.InputPurpose.URL;
         const infoRow = new Adw.ActionRow({title: 'Server', visible: false, use_markup: false});
         const tokenRow = new Adw.PasswordEntryRow({title: 'Enrollment Token', visible: false});
-        const createRow = buttonRow({title: 'Create Sync Group', sensitive: false});
-        createRow.add_css_class('suggested-action');
+        const createTitle = replace ? 'Replace Sync Group' : 'Create Sync Group';
+        const createRow = buttonRow({title: createTitle, sensitive: false});
+        createRow.add_css_class(replace ? 'destructive-action' : 'suggested-action');
         for (const row of [serverRow, infoRow, tokenRow, createRow])
             group.add(row);
+        const keepRow = replace ? buttonRow({title: 'Keep the current Sync Group'}) : null;
+        if (keepRow) {
+            keepRow.connect('activated', () => this.reload());
+            group.add(keepRow);
+        }
 
         let info = null;
+        let linked = null; // the pasted Enrollment Link behind both rows
         let checkSeq = 0;
         let busy = false;
         const update = () => {
@@ -281,8 +425,23 @@ export class MachineSyncPage {
             tokenRow.visible = field.visible;
             tokenRow.title = field.required ? 'Enrollment Token' : 'Enrollment Token (optional)';
             createRow.sensitive = !busy && canCreate({info, token: tokenRow.text});
+            if (keepRow)
+                keepRow.sensitive = !busy;
+        };
+        const cancelCheck = () => {
+            if (this._infoTimer)
+                GLib.source_remove(this._infoTimer);
+            this._infoTimer = 0;
         };
         const check = async () => {
+            const link = parseEnrollmentLink(serverRow.text);
+            if (link?.server) {
+                serverRow.text = link.server;
+                // That emitted `changed`; this pass already checks the server.
+                cancelCheck();
+                tokenRow.text = link.token;
+                linked = link;
+            }
             const server = serverRow.text.trim();
             const seq = ++checkSeq;
             info = null;
@@ -292,6 +451,14 @@ export class MachineSyncPage {
                 return;
             }
             infoRow.visible = true;
+            // Never passed on to the CLI: it may hold a Sync Group's key.
+            if (link?.reason) {
+                // The replace form has no Join group for a Pairing Link.
+                infoRow.subtitle = friendlyError(replace && link.reason === 'is_pairing_link'
+                    ? {reason: 'already_paired'} : link);
+                serverRow.add_css_class('error');
+                return;
+            }
             infoRow.subtitle = 'Asking the server…';
             const result = await this._run(infoArgs(server));
             if (!this._alive || seq !== checkSeq)
@@ -299,6 +466,8 @@ export class MachineSyncPage {
             if (result.ok) {
                 info = result.data;
                 infoRow.subtitle = serverSummary(info);
+                if (replace)
+                    group.description = warning(server);
                 serverRow.remove_css_class('error');
             } else {
                 infoRow.subtitle = friendlyError(result);
@@ -307,11 +476,16 @@ export class MachineSyncPage {
             update();
         };
         serverRow.connect('changed', () => {
+            // The link's token is for the link's server only.
+            if (linked && serverRow.text.trim() !== linked.server) {
+                if (tokenRow.text === linked.token)
+                    tokenRow.text = '';
+                linked = null;
+            }
             info = null;
             checkSeq++;
             update();
-            if (this._infoTimer)
-                GLib.source_remove(this._infoTimer);
+            cancelCheck();
             this._infoTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, INFO_DEBOUNCE_MS, () => {
                 this._infoTimer = 0;
                 check();
@@ -321,33 +495,53 @@ export class MachineSyncPage {
         serverRow.connect('apply', () => check());
         tokenRow.connect('changed', update);
 
-        createRow.connect('activated', async () => {
-            if (!info || busy)
-                return;
+        this._fillCreateForm = text => {
+            serverRow.text = text;
+            check();
+        };
+
+        const create = async () => {
             if (info.cleartextWarning && !await this._confirm('Use plain http://?',
                 cleartextWarning(info.host), 'Use http://'))
                 return;
             busy = true;
-            createRow.title = 'Creating…';
+            createRow.title = replace ? 'Replacing…' : 'Creating…';
             update();
-            const result = await this._run(createArgs({
+            const result = await runCreate((args, stdin) => this._run(args, stdin), {
                 server: serverRow.text,
                 token: tokenField(info).visible ? tokenRow.text : '',
                 name: nameRow.text,
+                replace,
                 allowCleartext: info.cleartextWarning,
-            }));
+            });
             if (!this._alive)
                 return;
-            busy = false;
-            createRow.title = 'Create Sync Group';
+            // Until the page has reloaded, a second click would replace the
+            // group that was just created.
+            busy = replace && result.ok;
+            createRow.title = createTitle;
             update();
             if (!result.ok) {
-                this._failed('Couldn’t create the Sync Group', result);
+                if (replace && !result.reason) {
+                    // The CLI may have died after it saved the new group.
+                    this._failed('Couldn’t replace the Sync Group', result);
+                    this.reload();
+                } else if (replace) {
+                    this._alert('Couldn’t replace the Sync Group',
+                        `${friendlyError(result)}\n\nThis Machine’s current Sync Group is unchanged.`);
+                } else {
+                    this._failed('Couldn’t create the Sync Group', result);
+                }
                 return;
             }
             this._toast(createdText(result.data));
-            this._showLink(result.data.pairingLink, 'Save your Pairing Link');
+            const saveDialog = this._showLink(result.data.pairingLink, 'Save your Pairing Link');
             this.reload();
+            await answered(saveDialog);
+        };
+        createRow.connect('activated', () => {
+            if (info && !busy)
+                this._holdLinks(create);
         });
         return group;
     }
@@ -383,7 +577,7 @@ export class MachineSyncPage {
             if (!result.ok && result.reason === 'cleartext_not_confirmed' && !allowCleartext) {
                 const host = cleartextHost(link) ?? 'the server';
                 if (await this._confirm('Use plain http://?', cleartextWarning(host), 'Use http://'))
-                    join(true);
+                    await join(true);
                 return;
             }
             if (!result.ok) {
@@ -397,11 +591,11 @@ export class MachineSyncPage {
         };
         joinRow.connect('activated', () => {
             if (!busy && linkRow.text.trim())
-                join(false);
+                this._holdLinks(() => join(false));
         });
         linkRow.connect('entry-activated', () => {
             if (!busy && linkRow.text.trim())
-                join(false);
+                this._holdLinks(() => join(false));
         });
         return group;
     }
@@ -431,6 +625,19 @@ export class MachineSyncPage {
             use_markup: false,
         });
         group.add(serverRow);
+
+        // Shown once the status the Other Machines group loads says the
+        // group ends soon or has ended.
+        const expiryRow = new Adw.ActionRow({visible: false, use_markup: false});
+        expiryRow.add_prefix(new Gtk.Image({icon_name: 'dialog-warning-symbolic'}));
+        group.add(expiryRow);
+        group._usagebarAttach = () => {
+            this._statusListeners.push(status => {
+                const notice = expiryNotice(status?.expiresAt);
+                expiryRow.title = notice ?? '';
+                expiryRow.visible = !!notice;
+            });
+        };
 
         const linkRow = new Adw.ActionRow({
             title: 'Pairing Link',
@@ -582,7 +789,8 @@ export class MachineSyncPage {
             refresh.sensitive = false;
             setRows([new Adw.ActionRow({title: 'Loading…'})]);
             const result = await this._run(statusArgs());
-            if (!this._alive)
+            // A late answer may be about a group the page no longer shows.
+            if (!this._alive || !this._groups.includes(group))
                 return;
             refresh.sensitive = true;
             if (!result.ok) {
@@ -595,15 +803,17 @@ export class MachineSyncPage {
             }
             for (const listener of this._statusListeners)
                 listener(result.data);
+            const stale = staleStatusNote(result.data);
+            const staleRows = stale ? [new Adw.ActionRow({...stale, use_markup: false})] : [];
             const machines = otherMachines(result.data);
             if (!machines.length) {
-                setRows([new Adw.ActionRow({
+                setRows([...staleRows, new Adw.ActionRow({
                     title: 'No other Machines yet',
                     subtitle: 'Join another Machine with the Pairing Link',
                 })]);
                 return;
             }
-            setRows(machines.map(machine => this._machineRow(machine, load)));
+            setRows([...staleRows, ...machines.map(machine => this._machineRow(machine, load))]);
         };
         refresh.connect('clicked', load);
         load();
@@ -732,7 +942,7 @@ export class MachineSyncPage {
         const group = new Adw.PreferencesGroup();
         const leaveRow = buttonRow({title: 'Leave Sync Group'});
         leaveRow.add_css_class('destructive-action');
-        leaveRow.connect('activated', async () => {
+        const leave = async () => {
             if (!await this._confirm('Leave the Sync Group?', LEAVE_WARNING, 'Leave'))
                 return;
             leaveRow.sensitive = false;
@@ -746,7 +956,8 @@ export class MachineSyncPage {
             }
             this._toast('This Machine left the Sync Group. Its Spend stays on the server.');
             this.reload();
-        });
+        };
+        leaveRow.connect('activated', () => this._holdLinks(leave));
         group.add(leaveRow);
         return group;
     }

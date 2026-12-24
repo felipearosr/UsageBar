@@ -8,7 +8,7 @@ public enum MachineSyncError: Error, Equatable, LocalizedError {
     case alreadyPaired
     case unsupportedServer
     case enrollmentTokenRequired
-    /// A `codexbar-sync+http://` link to a host that isn't loopback, used without the user's confirmation.
+    /// Plain `http://` to a host that isn't loopback, used without the user's confirmation.
     case cleartextNotConfirmed(host: String)
     /// The server answered with an error body (§6.8).
     case server(status: Int, code: String?, message: String?, retryAfter: TimeInterval?)
@@ -30,30 +30,30 @@ public enum MachineSyncError: Error, Equatable, LocalizedError {
     /// The timezone isn't an IANA identifier this system knows, or the start hour isn't 0-23.
     case invalidReportingDay
 
+    /// Describes the condition only. How to fix it depends on the surface, so each one adds its own hint by `reason`.
     public var errorDescription: String? {
         switch self {
         case .notPaired:
-            return "Machine Sync is off. Run `codexbar sync create --server <url>` first."
+            return "Machine Sync is off."
         case .alreadyPaired:
             return "This Machine already belongs to a Sync Group. Leave it before creating or joining another."
         case .unsupportedServer:
             return "This server doesn't speak Machine Sync protocol v1."
         case .enrollmentTokenRequired:
-            return "This server requires an Enrollment Token. Pass it with --token."
+            return "This server requires an Enrollment Token."
         case let .cleartextNotConfirmed(host):
-            return "This Sync Group would use plain http:// to \(host). Pass --yes to continue anyway."
+            return "This Sync Group would use plain http:// to \(host)."
         case let .network(details):
             return "Couldn't reach the Sync Server: \(details)"
         case let .invalidResponse(status):
             return "The Sync Server sent an unexpected response (HTTP \(status))."
         case let .machineNotFound(query):
-            return "No Machine in this Sync Group is called \"\(query)\". Run `codexbar sync status` to list them."
+            return "No Machine in this Sync Group is called \"\(query)\"."
         case let .ambiguousMachine(name, machineIDs):
             return "More than one Machine is called \"\(name)\". Use its Machine ID instead: "
                 + machineIDs.joined(separator: ", ") + "."
-        case let .isThisMachine(command):
-            return "That is this Machine. Run `codexbar sync \(command)` from another Machine, "
-                + "or `codexbar sync leave` to unpair this one."
+        case .isThisMachine:
+            return "That is this Machine."
         case .retiredConflict:
             return "Other Machines kept changing the retired list at the same time. Try again."
         case .unreadableRetiredBlob:
@@ -108,7 +108,7 @@ public enum MachineSyncError: Error, Equatable, LocalizedError {
     private static func text(forCode code: String?) -> String? {
         switch code {
         case "enrollment_required":
-            "This server requires an Enrollment Token. Pass it with --token."
+            "This server requires an Enrollment Token."
         case "enrollment_invalid":
             "The Enrollment Token isn't valid for this server. Check it and try again."
         case "enrollment_expired":

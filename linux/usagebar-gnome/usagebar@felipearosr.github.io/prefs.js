@@ -35,10 +35,11 @@ import {PROVIDER_META} from './providermeta.js';
 import {moveProviderOrder, resolveProviderOrder} from './renderstate.js';
 import {scopeOf, setScope} from './statusscopes.js';
 import {INSTALL_URL} from './onboarding.js';
+import {takeEnrollmentLink} from './enrollmentbus.js';
 import {MachineSyncPage} from './syncpage.js';
-import {CLI_WITHOUT_SYNC, settingsArgs, syncVerb} from './syncprefs.js';
+import {readFeatureStates} from './syncprefs.js';
 import {featureState, supportSummary} from './clicompat.js';
-import {providersVerb, readCliVersion, setEnabledVerb, usageVerb} from './cli.js';
+import {providersVerb, readCliInfo, setEnabledVerb, usageVerb} from './cli.js';
 import {createCliRunner} from './cliprocess.js';
 import {FRESH_MS, feedOriginLabel, forwardSnippet} from './statuslinefeed.js';
 import {
@@ -84,19 +85,18 @@ function cliRow(cli) {
             row.subtitle = `${binary} · ${version} · ${features}`;
     };
     show();
-    readCliVersion(cli).then(found => {
-        if (found)
-            version = `version ${found}`;
+    (async () => {
+        const info = await readCliInfo(cli);
+        if (info.version)
+            version = `version ${info.version}`;
         show();
-    });
-    // No capability report from the CLI yet: a CLI without `codexbar sync`
-    // answers this local settings read with "Unknown command".
-    cli.run(syncVerb(settingsArgs())).then(result => {
-        const probe = result.ok ? true : result.reason === CLI_WITHOUT_SYNC ? false : null;
-        features = probe === null ? 'couldn’t check Machine Sync'
-            : supportSummary({machineSync: featureState('machineSync', {probe})});
+        const states = await readFeatureStates(cli, info);
+        // Nothing asks again, so what is unknown now stays unknown.
+        features = Object.values(states).some(s => s.state === 'unknown')
+            ? 'couldn’t check which features it has'
+            : supportSummary(states, {version: info.report?.version});
         show();
-    });
+    })().catch(logError);
     return row;
 }
 
@@ -892,7 +892,8 @@ export default class UsageBarPreferences extends ExtensionPreferences {
         const quota = new Adw.PreferencesGroup({
             title: 'Quota warnings',
             description: 'Notify when a rate window crosses a threshold, ' +
-                'once per threshold per reset cycle.',
+                'once per threshold per reset cycle. Also notifies 3 days and 1 day before ' +
+                'Machine Sync ends, if your Sync Group expires.',
         });
         const enabledRow = new Adw.SwitchRow({title: 'Notify on high usage'});
         settings.bind('notify-enabled', enabledRow, 'active', Gio.SettingsBindFlags.DEFAULT);
@@ -940,13 +941,15 @@ export default class UsageBarPreferences extends ExtensionPreferences {
         window.add(page);
 
         // --- Machine Sync ---
-        const syncPage = new MachineSyncPage(window, cli, settings).page;
+        const machineSync = new MachineSyncPage(window, cli, settings);
+        const syncPage = machineSync.page;
         window.add(syncPage);
-        // The popover asks for a page by setting `prefs-page`: "Sync settings…"
-        // opens Machine Sync, a rate-limited Claude card's "Set up…" opens
-        // Providers scrolled to the open feed row. The window may already be
-        // open (openPreferences then only raises it), so a later request is
-        // honoured too.
+        // The extension asks for a page by setting `prefs-page`: "Sync
+        // settings…" opens Machine Sync, an Enrollment Link clicked in a
+        // browser opens it with that link, a rate-limited Claude card's
+        // "Set up…" opens Providers scrolled to the open feed row. The window
+        // may already be open (openPreferences then only raises it), so a
+        // later request is honoured too.
         let claudeFeedRow = null;
         let feedRequested = false; // kept until the feed row exists
         const showRequestedFeed = () => {
@@ -956,14 +959,22 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             claudeFeedRow.expanded = true;
             revealRow(claudeFeedRow);
         };
+        const openEnrollmentLink = () => takeEnrollmentLink().then(link => {
+            if (!link)
+                return;
+            window.present(); // the browser may cover a window already open
+            machineSync.openLink(link);
+        }).catch(e => console.warn(`UsageBar: couldn’t get the opened Enrollment Link: ${e.message}`));
         const showRequestedPage = () => {
             const requested = settings.get_string('prefs-page');
             if (!requested)
                 return;
             settings.set_string('prefs-page', '');
-            if (requested === 'sync') {
+            if (requested === 'sync' || requested === 'sync-link') {
                 feedRequested = false;
                 window.set_visible_page(syncPage);
+                if (requested === 'sync-link')
+                    openEnrollmentLink();
             } else if (requested === 'claude-feed') {
                 window.set_visible_page(page);
                 feedRequested = true;

@@ -12,8 +12,6 @@ struct ProviderErrorPayload: Encodable, Sendable {
     let code: Int32
     let message: String
     let kind: CLIErrorKind?
-    /// Stable name for the failure where the command has one (Machine Sync: `machine_limit`, `enrollment_expired`,
-    /// ...), so callers can explain it without matching on `message`.
     var reason: String?
 }
 
@@ -29,12 +27,7 @@ extension CodexBarCLI {
         ProviderErrorPayload(code: code.rawValue, message: message, kind: kind)
     }
 
-    static func makeCLIErrorProviderPayload(
-        message: String,
-        code: ExitCode,
-        kind: CLIErrorKind,
-        reason: String? = nil) -> ProviderPayload
-    {
+    static func makeCLIErrorProviderPayload(message: String, code: ExitCode, kind: CLIErrorKind) -> ProviderPayload {
         ProviderPayload(
             providerID: "cli",
             account: nil,
@@ -45,17 +38,16 @@ extension CodexBarCLI {
             credits: nil,
             antigravityPlanInfo: nil,
             openaiDashboard: nil,
-            error: ProviderErrorPayload(code: code.rawValue, message: message, kind: kind, reason: reason))
+            error: ProviderErrorPayload(code: code.rawValue, message: message, kind: kind))
     }
 
     static func makeCLIErrorPayload(
         message: String,
         code: ExitCode,
         kind: CLIErrorKind,
-        reason: String? = nil,
         pretty: Bool) -> String?
     {
-        let payload = self.makeCLIErrorProviderPayload(message: message, code: code, kind: kind, reason: reason)
+        let payload = self.makeCLIErrorProviderPayload(message: message, code: code, kind: kind)
         return self.encodeJSON([payload], pretty: pretty)
     }
 
@@ -114,13 +106,12 @@ extension CodexBarCLI {
         code: ExitCode,
         message: String? = nil,
         output: CLIOutputPreferences? = nil,
-        kind: CLIErrorKind = .runtime,
-        reason: String? = nil) -> Never
+        kind: CLIErrorKind = .runtime) -> Never
     {
         if self.shouldPrintExitError(code: code, message: message) {
             if let output, output.usesJSONOutput {
                 self.printProviderPayloads(
-                    [self.makeCLIErrorProviderPayload(message: message ?? "", code: code, kind: kind, reason: reason)],
+                    [self.makeCLIErrorProviderPayload(message: message ?? "", code: code, kind: kind)],
                     output: output)
             } else if let message {
                 self.writeStderr("\(message)\n")

@@ -34,7 +34,11 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     private var _afterPut: [String: () -> Void] = [:]
     var enrollment = "none"
     var protocols = [1]
+    /// Runs when a request arrives, before it is answered.
+    var onRequest: (() throws -> Void)?
     var retentionDays: Int? = 400
+    /// `limits.expiresAt`; `nil` is sent as `null`.
+    var expiresAt: String?
     /// Misbehave: answer every `changes` with `hasMore: true` and the cursor that was sent.
     var stuckCursor = false
     /// Server clock: Last Seen is the receive time of a Machine's latest PUT (§6.4).
@@ -133,6 +137,7 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try self.onRequest?()
         let (failure, networkFailure) = self.lock.withLock { () -> (Failure?, Bool) in
             self._requests.append(request)
             if self._networkFailures > 0 {
@@ -204,7 +209,11 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     }
 
     private var limits: [String: Any] {
-        ["maxMachines": 10, "retentionDays": self.retentionDays as Any, "expiresAt": NSNull()]
+        [
+            "maxMachines": 10,
+            "retentionDays": self.retentionDays as Any? ?? NSNull(),
+            "expiresAt": self.expiresAt as Any? ?? NSNull(),
+        ]
     }
 
     private func changes(_ request: URLRequest) throws -> (Data, URLResponse) {
@@ -352,18 +361,23 @@ struct MachineSyncTestContext {
     }
 
     @discardableResult
-    func create(token: String? = nil) async throws -> MachineSyncCreateResult {
+    func create(
+        serverURL: String = "https://sync.example.com/base",
+        token: String? = nil,
+        allowCleartext: Bool = false) async throws -> MachineSyncCreateResult
+    {
         try await MachineSyncGroupCreator.create(
-            serverURL: "https://sync.example.com/base",
+            serverURL: serverURL,
             enrollmentToken: token,
             displayName: nil,
+            allowCleartext: allowCleartext,
             environment: self.environment)
     }
 
     @discardableResult
     func pair(_ link: String, allowCleartext: Bool = false) async throws -> MachineSyncPairResult {
         try await MachineSyncPairer.pair(
-            pairingLink: link,
+            link: MachineSyncPairingLink(parsing: link),
             displayName: nil,
             allowCleartext: allowCleartext,
             environment: self.environment)

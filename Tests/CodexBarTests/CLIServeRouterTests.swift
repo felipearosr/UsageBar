@@ -141,12 +141,7 @@ struct CLIServeRouterTests {
             try CLIServeRouter.route(
                 method: "GET",
                 path: "/cost",
-                queryItems: ["provider": "codex"]) == .cost(provider: "codex", days: nil))
-        #expect(
-            try CLIServeRouter.route(
-                method: "GET",
-                path: "/cost",
-                queryItems: ["provider": "codex", "days": "90"]) == .cost(provider: "codex", days: 90))
+                queryItems: ["provider": "codex"]) == .cost(provider: "codex"))
         #expect(
             try CLIServeRouter.route(
                 method: "GET",

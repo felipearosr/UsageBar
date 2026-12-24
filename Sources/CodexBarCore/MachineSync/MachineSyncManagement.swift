@@ -27,7 +27,7 @@ public enum MachineSyncManager {
 
     /// This Machine's Pairing Link. Throws `notPaired` when it doesn't belong to a Sync Group.
     public static func pairingLink(environment: MachineSyncEnvironment) throws -> MachineSyncPairingLink {
-        try self.paired(environment).link
+        try MachineSyncSession.open(environment: environment).link
     }
 
     // MARK: Rename
@@ -66,7 +66,7 @@ public enum MachineSyncManager {
     public static func findMachine(_ query: String, environment: MachineSyncEnvironment) async throws
         -> MachineSyncMachineRef
     {
-        let settings = try self.paired(environment).settings
+        let settings = try MachineSyncSession.open(environment: environment).settings
         let cache = try await MachineSyncReader.refresh(environment: environment).cache
         return try self.resolve(query, in: cache, thisMachineID: settings.machineID)
     }
@@ -103,40 +103,32 @@ public enum MachineSyncManager {
     /// It is read back afterwards and retried if another writer replaced it.
     @discardableResult
     public static func retire(machineID: String, environment: MachineSyncEnvironment) async throws -> Date {
-        let paired = try self.paired(environment)
+        let session = try MachineSyncSession.open(environment: environment)
         let retiredAt = environment.now()
         let retiredAtText = ISO8601DateFormatter().string(from: retiredAt)
         let address = MachineSyncBlobAddress(
-            groupID: paired.keys.groupIDBase64URL,
+            groupID: session.keys.groupIDBase64URL,
             machineID: MachineSyncMachineID.group,
-            name: "retired")
+            name: MachineSyncBlobName.retired)
 
         var verifyingCreate = false
         for _ in 0..<Self.maxRetireAttempts {
-            let current = try await paired.client.getBlob(at: address, keys: paired.keys)
-            var blob = try current.map { try self.decodeRetired($0.envelope, keys: paired.keys, address: address) }
-                ?? ["v": 1, "machines": [String: Any]()]
-            var machines = blob["machines"] as? [String: Any] ?? [:]
-            if verifyingCreate, let entry = machines[machineID] as? [String: Any],
-               entry["retiredAt"] as? String == retiredAtText
-            {
+            let current = try await session.client.getBlob(at: address, keys: session.keys)
+            var blob = try current.map { try self.decodeRetired($0.envelope, keys: session.keys, address: address) }
+                ?? MachineSyncRetiredBlob()
+            if verifyingCreate, blob.machines[machineID]?.retiredAt == retiredAtText {
                 return retiredAt
             }
 
-            // Keep any fields this version doesn't know about (§11).
-            var entry = machines[machineID] as? [String: Any] ?? [:]
-            entry["retiredAt"] = retiredAtText
-            machines[machineID] = entry
-            blob["machines"] = machines
-            let plaintext = try JSONSerialization.data(
-                withJSONObject: blob,
-                options: [.sortedKeys, .withoutEscapingSlashes])
-            let envelope = try MachineSyncEnvelope.seal(plaintext, encKey: paired.keys.encKey, address: address)
+            // Updates an existing entry in place, which keeps the fields this version doesn't know about.
+            blob.machines[machineID, default: .init(retiredAt: retiredAtText)].retiredAt = retiredAtText
+            let plaintext = try MachineSyncJSON.encode(blob)
+            let envelope = try MachineSyncEnvelope.seal(plaintext, encKey: session.keys.encKey, address: address)
             do {
-                try await paired.client.putBlob(
+                try await session.client.putBlob(
                     envelope,
                     at: address,
-                    keys: paired.keys,
+                    keys: session.keys,
                     ifMatch: current.map { $0.etag ?? "*" })
             } catch let MachineSyncError.server(status, _, _, _) where status == 412 {
                 verifyingCreate = false
@@ -148,26 +140,26 @@ public enum MachineSyncManager {
         throw MachineSyncError.retiredConflict
     }
 
-    /// The `retired` blob as a JSON object. Refuses to go on with a blob it can't read or a newer `v`, since
+    /// Decodes the `retired` blob. Refuses to go on with a blob it can't read or a newer `v`, since
     /// rewriting it would drop the entries it holds.
     private static func decodeRetired(
         _ envelope: Data,
         keys: MachineSyncKeys,
-        address: MachineSyncBlobAddress) throws -> [String: Any]
+        address: MachineSyncBlobAddress) throws -> MachineSyncRetiredBlob
     {
         guard let plaintext = try? MachineSyncEnvelope.open(envelope, encKey: keys.encKey, address: address),
-              let object = try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any],
-              object["v"] as? Int == 1
+              let blob = try? JSONDecoder().decode(MachineSyncRetiredBlob.self, from: plaintext),
+              blob.v == 1
         else { throw MachineSyncError.unreadableRetiredBlob }
-        return object
+        return blob
     }
 
     // MARK: Forget
 
     /// Deletes a Machine and all its blobs from the server (§6.7), then drops it from the local cache.
     public static func forget(machineID: String, environment: MachineSyncEnvironment) async throws {
-        let paired = try self.paired(environment)
-        try await paired.client.deleteMachine(machineID, keys: paired.keys)
+        let session = try MachineSyncSession.open(environment: environment)
+        try await session.client.deleteMachine(machineID, keys: session.keys)
         // The server has already forgotten it; a failed re-read only leaves the cache stale until the next one.
         _ = try? await MachineSyncReader.refresh(environment: environment)
     }
@@ -178,9 +170,7 @@ public enum MachineSyncManager {
     /// and the Machine ID and display name are kept, so pairing again restores the same Machine.
     @discardableResult
     public static func leave(environment: MachineSyncEnvironment) throws -> MachineSyncSettings {
-        guard var settings = try environment.store.loadSettings(), settings.pairingLink != nil else {
-            throw MachineSyncError.notPaired
-        }
+        var settings = try MachineSyncSession.pairedSettings(environment: environment)
         guard let lock = try MachineSyncPushLock.acquire(at: environment.store.lockURL) else {
             throw MachineSyncError.pushInProgress
         }
@@ -194,26 +184,5 @@ public enum MachineSyncManager {
             try FileManager.default.removeItem(at: url)
         }
         return settings
-    }
-
-    // MARK: Helpers
-
-    private struct Paired {
-        let settings: MachineSyncSettings
-        let link: MachineSyncPairingLink
-        let keys: MachineSyncKeys
-        let client: MachineSyncClient
-    }
-
-    private static func paired(_ environment: MachineSyncEnvironment) throws -> Paired {
-        guard let settings = try environment.store.loadSettings(), let rawLink = settings.pairingLink else {
-            throw MachineSyncError.notPaired
-        }
-        let link = try MachineSyncPairingLink(parsing: rawLink)
-        return Paired(
-            settings: settings,
-            link: link,
-            keys: link.keys,
-            client: MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport))
     }
 }

@@ -67,11 +67,28 @@ struct MachineSyncProtocolVectorTests {
             let invalid: [Invalid]
         }
 
+        struct EnrollmentLinks: Decodable {
+            struct Valid: Decodable {
+                struct Result: Decodable {
+                    let baseURL: String
+                    let token: String
+                }
+
+                let description: String
+                let link: String
+                let result: Result
+            }
+
+            let valid: [Valid]
+            let invalid: [Links.Invalid]
+        }
+
         let rootKey: RootKey
         let keys: Keys
         let envelopes: [Envelope]
         let tamperedEnvelopes: [Tampered]
         let pairingLinks: Links
+        let enrollmentLinks: EnrollmentLinks
     }
 
     private static let vectors: Vectors = {
@@ -157,6 +174,39 @@ struct MachineSyncProtocolVectorTests {
         #expect(String(decoding: opened, as: UTF8.self) == vector.plaintext)
     }
 
+    @Test(arguments: Self.vectors.envelopes.filter { $0.name == MachineSyncBlobName.retired }.map(\.description))
+    func `the retired blob round-trips through its type`(description: String) throws {
+        let vector = try #require(Self.vectors.envelopes.first { $0.description == description })
+        let plaintext = Data(vector.plaintext.utf8)
+        let blob = try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: plaintext)
+        #expect(blob.v == 1)
+        #expect(blob.machines["sLGys7S1tre4ubq7vL2-vw"]?.retiredAt == "2026-09-01T10:00:00Z")
+
+        // The vector's key order is the reference writer's; ours is sorted, so compare both in sorted order.
+        let sorted = try JSONSerialization.data(
+            withJSONObject: JSONSerialization.jsonObject(with: plaintext),
+            options: [.sortedKeys, .withoutEscapingSlashes])
+        let encoded = try MachineSyncJSON.encode(blob)
+        #expect(String(bytes: encoded, encoding: .utf8) == String(bytes: sorted, encoding: .utf8))
+        #expect(try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: encoded) == blob)
+    }
+
+    @Test
+    func `the retired blob keeps large unknown integers exact`() throws {
+        let json = #"{"machines":{},"past53":9007199254740993,"pastInt64":18446744073709551615,"v":1}"#
+        let blob = try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: Data(json.utf8))
+        #expect(try String(bytes: MachineSyncJSON.encode(blob), encoding: .utf8) == json)
+    }
+
+    @Test
+    func `the day name parser inverts the blob name`() {
+        let date = MachineSyncTestContext.utc(2026, 9, 3, 23)
+        #expect(MachineSyncDay.utcDate(fromBlobName: MachineSyncDay.blobName(for: date)) == "2026-09-03")
+        for name in ["profile", "retired", "day-", "day-2026-9-3", "day-2026-09-03x", "2026-09-03", "day-2026/09/03"] {
+            #expect(MachineSyncDay.utcDate(fromBlobName: name) == nil, "\(name)")
+        }
+    }
+
     @Test(arguments: Self.vectors.tamperedEnvelopes.map(\.description))
     func `tampered envelopes fail to open`(description: String) throws {
         let vector = try #require(Self.vectors.tamperedEnvelopes.first { $0.description == description })
@@ -198,6 +248,31 @@ struct MachineSyncProtocolVectorTests {
         default: .invalidRootKey
         }
         #expect(throws: expected) { try MachineSyncPairingLink(parsing: vector.link) }
+    }
+
+    @Test(arguments: Self.vectors.enrollmentLinks.valid.map(\.description))
+    func `valid enrollment links parse as listed`(description: String) throws {
+        let vector = try #require(Self.vectors.enrollmentLinks.valid.first { $0.description == description })
+        let link = try MachineSyncEnrollmentLink(parsing: vector.link)
+        #expect(link.serverURL == vector.result.baseURL)
+        #expect(link.token == vector.result.token)
+    }
+
+    @Test(arguments: Self.vectors.enrollmentLinks.invalid.map(\.description))
+    func `invalid enrollment links are rejected for the listed reason`(description: String) throws {
+        let vector = try #require(Self.vectors.enrollmentLinks.invalid.first { $0.description == description })
+        let error = try #require(throws: (any Error).self) { try MachineSyncEnrollmentLink(parsing: vector.link) }
+        switch vector.error {
+        case "unsupported_scheme": #expect(error as? MachineSyncEnrollmentLinkError == .unsupportedScheme)
+        case "is_pairing_link": #expect(error as? MachineSyncEnrollmentLinkError == .pairingLink)
+        case "missing_token": #expect(error as? MachineSyncEnrollmentLinkError == .missingToken)
+        case "invalid_token": #expect(error as? MachineSyncEnrollmentLinkError == .invalidToken)
+        case "unexpected_query": #expect(error as? MachineSyncPairingLinkError == .unexpectedQuery)
+        case "missing_host": #expect(error as? MachineSyncPairingLinkError == .missingHost)
+        case "invalid_host": #expect(error as? MachineSyncPairingLinkError == .invalidHost)
+        case "invalid_port": #expect(error as? MachineSyncPairingLinkError == .invalidPort)
+        default: Issue.record("Unknown error code \(vector.error)")
+        }
     }
 
     @Test

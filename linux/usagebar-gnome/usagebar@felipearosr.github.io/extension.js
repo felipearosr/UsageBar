@@ -29,6 +29,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {notificationTitle, planNotifications} from './notify.js';
+import {planExpiryNotification} from './syncexpiry.js';
 import {
     ACCOUNT_ROWS_CAPABILITY,
     accountsRenderKey,
@@ -46,10 +47,14 @@ import {
     extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, resetSecs, windowLabel, windowsOf, worstPercent,
     worstWindow,
 } from './payload.js';
+import {limitedArgv} from './servelimit.js';
 import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
 import {ReportGate} from './reportgate.js';
+import {SyncMonitor} from './syncmonitor.js';
+import {FakeServe} from './fakeserve.js';
+import {EnrollmentLinkService} from './enrollmentbus.js';
 import {PANEL_POSITIONS, panelPlacement} from './panelposition.js';
 import {PROVIDER_META} from './providermeta.js';
 import {
@@ -92,10 +97,9 @@ import {
     costScopeLabel,
     costScopeOptions,
     costSyncNotice,
+    freshExpiresAt,
     machineDetailView,
     machinesView,
-    nextPushDelaySecs,
-    planSyncTick,
     scopedCostReports,
     scopedProviderKpis,
     scopeControlMode,
@@ -121,8 +125,7 @@ import {
     logoPackVersion,
 } from './logoinstall.js';
 import {providersVerb, readCliVersion, setEnabledVerb, withClaudeOAuth} from './cli.js';
-import {createCliRunner, findBinary} from './cliprocess.js';
-import {featureState, syncProbeFromHttpStatus} from './clicompat.js';
+import {createCliRunner} from './cliprocess.js';
 import {
     REPLACES_CURRENT_NOTE,
     actionErrorText,
@@ -1378,6 +1381,15 @@ class UsageBarIndicator extends PanelMenu.Button {
         this._statusItem.visible = false;
         this.menu.addMenuItem(this._statusItem);
 
+        // The Sync Group's expiry, on every view and with any number of
+        // Machines: the machine picker above needs two.
+        this._noticeItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._noticeLabel = new St.Label({style_class: 'usagebar-banner', x_expand: true});
+        this._noticeLabel.clutter_text.line_wrap = true;
+        this._noticeItem.add_child(this._noticeLabel);
+        this._noticeItem.visible = false;
+        this.menu.addMenuItem(this._noticeItem);
+
         const detailItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
         detailItem.add_style_class_name('usagebar-detail-item');
         this._detailBox = new St.BoxLayout({vertical: true, x_expand: true});
@@ -1741,6 +1753,12 @@ class UsageBarIndicator extends PanelMenu.Button {
         this._linksSeparator.visible = links.length > 0;
     }
 
+    // One line under the header, or null for none.
+    setNotice(text) {
+        this._noticeLabel.text = text ? `⚠ ${text}` : '';
+        this._noticeItem.visible = !!text;
+    }
+
     setTabs(visible, selected) {
         this._tabItem.visible = visible;
         for (const [name, button] of this._tabButtons) {
@@ -1788,27 +1806,8 @@ export default class UsageBarExtension extends Extension {
         this._costInFlight = false;
         this._status = {};
         this._view = 'providers';
-        this._sync = {
-            payload: null,       // last good GET /sync/status answer
-            paired: false,
-            fetchError: null,    // serve itself didn't answer
-            nextPushAt: 0,
-            pushInFlight: false,
-            readInFlight: false,
-            lastReadAt: 0,
-            pushError: null,
-            // Does this serve have Machine Sync? Its /health capability
-            // report decides; without one, GET /sync/status answering 404
-            // means no. Reset whenever serve (re)starts.
-            report: null,
-            reportChecked: false,
-            reportInFlight: false,
-            // The first /usage after serve starts waits for /health
-            // (reportgate.js).
-            reportGate: new ReportGate(),
-            probe: null,
-            requests: 0,         // /sync/* requests sent, for the UI smoke
-        };
+        // The first /usage after serve starts waits for /health (reportgate.js).
+        this._reportGate = new ReportGate();
         this._machinesRenderKey = null;
         this._lastFetchAt = 0;
         this._fetchId = 0;
@@ -1833,15 +1832,15 @@ export default class UsageBarExtension extends Extension {
         // sessions, so a slow status page never holds up a serve request.
         const serveTransport = new HttpTransport(REQUEST_TIMEOUT_SECS + 10);
         this._serveTransport = serveTransport;
-        this._serve = new ServeClient({
+        this._connectServe(new ServeClient({
             transport: (request, cb) => serveTransport.send(request, cb),
             port: () => this._supervisor?.port,
-        });
+        }));
         const statusTransport = new HttpTransport(REQUEST_TIMEOUT_SECS + 10);
         this._statusTransport = statusTransport;
         this._statusPages = new StatusPages((request, cb) => statusTransport.send(request, cb));
         this._cancellable = new Gio.Cancellable();
-        this._cli = createCliRunner({find: () => this._smokeNoCli ? null : findBinary()});
+        this._cli = createCliRunner();
         this._renderScheduler = new RenderScheduler(
             callback => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 callback();
@@ -1966,7 +1965,7 @@ export default class UsageBarExtension extends Extension {
         });
         this._indicator._tabButtons.get('machines').connect('clicked', () => {
             this._view = 'machines';
-            this._syncTick();
+            this._sync?.tick();
             this._render();
         });
         this._indicator._aboutItem.connect('activate', () => this._showAbout());
@@ -1999,7 +1998,7 @@ export default class UsageBarExtension extends Extension {
                 this._scopeOpen = false;
                 this._view = 'providers';
                 this._checkForCli();
-                this._syncTick();
+                this._sync?.tick();
                 if (this._settings.get_boolean('refresh-on-open'))
                     this._fetchUsage();
                 this._fetchCost();
@@ -2010,13 +2009,15 @@ export default class UsageBarExtension extends Extension {
         const {box, index} = panelPlacement(this._settings.get_string('panel-position'));
         Main.panel.addToStatusArea(this.uuid, this._indicator, index, box);
 
+        // prefs.js takes the link itself: `prefs-page` is a file on disk.
+        this._enrollmentLinks = new EnrollmentLinkService({
+            onOpened: () => this._openPrefsPage('sync-link'),
+            onActivate: () => this.openPreferences(),
+        });
+
         const uiSmokeResult = GLib.getenv('USAGEBAR_UI_SMOKE_RESULT');
         if (uiSmokeResult)
             this._scheduleUISmoke(uiSmokeResult);
-        // Test-only: the UI smoke can force the missing-CLI state on a machine
-        // that has a CLI. Ignored outside a smoke run.
-        this._smokeNoCli = Boolean(uiSmokeResult) &&
-            GLib.getenv('USAGEBAR_UI_SMOKE_NO_CLI') === '1';
         // Test-only: a stand-in for xdg-terminal-exec, so the UI smoke runs
         // the add helper without opening a real terminal. Smoke runs only.
         this._smokeTerminal = uiSmokeResult ? GLib.getenv('USAGEBAR_UI_SMOKE_TERMINAL') : null;
@@ -2035,7 +2036,7 @@ export default class UsageBarExtension extends Extension {
         this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, TICK_SECS, () => {
             if (this._indicator?.menu.isOpen) {
                 // Keeps the Machines tab on the push cadence while it is open.
-                this._syncTick();
+                this._sync?.tick();
                 this._render();
             }
             return GLib.SOURCE_CONTINUE;
@@ -2122,7 +2123,9 @@ export default class UsageBarExtension extends Extension {
                     this._indicator.setStatus(status);
                 if (port) {
                     // A restarted serve may be a different CLI: ask again.
-                    this._resetSyncSupport();
+                    this._sync.reset();
+                    this._reportGate.reset();
+                    this._clearReportGateTimers();
                     this._scheduleFetch(2);
                 }
             }, {
@@ -2153,7 +2156,7 @@ export default class UsageBarExtension extends Extension {
                     });
                     for (const [key, value] of Object.entries(env))
                         launcher.setenv(key, value, true);
-                    const proc = launcher.spawnv(argv);
+                    const proc = launcher.spawnv(limitedArgv(argv));
                     return {
                         wait: cb => proc.wait_async(null, (p, res) => {
                             try {
@@ -2204,6 +2207,8 @@ export default class UsageBarExtension extends Extension {
             this._settings.disconnect(this._settingsChangedId);
             this._settingsChangedId = 0;
         }
+        this._enrollmentLinks?.destroy();
+        this._enrollmentLinks = null;
         this._aboutDialog?.destroy();
         this._aboutDialog = null;
         this._issuesDialog?.destroy();
@@ -2234,7 +2239,6 @@ export default class UsageBarExtension extends Extension {
             this._cliCheckId = 0;
         }
         this._cliMissing = false;
-        this._smokeNoCli = false;
         if (this._restartDebounceId) {
             GLib.source_remove(this._restartDebounceId);
             this._restartDebounceId = 0;
@@ -2424,16 +2428,31 @@ export default class UsageBarExtension extends Extension {
 
     // ----- Machine Sync -----
     //
-    // Serve does the work: POST /sync/push runs one push cycle (§8.1) and
-    // GET /sync/status answers from its decrypted cache, pulling new blobs
-    // first when asked with ?refresh=1. The cheap cache read on every tick
-    // is how the popover learns whether this Machine is paired at all.
+    // syncmonitor.js holds the state and decides what to ask serve; the views
+    // read it from `_sync`.
 
-    // 'available', 'needs-upgrade' or 'unknown' (serve hasn't answered yet).
-    _syncSupport() {
-        const sync = this._sync;
-        return sync ? featureState('machineSync', {report: sync.report, probe: sync.probe}).state
-            : 'unknown';
+    // The serve client every request goes through, and the Machine Sync state
+    // read through it. The UI smoke connects its own (fakeserve.js).
+    _connectServe(serve) {
+        let sync = null;
+        const current = act => (...args) => {
+            if (this._sync === sync)
+                act(...args);
+        };
+        sync = new SyncMonitor({
+            serve,
+            tabVisible: () => this._machinesTabVisible(),
+            onHealth: current(ok => this._healthAnswered(ok)),
+            onChange: current(() => {
+                this._maybeNotifySyncExpiry();
+                this._requestRender();
+            }),
+            onCatalog: current(() => this._publishModelCatalog()),
+            onPushError: current(message =>
+                console.warn(`usagebar: machine sync push failed: ${message}`)),
+        });
+        this._serve = serve;
+        this._sync = sync;
     }
 
     // Does this serve answer /usage?accounts=all? Only its /health capability
@@ -2442,48 +2461,33 @@ export default class UsageBarExtension extends Extension {
         return !!this._sync?.report?.capabilities.has(ACCOUNT_ROWS_CAPABILITY);
     }
 
-    // Serve (re)started: ask /health again. The last report stays in use
-    // until the new one arrives, so a restart doesn't flip the cards.
-    _resetSyncSupport() {
-        const sync = this._sync;
-        if (!sync)
-            return;
-        sync.reportChecked = false;
-        sync.probe = null;
-        sync.reportGate.reset();
-        this._clearReportGateTimers();
-    }
-
     // /usage goes through the report gate only while no capability report
     // is known at all, so the first poll asks for the right rows once
     // instead of plain rows now and account rows a moment later.
     _usageGated() {
         const sync = this._sync;
-        return !!sync && !sync.reportChecked && !sync.report && !sync.reportGate.released &&
-            !this._syncFixture && !!this._supervisor?.port;
+        return !!sync && !sync.reportChecked && !sync.report && !this._reportGate.released &&
+            this._serve.running;
     }
 
     // Runs the report gate's actions (reportgate.js).
-    _runReportGate(sync, actions) {
+    _runReportGate(actions) {
         for (const action of actions) {
-            if (this._sync !== sync)
-                return;
             switch (action.type) {
             case 'health':
-                if (!sync.reportInFlight)
-                    this._fetchCapabilities();
+                this._sync.fetchReport();
                 break;
             case 'window':
                 this._reportWindowId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, action.ms, () => {
                     this._reportWindowId = 0;
-                    this._runReportGate(sync, sync.reportGate.windowClosed(Date.now()));
+                    this._runReportGate(this._reportGate.windowClosed(Date.now()));
                     return GLib.SOURCE_REMOVE;
                 });
                 break;
             case 'retry':
                 this._reportRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, action.ms, () => {
                     this._reportRetryId = 0;
-                    this._runReportGate(sync, sync.reportGate.retryDue(Date.now()));
+                    this._runReportGate(this._reportGate.retryDue(Date.now()));
                     return GLib.SOURCE_REMOVE;
                 });
                 break;
@@ -2506,50 +2510,17 @@ export default class UsageBarExtension extends Extension {
         }
     }
 
-    // Upstream's CLI has no Machine Sync: drop the tab and stop asking.
-    _markSyncUnsupported() {
-        const sync = this._sync;
-        sync.paired = false;
-        sync.payload = null;
-        sync.fetchError = null;
-        sync.nextPushAt = 0;
-        sync.lastReadAt = 0;
-        this._requestRender();
-    }
-
-    // serve's /health; once it carries a capability report, that decides.
-    _fetchCapabilities() {
-        const sync = this._sync;
-        sync.reportInFlight = true;
-        this._serve.health((report, error) => {
-            if (this._sync !== sync)
-                return;
-            sync.reportInFlight = false;
-            if (error) {
-                // Serve not listening yet: a waiting /usage keeps waiting and
-                // the gate retries; otherwise the next tick asks again.
-                this._runReportGate(sync, sync.reportGate.healthResult(false, Date.now()));
-                return;
-            }
-            sync.reportChecked = true;
-            sync.report = report;
-            if (wantsKinds(sync.report?.capabilities))
-                this._fetchAccountKinds();
-            this._runReportGate(sync, sync.reportGate.healthResult(true, Date.now()));
-            // The report landed after a plain /usage went out (the gate's
-            // window closed first): ask for account rows now, not at the next
-            // poll.
-            if (this._accountRowsSupported() && !this._usageAccountRows && !this._fetchInFlight)
-                this._fetchUsage();
-            if (this._syncSupport() === 'needs-upgrade')
-                this._markSyncUnsupported();
-            else
-                this._syncTick();
-        });
-    }
-
-    _syncPayload() {
-        return this._syncSupport() === 'needs-upgrade' ? null : this._sync?.payload;
+    // /health answered (ok) or failed; a report it carried is in `_sync`.
+    _healthAnswered(ok) {
+        if (ok && wantsKinds(this._accountCapabilities()))
+            this._fetchAccountKinds();
+        // After a failure (serve not listening yet) a waiting /usage keeps
+        // waiting and the gate retries; otherwise the next tick asks again.
+        this._runReportGate(this._reportGate.healthResult(ok, Date.now()));
+        // The report landed after a plain /usage went out (the gate's window
+        // closed first): ask for account rows now, not at the next poll.
+        if (ok && this._accountRowsSupported() && !this._usageAccountRows && !this._fetchInFlight)
+            this._fetchUsage();
     }
 
     // Synced spend of another Machine the Providers tab follows
@@ -2559,7 +2530,7 @@ export default class UsageBarExtension extends Extension {
     _scopedSpend() {
         if (!this._spendScope || this._spendScope === 'all' || this._spendScope === 'this')
             return null;
-        const payload = this._syncPayload();
+        const payload = this._sync?.payload;
         const spend = scopedSpend(payload, this._spendScope, {colors: DISPLAY.machineColors});
         if (!spend && (!payload?.paired || payload.status))
             this._spendScope = null;
@@ -2568,7 +2539,7 @@ export default class UsageBarExtension extends Extension {
 
     // `id` is a Machine id, 'all', or 'this' (or null) for this Machine.
     _setSpendScope(id) {
-        const thisMachine = (this._syncPayload()?.status?.machines ?? [])
+        const thisMachine = (this._sync?.payload?.status?.machines ?? [])
             .find(machine => machine.isThisMachine)?.machineId;
         this._spendScope = !id || id === thisMachine ? 'this' : id;
     }
@@ -2589,7 +2560,7 @@ export default class UsageBarExtension extends Extension {
     // Group puts the scope back to All Machines. Recomputed only when the
     // local reports, the sync payload or the scope change.
     _costReports() {
-        const payload = this._syncPayload();
+        const payload = this._sync?.payload;
         const scope = !this._spendScope ? 'all' : this._spendScope;
         const memo = this._costReportsMemo;
         if (memo?.costs === this._costs && memo.payload === payload && memo.scope === scope)
@@ -2607,109 +2578,6 @@ export default class UsageBarExtension extends Extension {
         return !!(this._indicator?.menu.isOpen && this._view === 'machines' && this._sync?.paired);
     }
 
-    _syncPlan() {
-        const sync = this._sync;
-        return planSyncTick({
-            now: Date.now(),
-            paired: sync.paired,
-            tabVisible: this._machinesTabVisible(),
-            nextPushAt: sync.nextPushAt,
-            pushInFlight: sync.pushInFlight,
-            lastReadAt: sync.lastReadAt,
-            refreshedAt: Date.parse(sync.payload?.refreshedAt ?? '') || 0,
-            readInFlight: sync.readInFlight,
-        });
-    }
-
-    _syncTick() {
-        const sync = this._sync;
-        if (!sync || this._syncFixture || !this._supervisor?.port)
-            return;
-        // /health first: a capability report without machineSync means no
-        // /sync/* request at all. Without a report, /sync/status probes.
-        if (!sync.reportChecked) {
-            if (!sync.reportInFlight)
-                this._fetchCapabilities();
-            return;
-        }
-        if (sync.readInFlight || this._syncSupport() === 'needs-upgrade')
-            return;
-        const plan = this._syncPlan();
-        if (plan.push)
-            this._syncPush();
-        this._syncFetchStatus(plan.read);
-    }
-
-    _syncFetchStatus(refresh) {
-        const sync = this._sync;
-        sync.readInFlight = true;
-        if (refresh)
-            sync.lastReadAt = Date.now();
-        sync.requests++;
-        this._serve.syncStatus({refresh}, (payload, error) => {
-            if (this._sync !== sync)
-                return;
-            sync.readInFlight = false;
-            // The UI smoke's fixture stands in for serve; a read that was
-            // already in flight when it went in must not replace it.
-            if (this._syncFixture)
-                return;
-            const probe = syncProbeFromHttpStatus(error ? error.status : 200);
-            if (probe !== null)
-                sync.probe = probe;
-            if (this._syncSupport() === 'needs-upgrade') {
-                this._markSyncUnsupported();
-                return;
-            }
-            if (error) {
-                // Serve is down or restarting: keep the last good data.
-                sync.fetchError = error;
-                this._requestRender();
-                return;
-            }
-            const wasPaired = sync.paired;
-            sync.fetchError = null;
-            sync.paired = !!payload?.paired;
-            if (!sync.paired) {
-                sync.payload = null;
-                sync.nextPushAt = 0;
-                sync.lastReadAt = 0;
-            } else {
-                // A cache-only read carries no error of its own; keep the one
-                // from the last failed refresh until a read succeeds.
-                if (!refresh && sync.payload?.error && payload.refreshedAt === sync.payload.refreshedAt)
-                    payload.error = sync.payload.error;
-                sync.payload = payload;
-                this._publishModelCatalog();
-            }
-            if (!refresh && sync.paired && !wasPaired) {
-                // Just paired (or serve just started): push and read right away.
-                const plan = this._syncPlan();
-                if (plan.push)
-                    this._syncPush();
-                if (plan.read)
-                    this._syncFetchStatus(true);
-            }
-            this._requestRender();
-        });
-    }
-
-    _syncPush() {
-        const sync = this._sync;
-        sync.pushInFlight = true;
-        sync.nextPushAt = Date.now() + nextPushDelaySecs() * 1000;
-        sync.requests++;
-        this._serve.syncPush((_result, error) => {
-            if (this._sync !== sync)
-                return;
-            sync.pushInFlight = false;
-            const message = error ? error.message : null;
-            if (message && message !== sync.pushError)
-                console.warn(`usagebar: machine sync push failed: ${message}`);
-            sync.pushError = message;
-        });
-    }
-
     _scheduleFetch(secs) {
         if (this._fetchId)
             GLib.source_remove(this._fetchId);
@@ -2719,7 +2587,7 @@ export default class UsageBarExtension extends Extension {
             if (generation !== this._generation)
                 return GLib.SOURCE_REMOVE;
             // The refresh loop also drives Machine Sync pushes and reads.
-            this._syncTick();
+            this._sync?.tick();
             this._fetchUsage();
             return GLib.SOURCE_REMOVE;
         });
@@ -2733,7 +2601,7 @@ export default class UsageBarExtension extends Extension {
         if (this._fetchInFlight)
             return;
         if (this._usageGated()) {
-            this._runReportGate(this._sync, this._sync.reportGate.request(Date.now()));
+            this._runReportGate(this._reportGate.request(Date.now()));
             return;
         }
         const generation = this._generation;
@@ -2880,7 +2748,7 @@ export default class UsageBarExtension extends Extension {
         Main.notify(title, body);
         if (this._settings.get_boolean('notify-sound')) {
             global.display.get_sound_player()
-                .play_from_theme('dialog-warning', 'UsageBar quota alert', null);
+                .play_from_theme('dialog-warning', 'UsageBar alert', null);
         }
     }
 
@@ -2905,6 +2773,23 @@ export default class UsageBarExtension extends Extension {
                 : pace.summary ?? 'current pace exceeds the window');
         }
         this._notified = result.memo;
+    }
+
+    // The Sync Group ends soon. What was announced is a setting, so a Shell
+    // restart doesn't announce it again.
+    _maybeNotifySyncExpiry() {
+        if (!this._settings.get_boolean('notify-enabled'))
+            return;
+        const now = Date.now();
+        const {notification, memo} = planExpiryNotification({
+            expiresAt: freshExpiresAt(this._sync?.payload, now),
+            memo: this._settings.get_string('notified-sync-expiry'),
+            now,
+        });
+        if (!notification)
+            return;
+        this._settings.set_string('notified-sync-expiry', memo);
+        this._notify(notification.title, notification.body);
     }
 
     // One /cost?provider= request per provider, in parallel. Scoped requests
@@ -3038,11 +2923,45 @@ export default class UsageBarExtension extends Extension {
 
     _scheduleUISmoke(resultPath) {
         const generation = this._generation;
-        const later = (delay, callback) => {
+        // A fake serve in front of the CLI under test (fakeserve.js): the
+        // steps below give it canned answers, everything else goes to the
+        // real one, and `requests` lists all that was sent since the start.
+        const serveTransport = this._serveTransport;
+        const serve = new FakeServe((request, cb) => serveTransport.send(request, cb));
+        this._connectServe(serve.client({port: () => this._supervisor?.port}));
+        // The missing-CLI state, also on a machine that has a CLI.
+        if (GLib.getenv('USAGEBAR_UI_SMOKE_NO_CLI') === '1')
+            this._cli = createCliRunner({find: () => null});
+        // The run's assertions so far, and whether its result is out.
+        let progress = [];
+        let finished = false;
+        // An error thrown in a timer or a screenshot callback ends the run
+        // with that error; nobody else would catch it, and the run would only
+        // time out.
+        const guarded = callback => {
+            try {
+                callback();
+            } catch (error) {
+                finish(progress, error);
+            }
+        };
+        // A rebuilt actor has no position until a frame lays it out.
+        const laidOut = () => Main.uiGroup.get_children()
+            .every(child => !child.mapped || child.has_allocation());
+        // Runs `callback` after `delay` ms, once what the last step changed is
+        // laid out: on a loaded host no frame may have passed by then. It
+        // waits at most 5 s more, so a check that needs the layout still runs
+        // and reports what is missing. Chain steps rather than start two
+        // timers together: a late first one leaves the second no frame.
+        const later = (delay, callback, waits = 0) => {
             const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                 this._uiSmokeTimeoutIds = this._uiSmokeTimeoutIds.filter(value => value !== id);
-                if (generation === this._generation && this._indicator)
-                    callback();
+                if (!finished && generation === this._generation && this._indicator) {
+                    if (waits < 100 && !laidOut())
+                        later(50, callback, waits + 1);
+                    else
+                        guarded(callback);
+                }
                 return GLib.SOURCE_REMOVE;
             });
             this._uiSmokeTimeoutIds.push(id);
@@ -3051,11 +2970,14 @@ export default class UsageBarExtension extends Extension {
         // devkit runs the smoke with USAGEBAR_UI_SMOKE_SCREENSHOTS=0.
         const screenshots = GLib.getenv('USAGEBAR_UI_SMOKE_SCREENSHOTS') !== '0';
         const finish = (assertions, error = null) => {
+            if (finished)
+                return;
+            finished = true;
             const failures = assertions.filter(assertion => !assertion.ok);
             const result = {
                 ok: !error && failures.length === 0,
                 assertions,
-                ...(error ? {error: error.message ?? String(error)} : {}),
+                ...(error ? {error: error.message ?? String(error), stack: error.stack} : {}),
             };
             if (!screenshots) {
                 GLib.file_set_contents(resultPath, JSON.stringify(result, null, 2));
@@ -3093,7 +3015,8 @@ export default class UsageBarExtension extends Extension {
         };
         const assertion = (name, ok, details = {}) => ({name, ok: Boolean(ok), ...details});
         // Extra full-stage screenshot next to the result; best-effort.
-        const capture = (fileName, callback) => {
+        const capture = (fileName, then) => {
+            const callback = () => guarded(then);
             if (!screenshots) {
                 callback();
                 return;
@@ -3165,7 +3088,26 @@ export default class UsageBarExtension extends Extension {
             }
             return out;
         };
-        // Machines tab against a fixed GET /sync/status payload: two Machines
+        // Has serve answer /usage with `rows` until serve.clear(), and calls
+        // back once the extension shows them. A fetch that was already out
+        // lands first.
+        const serveRows = (rows, then, attempt = 0) => {
+            const wanted = rows.map(row => row.provider).join();
+            serve.answer('GET /usage', rows);
+            serve.answer('GET /cost', []);
+            if (!this._fetchInFlight)
+                this._fetchUsage();
+            if (!this._fetchInFlight && this._usageRows?.map(row => row.provider).join() === wanted) {
+                this._render();
+                then();
+            } else if (attempt < 100) {
+                later(100, () => serveRows(rows, then, attempt + 1));
+            } else {
+                then(new Error(`the rows served never arrived: ${wanted}`));
+            }
+        };
+
+        // Machines tab against canned GET /sync/status answers: two Machines
         // active at once, then a failed refresh, then unpaired.
         const machinesSmoke = (assertions, done) => {
             const machinesBox = () => this._indicator._detailBox.get_children()
@@ -3201,10 +3143,21 @@ export default class UsageBarExtension extends Extension {
                 daily: [{date: today, providers: daily}],
             });
             this._indicator._closeCostPanel();
-            this._syncFixture = true;
-            this._sync.paired = true;
-            this._sync.fetchError = null;
-            this._sync.payload = {
+            // A client and a Machine Sync state of their own, so an answer the
+            // live ones still wait for changes nothing here; they come back at
+            // the end.
+            const live = {serve: this._serve, sync: this._sync};
+            const setSync = answer => {
+                serve.answer('GET /sync/status', answer);
+                this._sync.tick();
+                this._render();
+            };
+            serve.answer('GET /health', {status: 'ok', capabilities: ['machineSync']});
+            serve.answer('POST /sync/push', {status: 'pushed', uploaded: []});
+            // The canned answers need no serve, so they also come while the
+            // real one is restarting and has no port.
+            this._connectServe(serve.client({port: () => this._supervisor?.port || 1}));
+            setSync({
                 paired: true,
                 refreshedAt: iso,
                 status: {
@@ -3220,7 +3173,7 @@ export default class UsageBarExtension extends Extension {
                             [dayProvider('claude', 1, 'qa-shared-model'), dayProvider('codex', 3, 'qa-desk-model')]),
                     ],
                 },
-            };
+            });
             this._indicator.menu.open();
             this._indicator._tabButtons.get('machines').emit('clicked', 1);
             later(400, () => {
@@ -3401,9 +3354,8 @@ export default class UsageBarExtension extends Extension {
                                         this._spendScopeId() === 'qa-desk' &&
                                         ranged.chartTitle.text === 'Daily tokens'));
                                     // qa-desk leaves the Sync Group.
-                                    this._sync.payload = {...fullPayload, status: {...fullPayload.status,
-                                        machines: fullPayload.status.machines.filter(m => m.machineId !== 'qa-desk')}};
-                                    this._render();
+                                    setSync({...fullPayload, status: {...fullPayload.status,
+                                        machines: fullPayload.status.machines.filter(m => m.machineId !== 'qa-desk')}});
                                     const fallen = panelRefs();
                                     assertions.push(assertion('a Machine that left falls back to All Machines',
                                         this._spendScope === null &&
@@ -3416,9 +3368,8 @@ export default class UsageBarExtension extends Extension {
                                     const many = Array.from({length: 8}, (_, i) => machine(
                                         `qa-workstation-${i + 1}`, false, 1, 'codex',
                                         [dayProvider('codex', 1, 'qa-desk-model')]));
-                                    this._sync.payload = {...fullPayload, status: {...fullPayload.status,
-                                        machines: [...fullPayload.status.machines, ...many]}};
-                                    this._render();
+                                    setSync({...fullPayload, status: {...fullPayload.status,
+                                        machines: [...fullPayload.status.machines, ...many]}});
                                 } catch (error) {
                                     done(error);
                                     return;
@@ -3465,7 +3416,7 @@ export default class UsageBarExtension extends Extension {
                                                         summary.some(text => text.includes('· qa-workstation-3')),
                                                         {total: picked?.totalLabel.text, summary}));
                                                     // Reopening the menu starts on All Machines.
-                                                    this._sync.payload = fullPayload;
+                                                    setSync(fullPayload);
                                                     this._setSpendScope('qa-desk');
                                                     this._indicator.menu.close();
                                                     this._indicator.menu.open();
@@ -3498,22 +3449,25 @@ export default class UsageBarExtension extends Extension {
                         return localDateKey(date);
                     };
                     const pickScope = id => panelRefs().scopeButtons.get(id).emit('clicked', 1);
+                    // The rebuilt spend row the dashboard hangs off needs a
+                    // layout before a range change places the panel by it, and
+                    // the new panel one before it is checked.
+                    const pickRange = (days, then) => later(300, () => {
+                        panelRefs().rangeButtons.get(days).emit('clicked', 1);
+                        later(300, then);
+                    });
                     try {
-                        this._sync.payload = {
+                        setSync({
                             ...fullPayload,
                             refreshedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
                             status: {...fullPayload.status, machines: fullPayload.status.machines.map(m =>
                                 m.machineId === 'qa-desk' ? {...m, coverage: {from: daysAgo(20), to: today}} : m)},
-                        };
-                        this._render();
+                        });
                     } catch (error) {
                         done(error);
                         return;
                     }
-                    // The rebuilt spend row the dashboard hangs off needs a
-                    // layout before a range change places the panel by it.
-                    later(300, () => panelRefs().rangeButtons.get(90).emit('clicked', 1));
-                    later(600, () => {
+                    pickRange(90, () => {
                         try {
                             const refs = panelRefs();
                             assertions.push(painted('stale dashboard is painted', refs?.panel));
@@ -3564,14 +3518,12 @@ export default class UsageBarExtension extends Extension {
                                                 refs.body.opacity === 255));
                                             // Back to fresh data, All Machines and 30 days.
                                             pickScope('all');
-                                            this._sync.payload = fullPayload;
-                                            this._render();
+                                            setSync(fullPayload);
                                         } catch (error) {
                                             done(error);
                                             return;
                                         }
-                                        later(300, () => panelRefs().rangeButtons.get(30).emit('clicked', 1));
-                                        later(600, after);
+                                        pickRange(30, after);
                                     });
                                 });
                             });
@@ -3633,8 +3585,7 @@ export default class UsageBarExtension extends Extension {
                     });
                 };
                 const staleStep = () => {
-                    this._sync.payload = {...this._sync.payload, error: "Couldn't reach the Sync Server"};
-                    this._render();
+                    setSync({...this._sync.payload, error: "Couldn't reach the Sync Server", reason: 'network'});
                     later(200, () => {
                         try {
                             const staleBox = machinesBox();
@@ -3651,9 +3602,7 @@ export default class UsageBarExtension extends Extension {
                         }
                         capture('machines-stale.png', () => {
                             try {
-                                this._sync.paired = false;
-                                this._sync.payload = null;
-                                this._render();
+                                setSync({paired: false});
                                 assertions.push(assertion('tab strip is hidden when not paired',
                                     !this._indicator._tabItem.visible));
                                 assertions.push(assertion('unpairing returns to the Providers tab',
@@ -3665,7 +3614,9 @@ export default class UsageBarExtension extends Extension {
                                     summary.includes('$6.00') &&
                                     !summary.some(text => text.includes('Machines')), {summary}));
                                 this._indicator.menu.close();
-                                this._syncFixture = false;
+                                serve.clear();
+                                this._serve = live.serve;
+                                this._sync = live.sync;
                                 this._spendScope = null;
                                 setCosts(liveCosts);
                                 done();
@@ -3675,13 +3626,55 @@ export default class UsageBarExtension extends Extension {
                         });
                     });
                 };
+                // The Sync Group ends in two days: a notice in the
+                // popover even with one Machine, data that isn't greyed, and
+                // one notification however often it's read.
+                const expiryStep = () => {
+                    const titles = [];
+                    const notify = this._notify;
+                    this._notify = title => titles.push(title);
+                    this._settings.reset('notified-sync-expiry');
+                    const {status} = this._sync.payload;
+                    const expiresAt = new Date(Date.now() + 47 * 3600 * 1000).toISOString();
+                    try {
+                        for (const generatedAt of ['first', 'second'])
+                            setSync({...this._sync.payload, status: {
+                                ...status, expiresAt, generatedAt, machines: status.machines.slice(0, 1),
+                            }});
+                    } finally {
+                        this._notify = notify;
+                        this._settings.reset('notified-sync-expiry');
+                    }
+                    later(200, () => {
+                        try {
+                            assertions.push(assertion('an expiring Sync Group notifies once',
+                                titles.length === 1 && titles[0] === 'Sync ends in 2 days', {actual: titles}));
+                            const {_noticeItem: item, _noticeLabel: label} = this._indicator;
+                            assertions.push(assertion('an expiring Sync Group of one Machine shows a notice',
+                                item.visible && label.text.startsWith('⚠ Sync ends in 2 days ('),
+                                {actual: label.text}));
+                            assertions.push(painted('expiry notice is painted', label));
+                            assertions.push(assertion('expiry does not grey the data',
+                                machinesBox()?._usagebarContent.opacity === 255));
+                        } catch (error) {
+                            done(error);
+                            return;
+                        }
+                        capture('sync-expiry.png', () => {
+                            setSync({...this._sync.payload, status});
+                            assertions.push(assertion('without an expiry there is no notice',
+                                !this._indicator._noticeItem.visible));
+                            staleStep();
+                        });
+                    });
+                };
                 capture('machines-tab.png', () => {
                     openDetail(() => machinesBox()._usagebarMachineCards.get('qa-desk').emit('clicked', 1),
                         'Machine', 'machines-detail.png', () => openDetail(() => this._selectMachine('all'),
                             'All Machines', 'machines-all.png', () => later(200, () => {
                                 assertions.push(assertion('back returns to the Machines list',
                                     machinesBox()?._usagebarMachineCards.size === 2));
-                                scopeStep(staleStep);
+                                scopeStep(expiryStep);
                             })));
                 });
             });
@@ -3695,7 +3688,7 @@ export default class UsageBarExtension extends Extension {
         const expectSync = GLib.getenv('USAGEBAR_UI_SMOKE_EXPECT_SYNC');
         const steps = []; // filled once the smoke starts
         const syncSupportSmoke = (assertions, done, attempt = 0) => {
-            const support = this._syncSupport();
+            const support = this._sync.support;
             if (support === 'unknown' && attempt < 40) {
                 later(250, () => syncSupportSmoke(assertions, done, attempt + 1));
                 return;
@@ -3710,7 +3703,8 @@ export default class UsageBarExtension extends Extension {
                 return;
             }
             steps.splice(steps.indexOf(machinesSmoke), 1);
-            const before = this._sync.requests;
+            const syncRequests = () => serve.requests.filter(request => request.includes(' /sync/')).length;
+            const before = syncRequests();
             if (this._sync.report) {
                 // The report answered first, so not even a probe was sent.
                 assertions.push(assertion('a report without machineSync sends no /sync/* request',
@@ -3718,13 +3712,13 @@ export default class UsageBarExtension extends Extension {
             }
             this._indicator.menu.open();
             for (let i = 0; i < 3; i++)
-                this._syncTick();
+                this._sync.tick();
             this._view = 'machines'; // a stale selection falls back to Providers
             this._render();
             later(400, () => {
                 try {
                     assertions.push(assertion('no /sync/* requests without Machine Sync',
-                        this._sync.requests === before, {before, after: this._sync.requests}));
+                        syncRequests() === before, {before, after: syncRequests()}));
                     assertions.push(assertion('no Machines tab without Machine Sync',
                         !this._indicator._tabItem.visible));
                     assertions.push(assertion('popover stays on Providers without Machine Sync',
@@ -3742,7 +3736,12 @@ export default class UsageBarExtension extends Extension {
 
         // Chips in batches small enough for the 1024px headless panel, so
         // nothing is squeezed in the screenshots.
-        const markBatches = [['claude', 'codex'], ['alibabatokenplan'], ['opencodego', 'gemini']];
+        const markBatches = [
+            {mode: 'ring-percent', providers: ['claude', 'codex']},
+            {mode: 'ring-percent', providers: ['alibabatokenplan']},
+            {mode: 'ring-percent', providers: ['opencodego']},
+            {mode: 'name-percent', providers: ['gemini']},
+        ];
         // Every panel-position value moves the indicator to its box and slot
         // live, keeping its statusArea entry, and its popover opens inside the
         // monitor there. Then the value the smoke started with comes back.
@@ -3800,54 +3799,66 @@ export default class UsageBarExtension extends Extension {
             });
         };
         const markSmoke = (assertions, done, batch = 0) => {
-            const providers = markBatches[batch];
-            let marks;
-            try {
-                this._panelFixture = providers.map(provider => provider === 'gemini'
-                    ? {provider, percent: 40, hasUsage: true, text: 'Gemini 40%', sev: 'ok', mode: 'name-percent'}
-                    : {provider, percent: 40, hasUsage: true, text: '40%', sev: 'ok', mode: 'ring-percent'});
-                this._indicator._setPanelText(this._panelFixture);
-                marks = new Map(providers.map(provider => [provider,
-                    this._indicator._panelEntries.get(provider)?.box.get_first_child()]));
-                for (const [provider, mark] of marks) {
-                    const name = PROVIDER_META[provider].name;
-                    if (provider === 'gemini' && logosHidden) {
-                        assertions.push(assertion('name-percent chip prints its name once',
-                            !mark?.has_style_class_name?.('usagebar-provider-name') &&
-                            this._indicator._panelEntries.get(provider)?.label?.text === 'Gemini 40%'));
-                    } else if (logosHidden || provider === 'alibabatokenplan') {
-                        assertions.push(assertion(`${provider} panel chip shows its name`,
-                            mark instanceof St.Label && mark.has_style_class_name('usagebar-provider-name') &&
-                            mark.text === capName(name) && /color: #[0-9a-f]{6}/.test(mark.get_style() ?? ''),
-                            {actual: mark?.text ?? null, style: mark?.get_style?.() ?? null}));
-                    } else {
-                        assertions.push(assertion(`${provider} panel chip shows its logo`, isLogo(mark)));
-                    }
-                }
-                assertions.push(noGenericIcons('panel chips have no generic icons',
-                    this._indicator._chipBox));
-            } catch (error) {
-                done(error);
-                return;
-            }
-            later(300, () => {
-                try {
-                    for (const [provider, mark] of marks)
-                        assertions.push(painted(`${provider} panel mark is painted`, mark));
-                } catch (error) {
+            const {mode, providers} = markBatches[batch];
+            this._settings.set_string('chip-display-mode', mode);
+            const rows = providers.map(provider => ({provider, usage: {primary: {usedPercent: 40}}}));
+            const finishStep = (error = null) => {
+                this._settings.reset('chip-display-mode');
+                serveRows([], () => {
+                    serve.clear();
+                    this._costFetchedAt = 0; // the canned costs count for nothing
+                    this._fetchUsage();
                     done(error);
+                });
+            };
+            const checkMarks = () => {
+                let marks;
+                try {
+                    marks = new Map(providers.map(provider => [provider,
+                        this._indicator._panelEntries.get(provider)?.box.get_first_child()]));
+                    for (const [provider, mark] of marks) {
+                        const name = PROVIDER_META[provider].name;
+                        if (mode === 'name-percent' && logosHidden) {
+                            assertions.push(assertion('name-percent chip prints its name once',
+                                !mark?.has_style_class_name?.('usagebar-provider-name') &&
+                                this._indicator._panelEntries.get(provider)?.label?.text === 'Gemini 40%'));
+                        } else if (logosHidden || provider === 'alibabatokenplan') {
+                            assertions.push(assertion(`${provider} panel chip shows its name`,
+                                mark instanceof St.Label && mark.has_style_class_name('usagebar-provider-name') &&
+                                mark.text === capName(name) && /color: #[0-9a-f]{6}/.test(mark.get_style() ?? ''),
+                                {actual: mark?.text ?? null, style: mark?.get_style?.() ?? null}));
+                        } else {
+                            assertions.push(assertion(`${provider} panel chip shows its logo`, isLogo(mark)));
+                        }
+                    }
+                    assertions.push(noGenericIcons('panel chips have no generic icons',
+                        this._indicator._chipBox));
+                } catch (error) {
+                    finishStep(error);
                     return;
                 }
-                capture(`${logosHidden ? 'panel-names' : 'panel-logos'}-${batch + 1}.png`, () => {
-                    this._indicator._setPanelText([]);
-                    if (batch + 1 < markBatches.length) {
-                        markSmoke(assertions, done, batch + 1);
+                later(300, () => {
+                    try {
+                        for (const [provider, mark] of marks)
+                            assertions.push(painted(`${provider} panel mark is painted`, mark));
+                    } catch (error) {
+                        finishStep(error);
                         return;
                     }
-                    this._panelFixture = null;
-                    this._render();
-                    done();
+                    capture(`${logosHidden ? 'panel-names' : 'panel-logos'}-${batch + 1}.png`, () => {
+                        if (batch + 1 < markBatches.length) {
+                            markSmoke(assertions, done, batch + 1);
+                            return;
+                        }
+                        finishStep();
+                    });
                 });
+            };
+            serveRows(rows, error => {
+                if (error)
+                    finishStep(error);
+                else
+                    checkMarks();
             });
         };
 
@@ -3933,8 +3944,13 @@ export default class UsageBarExtension extends Extension {
                     });
                 });
             };
-            // Opening refetches from the CLI; install the fixtures after that.
-            later(500, () => {
+            // Opening refetches from the CLI; install the fixtures after that
+            // has landed.
+            const installRows = (attempt = 0) => {
+                if (this._fetchInFlight && attempt < 50) {
+                    later(100, () => installRows(attempt + 1));
+                    return;
+                }
                 this._rows = [
                     // Pace splits both bars: the session over pace, the week under.
                     {provider: 'claude', usage: {primary: {usedPercent: 42}, secondary: {usedPercent: 18},
@@ -3959,7 +3975,8 @@ export default class UsageBarExtension extends Extension {
                 this._selectedProvider = null;
                 this._render();
                 later(300, () => allTab());
-            });
+            };
+            later(500, () => installRows());
         };
 
         // Run with USAGEBAR_UI_SMOKE_NO_CLI=1: the popover shows
@@ -4043,7 +4060,7 @@ export default class UsageBarExtension extends Extension {
                     this._overviewView?.rows.get('claude')?.rowBox.add_style_pseudo_class('hover');
                     capture('issues-popover.png', () => {
                         // The open machine list, when this Machine is paired.
-                        if (spendScopeOptions(this._syncPayload()).length) {
+                        if (spendScopeOptions(this._sync?.payload).length) {
                             this._scopeOpen = true;
                             this._render();
                         }
@@ -4213,7 +4230,7 @@ export default class UsageBarExtension extends Extension {
             ready();
         };
 
-        // Waits for `done()` (up to 15 s), then runs `then`.
+        // Waits for `done()` (60 polls, about 15 s), then runs `then`.
         const waitFor = (done, then) => {
             let waited = 0;
             const poll = () => {
@@ -4263,7 +4280,8 @@ export default class UsageBarExtension extends Extension {
                     finish(assertions, error);
                     return;
                 }
-                waitFor(() => openrouterLabels().includes('Side project'), () => {
+                // The dialog fades out while the card refreshes: either can end first.
+                waitFor(() => !this._accountDialog && openrouterLabels().includes('Side project'), () => {
                     assertions.push(assertion('the card refreshes with the added account',
                         openrouterLabels().join(',') === 'Personal,Work,Side project',
                         {labels: openrouterLabels()}));
@@ -4535,9 +4553,7 @@ export default class UsageBarExtension extends Extension {
         // The smoke's own dconf profile holds the setting.
         const panelMetricsSmoke = assertions => {
             const hasStyle = (actor, name) => String(actor?.style_class ?? '').split(/\s+/).includes(name);
-            const fixture = this._panelFixture;
             const done = (error = null) => {
-                this._panelFixture = fixture;
                 this._settings.set_strv('panel-metrics', []);
                 if (error)
                     finish(assertions, error);
@@ -4550,7 +4566,6 @@ export default class UsageBarExtension extends Extension {
                     catalog.some(entry => entry.includes('"claude-swap:1"')) &&
                     catalog.some(entry => entry.includes('"claude-swap:2"')) &&
                     !catalog.some(entry => entry.includes('@')), {catalog}));
-                this._panelFixture = null;
                 this._settings.set_strv('panel-metrics', [
                     {p: 'claude', a: 'claude-swap:2', k: 'w0', letter: 'S', color: 'navy'},
                     {p: 'claude', a: 'claude-swap:1', k: 'w1', letter: 'W', color: 'plum'},
@@ -4593,12 +4608,7 @@ export default class UsageBarExtension extends Extension {
                     done(error);
                     return;
                 }
-                // Reopening lands on the All tab.
-                later(300, () => {
-                    this._indicator.menu.open();
-                    this._render();
-                });
-                later(1000, () => {
+                const checkRow = () => {
                     try {
                         const row = this._overviewView?.rows?.get('claude')?.rowBox;
                         const dots = descendants(row).filter(actor => hasStyle(actor, 'usagebar-compact-account-dot'))
@@ -4613,6 +4623,12 @@ export default class UsageBarExtension extends Extension {
                         return;
                     }
                     capture('overview-accounts.png', () => done());
+                };
+                // Reopening lands on the All tab.
+                later(300, () => {
+                    this._indicator.menu.open();
+                    this._render();
+                    later(700, checkRow);
                 });
             };
         };
@@ -4785,7 +4801,7 @@ export default class UsageBarExtension extends Extension {
             const promptRefs = () => descendants(this._indicator._detailBox)
                 .find(actor => actor._usagebarLogoPrompt)?._usagebarLogoPrompt ?? null;
             const done = (error = null) => {
-                this._panelFixture = null;
+                serve.clear();
                 finish(assertions, error);
             };
             const step = (delay, callback) => later(delay, () => {
@@ -4829,18 +4845,14 @@ export default class UsageBarExtension extends Extension {
             });
             this._indicator.menu.open();
             step(500, () => {
-                // Opening refetches from the CLI; install the fixtures after that.
-                this._rows = [
+                // After the menu opened: the open menu's status-page checks
+                // would otherwise go out for these providers.
+                serveRows([
                     {provider: 'claude', usage: {primary: {usedPercent: 42}}},
                     {provider: 'codex', usage: {primary: {usedPercent: 73}}},
-                ];
-                // Pinned chips, so a refetch can't take them away mid-run.
-                this._panelFixture = this._rows.map(row => ({
-                    provider: row.provider, percent: 40, hasUsage: true, text: '40%', sev: 'ok',
-                    mode: 'ring-percent',
-                }));
-                this._render();
-                step(300, () => {
+                ], error => step(300, () => {
+                    if (error)
+                        throw error;
                     const refs = promptRefs();
                     assertions.push(painted('logo offer title is painted', refs?.title));
                     assertions.push(assertion('logo offer title text', refs?.title.text === LOGO_PROMPT.title,
@@ -4864,14 +4876,14 @@ export default class UsageBarExtension extends Extension {
                             });
                         });
                     }));
-                });
+                }));
             });
         };
 
         later(800, () => {
             const menuLabels = this._indicator.menu._getMenuItems()
                 .map(item => item.label?.text ?? '');
-            const assertions = [
+            const assertions = progress = [
                 assertion('menu has no update item', menuLabels.length > 0 &&
                     !menuLabels.some(text => /update/i.test(text)), {menuLabels}),
             ];
@@ -5060,7 +5072,7 @@ export default class UsageBarExtension extends Extension {
     // The spend row's scope suffix while paired: "all Machines" or the
     // Machine's name.
     _costScopeLabel() {
-        return costScopeLabel(this._syncPayload(), this._costReports().scope);
+        return costScopeLabel(this._sync?.payload, this._costReports().scope);
     }
 
     // What the cost dashboard flags about synced data in a range of
@@ -5068,7 +5080,7 @@ export default class UsageBarExtension extends Extension {
     // shorter than the range, and the Machines tab's banner while synced
     // data is stale. Nothing while the scope is this Machine or unpaired.
     _costSyncNotice(rangeDays) {
-        return costSyncNotice(this._syncPayload(), this._costReports(), {
+        return costSyncNotice(this._sync?.payload, this._costReports(), {
             fetchError: this._sync?.fetchError,
             rangeDays,
             today: localDateKey(),
@@ -5162,15 +5174,14 @@ export default class UsageBarExtension extends Extension {
             chipRows = [chipRows.reduce((best, row) =>
                 (worstPercent(row) ?? -1) > (worstPercent(best) ?? -1) ? row : best)];
         }
-        // The UI smoke pins fixture chips while it inspects the panel.
         const cards = metricCards(rows, this._accountCards);
-        this._indicator._setPanelText(this._panelFixture ?? chipRows.map(row => this._chipFor(row, cards)));
+        this._indicator._setPanelText(chipRows.map(row => this._chipFor(row, cards)));
 
         this._indicator.setUpdated(this._cliMissing ? ''
             : this._lastFetchAt ? `updated ${agoText((Date.now() - this._lastFetchAt) / 1000)}`
                 : 'fetching…');
 
-        const machines = machinesView(this._syncPayload(), {
+        const machines = machinesView(this._sync?.payload, {
             now: Date.now(),
             fetchError: this._sync?.fetchError,
             colors: DISPLAY.machineColors,
@@ -5178,6 +5189,7 @@ export default class UsageBarExtension extends Extension {
         if (machines.hidden && this._view === 'machines')
             this._view = 'providers';
         this._indicator.setTabs(!machines.hidden, this._view);
+        this._indicator.setNotice(machines.expiry);
 
         // A closed menu only needs the panel and state caches refreshed. The
         // retained overview is attached lazily on the next open, so a burst
@@ -6362,13 +6374,13 @@ export default class UsageBarExtension extends Extension {
         const host = this._indicator._scopeHost;
         const listHost = this._indicator._scopeListHost;
         const options = this._cliMissing ? []
-            : spendScopeOptions(this._syncPayload(), {colors: DISPLAY.machineColors});
+            : spendScopeOptions(this._sync?.payload, {colors: DISPLAY.machineColors});
         const selected = this._spendScopeId();
         const open = !!this._scopeOpen && options.length > 0;
         // Each Machine's 30-day spend, share and sync age, and whether the
         // synced data is stale: what the Machines tab used to show.
         const {details, total, segments, banner, warn, unpriced} = spendScopeDetails(
-            this._syncPayload(), {fetchError: this._sync?.fetchError, colors: DISPLAY.machineColors});
+            this._sync?.payload, {fetchError: this._sync?.fetchError, colors: DISPLAY.machineColors});
         const key = JSON.stringify({options, selected, open, details: [...details], banner, unpriced});
         if (this._scopeKey === key)
             return;
@@ -7029,7 +7041,7 @@ export default class UsageBarExtension extends Extension {
     // Picking a scope redraws the dashboard and the spend row with it; the
     // range stays.
     _buildCostScopeSwitch() {
-        const options = costScopeOptions(this._syncPayload(), {colors: DISPLAY.machineColors});
+        const options = costScopeOptions(this._sync?.payload, {colors: DISPLAY.machineColors});
         if (!options.length)
             return null;
         const selected = this._spendScopeId();

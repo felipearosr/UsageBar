@@ -61,7 +61,27 @@ export XDG_DATA_HOME=$artifact_dir/data
 rm -rf "$XDG_DATA_HOME"
 mkdir -p "$XDG_DATA_HOME/gnome-shell/extensions"
 ln -sfn "$extension_dir" "$XDG_DATA_HOME/gnome-shell/extensions/usagebar@felipearosr.github.io"
+# A config directory of its own too: dconf keeps the database named below in
+# it, so smokes running at the same time don't change each other's settings.
+# The CLI's config.json moves with it; CODEXBAR_CONFIG would point back at the
+# real one.
+unset CODEXBAR_CONFIG
+export XDG_CONFIG_HOME=$artifact_dir/xdg-config
+rm -rf "$XDG_CONFIG_HOME"
+mkdir -p "$XDG_CONFIG_HOME"
 printf 'user-db:codexbar_ui_smoke\n' > "$dconf_profile"
+
+# servelimit.js binds serve to the user service in the shell's cgroup. When
+# that service is dead but left processes behind (a script it started detached,
+# say, and this smoke under it), systemd stops each serve 2 s after it starts.
+# A scope of its own takes the shell out of such a service.
+shell_scope=()
+own_cgroup=$(< /proc/self/cgroup)
+if [[ $own_cgroup == */user@*.service/*.service ]] &&
+    ! systemctl --user is-active --quiet "${own_cgroup##*/}" &&
+    systemd-run --user --scope --quiet --collect -- true 2> /dev/null; then
+    shell_scope=(systemd-run --user --scope --quiet --collect --)
+fi
 
 status=0
 GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
@@ -70,9 +90,14 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
     log_path=$2
     screenshot_path=$3
     dconf_profile=$4
+    shift 4 # what is left runs the shell in a scope, if it needs one
 
     export DCONF_PROFILE=$dconf_profile
     export USAGEBAR_UI_SMOKE_RESULT=$result_path
+    # Fresh settings look like a first run: the extension would turn on Claude
+    # and Codex when their logins exist, and the shell open its welcome dialog.
+    gsettings set org.gnome.shell.extensions.usagebar providers-bootstrapped true
+    gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
     gsettings set org.gnome.shell.extensions.usagebar app-theme "${USAGEBAR_UI_SMOKE_APP_THEME:-system}"
     # The shell style the system theme inherits: prefer-light or prefer-dark.
     if [[ -n ${USAGEBAR_UI_SMOKE_COLOR_SCHEME:-} ]]; then
@@ -81,7 +106,7 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
     gsettings set org.gnome.shell enabled-extensions \
         "[\"usagebar@felipearosr.github.io\"]"
 
-    gnome-shell --headless --virtual-monitor 1024x900 >"$log_path" 2>&1 &
+    "$@" gnome-shell --headless --virtual-monitor 1024x900 >"$log_path" 2>&1 &
     shell_pid=$!
     cleanup() {
         kill -TERM "$shell_pid" 2>/dev/null || true
@@ -89,7 +114,8 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
     }
     trap cleanup EXIT
 
-    for _ in $(seq 1 200); do
+    # A good run takes about 20 s on a busy host.
+    for _ in $(seq 1 600); do
         if [[ -s $result_path ]]; then
             break
         fi
@@ -115,7 +141,7 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
         echo "GNOME Shell reported an extension error" >&2
         exit 1
     fi
-' bash "$result_path" "$log_path" "$screenshot_path" "$dconf_profile" \
+' bash "$result_path" "$log_path" "$screenshot_path" "$dconf_profile" "${shell_scope[@]}" \
     >"$session_log_path" 2>&1 || status=$?
 # This run's own data directory marks the serve it started.
 reap_serve "XDG_DATA_HOME=$XDG_DATA_HOME"

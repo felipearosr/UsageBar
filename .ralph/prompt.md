@@ -40,9 +40,14 @@ Run the gates that match what you touched:
    command may wait for another loop's build before it prints anything. Run it
    in the background and wait for it; never drop the lock or start a second one.
 
-`make test` and `make check` need macOS tools; CI covers them. A Swift change
-also runs the macOS test jobs there, which take close to an hour. The `ego-zip`
-and tray checks run only when their paths change, so they are not in
+`make test` and `make check` need macOS tools; CI covers them. A PR runs the
+macOS jobs only when it touches Mac app code (`Sources/CodexBar/`, `Tests/`,
+`Package.swift` and the like). Shared Swift (`Sources/CodexBarCore`,
+`Sources/CodexBarCLI`, `TestsLinux`, `TestsPlugin`) is checked on macOS after the
+merge, so keep it building there: the package targets macOS 14, and newer API
+(`Mutex`, for one) needs an availability check. A cancelled macOS job whose
+annotation says "not acquired by Runner" got no machine; it is not a test
+failure. The `ego-zip` and tray checks run only when their paths change, so they are not in
 `requiredChecks`: when one is on the PR, it must be green before you merge.
 Never create an env file to get a gate past validation; a gate that fails on
 environment is a finding to report.

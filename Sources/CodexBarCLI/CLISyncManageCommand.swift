@@ -54,7 +54,7 @@ extension CodexBarCLI {
 
         // Push now so other Machines see the new name on their next read; a failed push is retried later.
         var pushError: Error?
-        if settings.pairingLink != nil {
+        if settings.isPaired {
             do {
                 _ = try await MachineSyncPusher.push(environment: environment)
             } catch {
@@ -63,7 +63,7 @@ extension CodexBarCLI {
         }
         switch output.format {
         case .text:
-            print(Self.syncRenameText(settings, pushError: pushError.map(Self.syncErrorMessage)))
+            print(Self.syncRenameText(settings, pushError: pushError.map(Self.syncErrorText)))
         case .json:
             Self.printJSON(
                 SyncRenamePayload(
@@ -115,7 +115,8 @@ extension CodexBarCLI {
 
     private static func runSyncLeave(_ values: ParsedValues, output: CLIOutputPreferences) throws {
         let environment = Self.syncEnvironment()
-        guard try environment.store.loadSettings()?.pairingLink != nil else { throw MachineSyncError.notPaired }
+        // Before the prompt, so an unpaired Machine isn't asked whether to leave.
+        _ = try MachineSyncSession.pairedSettings(environment: environment)
         guard Self.confirmSyncAction(Self.syncLeavePrompt, values: values, output: output) else {
             throw SyncManageArgumentError(message: "Still paired. Pass --yes to leave without asking.")
         }
@@ -152,15 +153,7 @@ extension CodexBarCLI {
         values: ParsedValues,
         output: CLIOutputPreferences) -> Bool
     {
-        self.confirmSyncAction(
-            prompt,
-            yes: values.flags.contains("yes"),
-            jsonOutput: output.usesJSONOutput,
-            isTerminal: isatty(STDIN_FILENO) == 1,
-            ask: { question in
-                writeStderr("\(question) [y/N] ")
-                return readLine()
-            })
+        SyncConfirmation(values: values, output: output).confirm(prompt)
     }
 
     /// `true` with `--yes`, or when the user answers yes at a terminal. JSON output and runs without a terminal
@@ -193,7 +186,7 @@ extension CodexBarCLI {
 
     static func syncRenameText(_ settings: MachineSyncSettings, pushError: String?) -> String {
         var lines = ["This Machine is now \"\(settings.displayName ?? settings.machineID)\"."]
-        if settings.pairingLink == nil {
+        if !settings.isPaired {
             lines.append("It isn't in a Sync Group; the name is used when it pairs.")
         } else if let pushError {
             lines.append("The push failed and will be retried by `codexbar sync push`: \(pushError)")
@@ -214,6 +207,40 @@ extension CodexBarCLI {
             "This Machine left the Sync Group. Its Spend stays on the server.",
             "Pair again with the Pairing Link to rejoin as the same Machine (\(settings.machineID)).",
         ].joined(separator: "\n")
+    }
+}
+
+/// Everything a `sync` command needs to ask a yes/no question, so tests can answer without a terminal.
+struct SyncConfirmation {
+    let yes: Bool
+    let jsonOutput: Bool
+    let isTerminal: Bool
+    let ask: (String) -> String?
+    /// Shows text that is printed even when nothing is asked.
+    let warn: (String) -> Void
+
+    func confirm(_ prompt: String) -> Bool {
+        CodexBarCLI.confirmSyncAction(
+            prompt,
+            yes: self.yes,
+            jsonOutput: self.jsonOutput,
+            isTerminal: self.isTerminal,
+            ask: self.ask)
+    }
+}
+
+extension SyncConfirmation {
+    /// Asks on stderr and reads the answer from stdin.
+    init(values: ParsedValues, output: CLIOutputPreferences) {
+        self.init(
+            yes: values.flags.contains("yes"),
+            jsonOutput: output.usesJSONOutput,
+            isTerminal: isatty(STDIN_FILENO) == 1,
+            ask: { question in
+                CodexBarCLI.writeStderr("\(question) [y/N] ")
+                return readLine()
+            },
+            warn: { CodexBarCLI.writeStderr($0) })
     }
 }
 

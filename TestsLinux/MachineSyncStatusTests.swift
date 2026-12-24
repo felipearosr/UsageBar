@@ -61,7 +61,10 @@ struct MachineSyncStatusTests {
         #expect(laptopRow.active)
         #expect(laptopRow.lastSeen == Self.now)
         #expect(laptopRow.platform == MachineSyncProfile.currentPlatform)
-        #expect(laptopRow.today == MachineSyncStatus.Spend(costUSD: 2, totalTokens: 120, requests: 3))
+        #expect(laptopRow.today.costUSD == 2)
+        #expect(!laptopRow.today.costIncomplete)
+        #expect(laptopRow.today.totalTokens == 120)
+        #expect(laptopRow.today.requests == 3)
         #expect(laptopRow.last30Days.costUSD == 3)
         #expect(laptopRow.models.map(\.model) == ["claude-sonnet-4-5", "gpt-5"])
         #expect(laptopRow.days.map(\.date) == ["2026-09-10", "2026-09-24"])
@@ -75,6 +78,22 @@ struct MachineSyncStatusTests {
         #expect(deskRow.models.map(\.provider) == ["claude", "codex"])
         // July is outside the 30-day window but still inside Coverage.
         #expect(deskRow.coverage == MachineSyncStatus.Coverage(from: "2026-07-01", to: "2026-09-24"))
+    }
+
+    @Test
+    func `status carries the Sync Group's expiry until the server drops it`() async throws {
+        let laptop = MachineSyncTestContext(now: Self.now)
+        defer { laptop.cleanup() }
+        laptop.server.expiresAt = "2026-09-28T12:30:00.000Z"
+        _ = try await laptop.create()
+        #expect(try await laptop.status().expiresAt == MachineSyncTestContext.utc(2026, 9, 28, 12, 30))
+
+        // Renewed, with nothing new to fetch.
+        laptop.server.expiresAt = "2026-10-28T12:30:00Z"
+        #expect(try await laptop.status().expiresAt == MachineSyncTestContext.utc(2026, 10, 28, 12, 30))
+
+        laptop.server.expiresAt = nil
+        #expect(try await laptop.status().expiresAt == nil)
     }
 
     @Test
@@ -262,7 +281,7 @@ struct MachineSyncReportingDayTests {
             reportingDay: reportingDay,
             now: MachineSyncTestContext.utc(2026, 9, 24, 20))
         let machine = try #require(status.machines.first)
-        return Dictionary(uniqueKeysWithValues: machine.days.map { ($0.date, $0.spend.costUSD) })
+        return Dictionary(uniqueKeysWithValues: machine.days.map { ($0.date, $0.spend.costUSD ?? -1) })
     }
 
     @Test

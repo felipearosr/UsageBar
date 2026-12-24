@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Reference implementation of the Machine Sync v1 crypto and Pairing Link rules
-// (docs/machine-sync-protocol.md §2, §3, §5.1). It exists to generate vectors.json
+// Reference implementation of the Machine Sync v1 crypto, Pairing Link, and Enrollment Link
+// rules (docs/machine-sync-protocol.md §2, §3, §5.1). It exists to generate vectors.json
 // and uses only node:crypto, so anyone can rerun it without installing anything.
 //
 //   node docs/machine-sync-test-vectors/reference.mjs          # rewrite vectors.json
@@ -71,7 +71,25 @@ export function openEnvelope({ encKey, aad, envelope }) {
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
-// MARK: - Pairing Link (§2)
+// MARK: - Retired blob (§5.3)
+
+// Checks the shape a reader needs and returns the whole object, unknown fields included, so a
+// writer can send those back.
+export function parseRetiredBlob(plaintext) {
+    const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const blob = JSON.parse(plaintext);
+    if (blob?.v !== 1) throw new Error('unsupported retired blob version');
+    if (!isObject(blob.machines)) throw new Error('retired blob has no machines');
+    for (const [machineId, entry] of Object.entries(blob.machines)) {
+        if (!/^[A-Za-z0-9_-]{22}$/.test(machineId)) throw new Error(`invalid machine ID ${machineId}`);
+        if (typeof entry?.retiredAt !== 'string' || Number.isNaN(Date.parse(entry.retiredAt))) {
+            throw new Error(`machine ${machineId} has no valid retiredAt`);
+        }
+    }
+    return blob;
+}
+
+// MARK: - Pairing Link (§2) and Enrollment Link (§2.1)
 
 export class PairingLinkError extends Error {
     constructor(code, message) {
@@ -81,7 +99,16 @@ export class PairingLinkError extends Error {
     }
 }
 
-const TRANSPORTS = { 'codexbar-sync': 'https', 'codexbar-sync+http': 'http' };
+export class EnrollmentLinkError extends Error {
+    constructor(code, message) {
+        super(message);
+        this.name = 'EnrollmentLinkError';
+        this.code = code;
+    }
+}
+
+const PAIRING_TRANSPORTS = { 'codexbar-sync': 'https', 'codexbar-sync+http': 'http' };
+const ENROLLMENT_TRANSPORTS = { 'codexbar-sync-enroll': 'https', 'codexbar-sync-enroll+http': 'http' };
 const LINK_PATTERN = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(?:#(.*))?$/;
 const AUTHORITY_PATTERN = /^(\[[0-9A-Fa-f:.]+\]|[^:[\]]*)(?::([^:]*))?$/;
 const HOST_PATTERN = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)$/;
@@ -91,24 +118,36 @@ function isLoopback(host) {
     return lower === 'localhost' || lower === '[::1]' || /^127(\.\d{1,3}){3}$/.test(lower);
 }
 
-export function parsePairingLink(link) {
+// The address rules both links share. Returns the raw fragment for the caller to check.
+function parseLinkAddress(link, transports, LinkError) {
     const match = LINK_PATTERN.exec(link);
-    if (!match) throw new PairingLinkError('unsupported_scheme', 'not a codexbar-sync link');
+    if (!match) throw new LinkError('unsupported_scheme', `not a ${Object.keys(transports)[0]} link`);
     const [, scheme, authority, rawPath, query, fragment] = match;
-    const transport = TRANSPORTS[scheme.toLowerCase()];
-    if (!transport) throw new PairingLinkError('unsupported_scheme', `unsupported scheme ${scheme}`);
-    if (query !== undefined) throw new PairingLinkError('unexpected_query', 'pairing links carry no query');
+    const transport = transports[scheme.toLowerCase()];
+    if (!transport) throw new LinkError('unsupported_scheme', `unsupported scheme ${scheme}`);
+    if (query !== undefined) throw new LinkError('unexpected_query', 'the link must not carry a query');
 
     const [, host, rawPort] = AUTHORITY_PATTERN.exec(authority) ?? [];
-    if (host === '') throw new PairingLinkError('missing_host', 'pairing link has no host');
-    if (!host || !HOST_PATTERN.test(host)) throw new PairingLinkError('invalid_host', `invalid host ${authority}`);
+    if (host === '') throw new LinkError('missing_host', 'the link has no host');
+    if (!host || !HOST_PATTERN.test(host)) throw new LinkError('invalid_host', `invalid host ${authority}`);
     let port = null;
     if (rawPort !== undefined) {
         const isValidPort = /^\d{1,5}$/.test(rawPort) && Number(rawPort) >= 1 && Number(rawPort) <= 65535;
-        if (!isValidPort) throw new PairingLinkError('invalid_port', `invalid port ${rawPort}`);
+        if (!isValidPort) throw new LinkError('invalid_port', `invalid port ${rawPort}`);
         port = Number(rawPort);
     }
 
+    const basePath = rawPath.replace(/\/+$/, '');
+    const baseURL = `${transport}://${host}${port === null ? '' : `:${port}`}${basePath}`;
+    return {
+        address: { transport, host, port, basePath, baseURL, apiBaseURL: `${baseURL}/v1` },
+        cleartextWarning: transport === 'http' && !isLoopback(host),
+        fragment,
+    };
+}
+
+export function parsePairingLink(link) {
+    const { address, cleartextWarning, fragment } = parseLinkAddress(link, PAIRING_TRANSPORTS, PairingLinkError);
     if (!fragment) throw new PairingLinkError('missing_root_key', 'pairing link has no root key');
     if (!/^[A-Za-z0-9_-]{43}$/.test(fragment)) {
         throw new PairingLinkError('invalid_root_key', 'root key must be 43 base64url characters');
@@ -118,19 +157,24 @@ export function parsePairingLink(link) {
         throw new PairingLinkError('invalid_root_key', 'root key is not the canonical encoding of 32 bytes');
     }
 
-    const basePath = rawPath.replace(/\/+$/, '');
-    const baseURL = `${transport}://${host}${port === null ? '' : `:${port}`}${basePath}`;
     return {
-        transport,
-        host,
-        port,
-        basePath,
-        baseURL,
-        apiBaseURL: `${baseURL}/v1`,
+        ...address,
         rootKey: rootKey.toString('hex'),
         groupId: deriveKeys(rootKey).groupId.toString('base64url'),
-        cleartextWarning: transport === 'http' && !isLoopback(host),
+        cleartextWarning,
     };
+}
+
+export function parseEnrollmentLink(link) {
+    if (Object.hasOwn(PAIRING_TRANSPORTS, link.split('://', 1)[0].toLowerCase())) {
+        throw new EnrollmentLinkError('is_pairing_link', 'this is a Pairing Link, not an Enrollment Link');
+    }
+    const { address, cleartextWarning, fragment } = parseLinkAddress(link, ENROLLMENT_TRANSPORTS, EnrollmentLinkError);
+    if (!fragment) throw new EnrollmentLinkError('missing_token', 'enrollment link has no token');
+    if (!/^[A-Za-z0-9._~+/=-]+$/.test(fragment)) {
+        throw new EnrollmentLinkError('invalid_token', 'enrollment token has a character that is not allowed');
+    }
+    return { ...address, token: fragment, cleartextWarning };
 }
 
 // MARK: - Vectors
@@ -225,6 +269,20 @@ const BLOBS = [
         nonce: sequentialBytes(0x40, 12),
         body: { v: 1, machines: { [OTHER_MACHINE_ID]: { retiredAt: '2026-09-01T10:00:00Z' } } },
     },
+    {
+        description: 'group retired blob with two Machines and fields this version does not define',
+        machineId: GROUP_MACHINE_ID,
+        name: 'retired',
+        nonce: sequentialBytes(0x60, 12),
+        body: {
+            v: 1,
+            machines: {
+                [MACHINE_ID]: { retiredAt: '2026-09-23T14:05:12Z', futureField: { note: 'kept', count: 3, flag: true } },
+                [OTHER_MACHINE_ID]: { retiredAt: '2026-09-01T10:00:00Z' },
+            },
+            futureList: [1, 2.5, null],
+        },
+    },
 ];
 
 // Sets one of the two unused low bits of the last character, which a lenient decoder ignores.
@@ -277,6 +335,39 @@ function linkCases(rootKeyText) {
         valid: valid.map(([prefix, description]) => {
             const link = `${prefix}#${rootKeyText}`;
             return { description, link, result: parsePairingLink(link) };
+        }),
+        invalid: invalid.map(([link, description, error]) => ({ description, link, error })),
+    };
+}
+
+function enrollmentLinkCases() {
+    const token = 'Fictional-Token_1.a~b+c/d==';
+    const valid = [
+        ['codexbar-sync-enroll://sync.example.com', 'https, host only; the token uses every allowed symbol'],
+        ['codexbar-sync-enroll://sync.example.com:8443/codexbar/', 'https with port and base path, trailing slash dropped'],
+        ['codexbar-sync-enroll+http://127.0.0.1:8787', 'plain http on loopback, no warning'],
+        ['codexbar-sync-enroll+http://nas.tail1234.ts.net:8787', 'plain http on a non-loopback host must warn before use'],
+        ['CODEXBAR-SYNC-ENROLL://sync.example.com', 'the scheme is case-insensitive'],
+    ];
+    const invalid = [
+        [`https://sync.example.com#${token}`, 'https scheme instead of codexbar-sync-enroll', 'unsupported_scheme'],
+        [`codexbar-sync-enroll+https://sync.example.com#${token}`, 'unknown transport suffix', 'unsupported_scheme'],
+        [`codexbar-sync://sync.example.com#${ROOT_KEY.toString('base64url')}`, 'a Pairing Link', 'is_pairing_link'],
+        ['codexbar-sync-enroll://sync.example.com', 'no fragment', 'missing_token'],
+        ['codexbar-sync-enroll://sync.example.com#', 'empty fragment', 'missing_token'],
+        ['codexbar-sync-enroll://sync.example.com#fictional token', 'space in the token', 'invalid_token'],
+        ['codexbar-sync-enroll://sync.example.com#fictional#token', '# in the token', 'invalid_token'],
+        ['codexbar-sync-enroll://sync.example.com#fictional%2Dtoken', 'percent-encoding in the token', 'invalid_token'],
+        [`codexbar-sync-enroll://#${token}`, 'no host', 'missing_host'],
+        [`codexbar-sync-enroll://user@sync.example.com#${token}`, 'userinfo before the host', 'invalid_host'],
+        [`codexbar-sync-enroll://sync.example.com:65536#${token}`, 'port above 65535', 'invalid_port'],
+        [`codexbar-sync-enroll://sync.example.com?plan=x#${token}`, 'query string', 'unexpected_query'],
+        ['codexbar-sync-enroll://sync.example.com:0', 'bad port and no token: the address error comes first', 'invalid_port'],
+    ];
+    return {
+        valid: valid.map(([prefix, description]) => {
+            const link = `${prefix}#${token}`;
+            return { description, link, result: parseEnrollmentLink(link) };
         }),
         invalid: invalid.map(([link, description, error]) => ({ description, link, error })),
     };
@@ -358,6 +449,7 @@ export function buildVectors() {
         envelopes,
         tamperedEnvelopes,
         pairingLinks: linkCases(rootKeyText),
+        enrollmentLinks: enrollmentLinkCases(),
     };
 }
 

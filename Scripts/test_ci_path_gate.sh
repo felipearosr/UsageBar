@@ -5,6 +5,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
+# UsageBar (fork): the gate reads the event name; don't inherit the one this test runs under.
+export GITHUB_EVENT_NAME=push
 
 assert_gate() {
   local expected="$1"
@@ -45,7 +47,9 @@ assert_gate() {
   fi
 
   local skip_reason="docs/site-only changes covered by portable checks"
-  [[ "$name" == linux-* ]] && skip_reason="linux/ and docs/site changes covered by portable checks"
+  [[ "$name" == linux-* ]] && skip_reason="Linux port and docs/site changes covered by portable checks"
+  [[ "$name" == pr-shared-* ]] \
+    && skip_reason="${1#*$'\t'}: shared Swift code; macOS checks it on main after the merge and nightly"
   if [[ "$expected" == false && "$reason" != "$skip_reason" ]]; then
     printf '%s: expected docs/site skip reason, got %s\n' "$name" "$reason" >&2
     exit 1
@@ -73,7 +77,7 @@ assert_gate true empty
 assert_gate true source-to-docs $'R100\tSources/CodexBar/App.swift\tdocs/App.md'
 assert_gate true docs-to-source $'R100\tdocs/App.md\tSources/CodexBar/App.swift'
 assert_gate false docs-to-site $'R100\tdocs/old.md\tdocs/site.css'
-# UsageBar (fork): the Linux port has no Swift; linux/ alone skips the macOS jobs.
+# UsageBar (fork): files only the Linux port uses skip the macOS jobs.
 assert_gate false linux-only $'M\tlinux/release/usagebar-release.txt' \
   $'M\tlinux/usagebar-gnome/usagebar@felipearosr.github.io/extension.js'
 assert_gate false linux-with-docs $'M\tlinux/CHANGELOG.md' $'M\tdocs/providers.md' \
@@ -81,6 +85,24 @@ assert_gate false linux-with-docs $'M\tlinux/CHANGELOG.md' $'M\tdocs/providers.m
 assert_gate true linux-with-source $'M\tlinux/usagebar-gnome/usagebar@felipearosr.github.io/payload.js' \
   $'M\tSources/CodexBarCLI/CLIEntry.swift'
 assert_gate true linux-to-source $'R100\tlinux/packaging/tool.swift\tSources/CodexBarCore/Tool.swift'
+assert_gate false linux-fork-files $'M\t.github/workflows/usagebar-release-scripts.yml' \
+  $'M\t.github/workflows/gnome-extension.yml' $'M\t.github/workflows/linux-packaging.yml' \
+  $'M\t.github/workflows/release-usagebar.yml' $'M\t.ralph/config.json' $'M\twebsite/tools/demo-codexbar'
+assert_gate true ci-workflow $'M\t.github/workflows/ci.yml'
+# UsageBar (fork): a pull request leaves shared Swift to the macOS run on main; Mac app code still needs one.
+assert_gate true push-shared-swift $'M\tSources/CodexBarCore/Tool.swift'
+export GITHUB_EVENT_NAME=pull_request
+assert_gate false pr-shared-core $'M\tSources/CodexBarCore/Tool.swift'
+assert_gate false pr-shared-cli $'M\tSources/CodexBarCLI/CLIEntry.swift' $'M\tlinux/CHANGELOG.md'
+assert_gate false pr-shared-linux-tests $'M\tTestsLinux/ToolTests.swift' $'M\tdocs/cli.md'
+assert_gate false pr-shared-plugin-tests $'M\tTestsPlugin/ToolTests.swift'
+assert_gate true pr-mac-app $'M\tSources/CodexBar/App.swift'
+assert_gate true pr-mac-app-with-shared $'M\tSources/CodexBarCore/Tool.swift' $'M\tSources/CodexBar/App.swift'
+assert_gate true pr-shared-to-mac-app $'R100\tSources/CodexBarCore/Tool.swift\tSources/CodexBar/Tool.swift'
+assert_gate true pr-mac-tests $'M\tTests/CodexBarTests/ToolTests.swift'
+assert_gate true pr-package-manifest $'M\tPackage.swift' $'M\tSources/CodexBarCore/Tool.swift'
+assert_gate true pr-ci-workflow $'M\t.github/workflows/ci.yml'
+export GITHUB_EVENT_NAME=push
 
 assert_linux_musl_gate() {
   local expected="$1"

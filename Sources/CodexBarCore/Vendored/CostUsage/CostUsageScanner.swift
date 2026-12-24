@@ -184,6 +184,7 @@ enum CostUsageScanner {
         var calendar: Calendar
         var refreshMinIntervalSeconds: TimeInterval = 60
         var claudeLogProviderFilter: ClaudeLogProviderFilter = .all
+        var rowObserver: CostUsageRowObserver?
         /// Force a full rescan, ignoring per-file cache and incremental offsets.
         var forceRescan: Bool = false
         /// Maximum bounded slice read from one Codex rollout per refresh. Larger files
@@ -6456,7 +6457,8 @@ enum CostUsageScanner {
             range: range,
             modelsDevCatalog: plan.modelsDevCatalog,
             modelsDevCacheRoot: options.cacheRoot,
-            priorityTurns: plan.priorityTurns)
+            priorityTurns: plan.priorityTurns,
+            rowObserver: options.rowObserver)
     }
 
     private struct CodexScanProgressSummary {

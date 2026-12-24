@@ -3,6 +3,7 @@
 // Dependency-free so the Node tests can exercise it without GJS.
 
 import {formatSummaryUSD} from './renderstate.js';
+import {expiryNotice} from './syncexpiry.js';
 
 // Push about every 150 s with ±20 s jitter (protocol §8.1).
 export const SYNC_PUSH_SECS = 150;
@@ -108,26 +109,69 @@ export function coverageText(coverage) {
     return from === to ? `Coverage ${from}` : `Coverage ${from} – ${to}`;
 }
 
+const BAD_PAIRING_LINK = "This Machine's Pairing Link doesn't work. Pair it again in Settings.";
+
+const SYNC_ERROR_TEXTS = {
+    network: "Can't reach the Sync Server.",
+    group_not_found: "The Sync Server doesn't know this Sync Group. Pair this Machine again in Settings.",
+    invalid_key: BAD_PAIRING_LINK,
+    invalid_address: BAD_PAIRING_LINK,
+    not_paired: "This Machine isn't in a Sync Group.",
+    rate_limited: 'The Sync Server is getting too many requests.',
+    enrollment_expired: 'The Enrollment Token or this Sync Group has expired.',
+    unsupported_server: "This Sync Server doesn't support this version of Machine Sync.",
+    invalid_response: "The Sync Server sent an answer UsageBar can't read.",
+};
+
+// What a failed Machine Sync read means, for the popover, in fewer words than
+// Settings has room for (REASONS in syncprefs.js). `reason` is serve's
+// machine-readable one (MachineSyncError.reason); a serve that sends none
+// reads as an unreachable server.
+export function syncErrorText(reason) {
+    if (!reason)
+        return SYNC_ERROR_TEXTS.network;
+    if (Object.hasOwn(SYNC_ERROR_TEXTS, reason))
+        return SYNC_ERROR_TEXTS[reason];
+    if (/^http_5\d\d$/.test(reason))
+        return 'The Sync Server is having problems.';
+    return 'The last Machine Sync read failed.';
+}
+
 // Why the shown data may be out of date, or null when it is current.
 //   payload     last good GET /sync/status answer
-//   fetchError  the last request to serve failed (serve down or restarting)
+//   fetchError  the last request to serve failed: with a `reason` serve told
+//               why, without one it is down or restarting
 function staleBanner(payload, now, fetchError) {
     const refreshedAt = payload?.refreshedAt ? Date.parse(payload.refreshedAt) : NaN;
     const age = Number.isFinite(refreshedAt) ? Math.max(0, (now - refreshedAt) / 1000) : null;
     const from = age === null ? '' : ` Showing data from ${syncAgoText(age)}.`;
+    if (fetchError?.reason)
+        return `${syncErrorText(fetchError.reason)}${from}`;
     if (fetchError)
         return `codexbar serve isn't answering.${from}`;
     if (payload?.error)
-        return `Can't reach the Sync Server.${from}`;
+        return `${syncErrorText(payload.reason)}${from}`;
     if (age !== null && age >= SYNC_STALE_SECS)
         return `Machine data is out of date.${from}`;
     return null;
 }
 
-// Rows for the Machines tab, or {hidden: true} when this Machine isn't paired.
+// The Sync Group's expiry for a notification, or null while the data is too
+// old to trust: a group renewed while this computer was off would be
+// announced as ending from the cache, before the first read.
+export function freshExpiresAt(payload, now = Date.now()) {
+    const refreshedAt = payload?.paired ? Date.parse(payload.refreshedAt ?? '') : NaN;
+    if (!Number.isFinite(refreshedAt) || (now - refreshedAt) / 1000 >= SYNC_STALE_SECS)
+        return null;
+    return payload.status?.expiresAt ?? null;
+}
+
+// Rows for the Machines tab, or `hidden` when this Machine isn't paired.
+// `expiry` says the Sync Group ends soon or has ended. It is not a `banner`,
+// which also marks the data stale and greys it.
 export function machinesView(payload, {now = Date.now(), fetchError = null, colors = {}} = {}) {
     if (!payload?.paired)
-        return {hidden: true};
+        return {hidden: true, expiry: null};
     const status = payload.status ?? null;
     const banner = staleBanner(payload, now, fetchError);
     if (!status) {
@@ -136,6 +180,7 @@ export function machinesView(payload, {now = Date.now(), fetchError = null, colo
             loading: !banner,
             stale: !!banner,
             banner,
+            expiry: null,
             machines: [],
             total: null,
         };
@@ -179,6 +224,7 @@ export function machinesView(payload, {now = Date.now(), fetchError = null, colo
         loading: false,
         stale: !!banner,
         banner,
+        expiry: expiryNotice(status.expiresAt, now),
         machines,
         activeCount: machines.filter(machine => machine.active).length,
         total: {

@@ -1,5 +1,5 @@
 ---
-summary: "Machine Sync wire protocol v1: Pairing Link, key derivation, encrypted blobs, and Sync Server HTTP API."
+summary: "Machine Sync wire protocol v1: Pairing Link, Enrollment Link, key derivation, encrypted blobs, and Sync Server HTTP API."
 read_when:
   - Implementing the Machine Sync client or a Sync Server
   - Changing what Spend is synced, how it is encrypted, or how Machines pair
@@ -8,7 +8,7 @@ read_when:
 
 # Machine Sync protocol (v1)
 
-Status: **draft**. Terms such as Machine, Spend, Spend Bucket, Sync Group, Pairing Link, Sync Server, Enrollment Token, Last Seen, Coverage, and Account Billing are defined in [`CONTEXT.md`](../CONTEXT.md). Background decisions: [ADR 0001](adr/0001-machine-sync-is-end-to-end-encrypted.md) (E2E), [ADR 0002](adr/0002-app-is-sync-server-neutral.md) (server neutrality), [ADR 0003](adr/0003-sync-server-lives-outside-this-repo.md) (server lives elsewhere).
+Status: **draft**. Terms such as Machine, Spend, Spend Bucket, Sync Group, Pairing Link, Sync Server, Enrollment Token, Enrollment Link, Last Seen, Coverage, and Account Billing are defined in [`CONTEXT.md`](../CONTEXT.md). Background decisions: [ADR 0001](adr/0001-machine-sync-is-end-to-end-encrypted.md) (E2E), [ADR 0002](adr/0002-app-is-sync-server-neutral.md) (server neutrality), [ADR 0003](adr/0003-sync-server-lives-outside-this-repo.md) (server lives elsewhere).
 
 This document is the contract between the CodexBar client and any Sync Server. A server that implements this document is compatible, whoever runs it. Implementations check themselves against the test vectors in §12.
 
@@ -39,6 +39,22 @@ codexbar-sync+http://<host>[:<port>][/<base-path>]#<root-key>
 - The key sits in the URL fragment so it never appears in HTTP requests or server logs, even if the link is pasted into a browser.
 - The Pairing Link never contains the Enrollment Token. The token is needed only once, to create the group.
 - Clients show the link as copyable text and, where the platform supports it, a QR code. The link is the recovery key, so the UI must tell the user to store it somewhere safe.
+
+### 2.1 Enrollment Link
+
+```
+codexbar-sync-enroll://<host>[:<port>][/<base-path>]#<enrollment-token>
+codexbar-sync-enroll+http://<host>[:<port>][/<base-path>]#<enrollment-token>
+```
+
+An Enrollment Link holds what a Machine needs to create a Sync Group: the Sync Server address and one Enrollment Token. The Pairing Link joins a group that already exists. The Enrollment Link lets a new one exist. Any Sync Server can emit one, and clients name no particular server ([ADR 0002](adr/0002-app-is-sync-server-neutral.md)).
+
+- The scheme, `<host>`, `<port>`, `<base-path>`, and the query string follow the Pairing Link rules above.
+- `codexbar-sync-enroll://` maps to `https://`. `codexbar-sync-enroll+http://` maps to plain `http://` and exists only for loopback or tailnet self-hosting. Clients must warn before using it with a non-loopback host, because the Enrollment Token would travel in cleartext, as would the bearer credential (§3).
+- `<enrollment-token>`: one or more of `A-Z a-z 0-9 - . _ ~ + / =`. Clients send it as is in `Authorization: Enrollment <token>` (§6.3). No percent-encoding is defined, and clients reject any other character. A server whose tokens use other characters can't emit Enrollment Links.
+- The token sits in the URL fragment so it never reaches server or proxy logs, even if the link is pasted into a browser.
+- The link never contains or implies a group key. The Machine still creates the root key itself. A leaked link can cost the unused enrollment, never Spend.
+- A client given a Pairing Link where an Enrollment Link belongs says that it is a Pairing Link.
 
 ## 3. Key derivation
 
@@ -269,7 +285,8 @@ Upload one `day-*` blob per UTC day that has Spend in the local scan window, old
 
 ```
 codexbar sync pair <pairing-link> [--name <display-name>]
-codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>]
+codexbar sync create <enrollment-link> [--name <display-name>] [--replace]  # - reads the link from stdin
+codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>] [--replace]
 codexbar sync push
 codexbar sync status [--json]
 codexbar sync link              # print the Pairing Link (with a warning)
@@ -306,10 +323,11 @@ Someone holding the Pairing Link can read and write all of the group's data. The
 [`machine-sync-test-vectors/vectors.json`](machine-sync-test-vectors/vectors.json) pins this document down byte for byte. It holds:
 
 - a fixed root key and the group ID, auth key, auth key hash, and enc key derived from it (§3);
-- one sealed envelope per blob kind (`profile`, `day-YYYY-MM-DD`, group `retired`) with its nonce, associated data, padded plaintext, and ciphertext (§5);
+- sealed envelopes for every blob kind (`profile`, `day-YYYY-MM-DD`, group `retired`) with their nonce, associated data, padded plaintext, and ciphertext (§5). One `retired` vector has two Machines and fields this version doesn't define;
 - tampered envelopes (wrong Machine ID, day, or group in the associated data, and a flipped ciphertext bit) that must fail to decrypt;
-- valid Pairing Links with their parsed results, and invalid ones with the reason they are rejected (§2).
+- valid Pairing Links with their parsed results, and invalid ones with the reason they are rejected (§2);
+- valid Enrollment Links with their parsed results, and invalid ones with the reason they are rejected (§2.1).
 
-A client or Sync Server should reproduce every derived key and ciphertext, open every envelope, reject every tampered envelope, and accept or reject every Pairing Link as listed. The `error` codes on invalid links name the reason for readers of the file. Implementations don't have to use the same codes.
+A client or Sync Server should reproduce every derived key and ciphertext, open every envelope, reject every tampered envelope, and accept or reject every Pairing Link and Enrollment Link as listed. The `error` codes on invalid links name the reason for readers of the file. Implementations don't have to use the same codes.
 
 The file is generated by [`reference.mjs`](machine-sync-test-vectors/reference.mjs), a dependency-free Node reference implementation kept next to it. Run `node docs/machine-sync-test-vectors/reference.mjs` to regenerate after changing the protocol. `make check` runs its tests and fails if the vectors are stale.

@@ -212,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parts.query)
         if parts.path == "/health":
             self.send_json(200, {"status": "ok", "version": UPSTREAM, "capabilities": ["machineSync"],
-                                 "usagebarVersion": USAGEBAR, "upstreamVersion": UPSTREAM})
+                                 "usagebarVersion": USAGEBAR, "upstreamBase": UPSTREAM})
         elif parts.path == "/usage":
             self.send_json(200, usage_rows())
         elif parts.path == "/cost":

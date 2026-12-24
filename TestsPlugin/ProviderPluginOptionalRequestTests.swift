@@ -49,12 +49,22 @@ struct ProviderPluginOptionalRequestTests {
         await #expect(throws: ProviderPluginError.self) { _ = try await runtime.fetchUsage() }
     }
 
-    @Test(arguments: BundledPluginTestSupport.engines)
+    @Test(.timeLimit(.minutes(1)), arguments: BundledPluginTestSupport.engines)
     func `slow primary keeps a secondary that completed after the collection budget`(
         engine: ProviderPluginEngineKind) async throws
     {
+        let (completions, completed) = AsyncStream<Void>.makeStream()
+        defer { completed.finish() }
         let runtime = try Self.runtime(engine: engine, contextOptions: .production) { request in
-            try await Task.sleep(for: request.url?.path == "/primary" ? .seconds(2) : .seconds(1))
+            if request.url?.path == "/primary" {
+                // Order the responses explicitly: independent sleeps can finish out of order on a loaded runner.
+                // The sleep after the signal leaves time for the optional result to be collected first.
+                for await _ in completions {}
+                try await Task.sleep(for: .seconds(1))
+            } else {
+                defer { completed.finish() }
+                try await Task.sleep(for: .seconds(1))
+            }
             return try Self.response(request, body: "ready")
         }
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ready")

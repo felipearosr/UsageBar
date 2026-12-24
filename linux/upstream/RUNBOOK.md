@@ -73,12 +73,12 @@ From #26 (23 conflicted files) and the rehearsal on 2026-10-06 (`upstream/main` 
 
 | Area | Files | Fork feature | How #26 re-applied it |
 | --- | --- | --- | --- |
-| Cost scanners | `Sources/CodexBarCore/Vendored/CostUsage/`: `CostUsageScanner.swift`, `+Claude.swift`, `+CacheHelpers.swift`, `+TemporalBuckets.swift`, `CostUsageStore+ReadView.swift`; `Sources/CodexBarCore/PiSessionCostScanner.swift` | Machine Sync: Spend Buckets | One per-row observer (`CostUsageRowObserver`, fork-owned) behind an optional `rowObserver` parameter: Codex calls it from `addCodexHourly` (threaded through `buildCodexReportFromCache` and `CostUsageStore+ReadView`), Claude from `claudeTemporalPricing` (incomplete rows and priced rows), Pi from `parsePiSessionFile` (made internal with `ParseResult` and `pricingContext`). Claude also keeps `ClaudeUsageRow.omittedFields` captured at parse time. Bucket building lives in `CostUsageSpendBucket.swift` and `PiSessionCostScanner+SpendBuckets.swift`; if a hook conflicts, keep upstream's loop and re-add the one observer call after the row's cost is known. **The one real conflict in #95 (0.72.0) was here**: upstream reworked the Claude row builder (scan-range check before pricing, `cacheCreate1h`) and removed the private `ClaudeTokens` struct. #95 kept upstream's builder and re-applied only `claudeOmittedUsageFields(usage)` → `omittedFields`; `ClaudeSpendBucketLinuxTests` "fields the log omits stay absent" fails until it is. **0.73.0** auto-merged here but added a hand-written `ClaudeUsageRow` decoder (`CostUsageScanner+ClaudeRowDecoding.swift`) that skipped the fork's `"omit"` key; the fork decodes `omittedFields` there. `ClaudeSpendBucketLinuxTests` "omitted fields survive the persisted row encoding" catches it. If upstream adds fields to that decoder, check `omit` is still read. |
+| Cost scanners | `Sources/CodexBarCore/Vendored/CostUsage/`: `CostUsageScanner.swift`, `+Claude.swift`, `+CacheHelpers.swift`, `+TemporalBuckets.swift`, `CostUsageStore+ReadView.swift`, `CostUsageStore.swift`; `Sources/CodexBarCore/PiSessionCostScanner.swift` | Machine Sync: Spend Buckets | One per-row observer (`CostUsageRowObserver`, fork-owned) behind an optional `rowObserver` parameter: Codex calls it from `addCodexHourly` (threaded through `buildCodexReportFromCache` and `CostUsageStore+ReadView`), Claude from `claudeTemporalPricing` (incomplete rows and priced rows), Pi from `parsePiSessionFile` (made internal with `ParseResult` and `pricingContext`). `Options.rowObserver` hands the same observer to the final report build in `loadCodexDaily` and `loadClaudeDaily`; if a merge drops either, everything still compiles but a push prices its rows twice, and `SpendLedgerRefreshLinuxTests` fails. Don't pass it to `codexPreviousReportCandidate`: one observer must see one pass. `inventoryClaudeRoots` and its two structs are not private, for the ledger's fingerprint. `CostUsageStore` also accepts `forkPredecessorParserHashes` (step 3). Claude also keeps `ClaudeUsageRow.omittedFields` captured at parse time. Bucket building lives in `SpendLedger.swift`, fed by `SpendLedger+Refresh.swift` and `PiSessionCostScanner+SpendRows.swift`; `claudeEntryID` in the observer repeats the rules of upstream's private `claudeCanonicalRowKey`, so change it when that key changes; if a hook conflicts, keep upstream's loop and re-add the one observer call after the row's cost is known. **The one real conflict in #95 (0.72.0) was here**: upstream reworked the Claude row builder (scan-range check before pricing, `cacheCreate1h`) and removed the private `ClaudeTokens` struct. #95 kept upstream's builder and re-applied only `claudeOmittedUsageFields(usage)` → `omittedFields`; `ClaudeSpendBucketLinuxTests` "fields the log omits stay absent" fails until it is. **0.73.0** auto-merged here but added a hand-written `ClaudeUsageRow` decoder (`CostUsageScanner+ClaudeRowDecoding.swift`) that skipped the fork's `"omit"` key; the fork decodes `omittedFields` there. `ClaudeSpendBucketLinuxTests` "omitted fields survive the persisted row encoding" catches it. If upstream adds fields to that decoder, check `omit` is still read. |
 | Cache schema versions | `Vendored/CostUsage/CostUsageClaudeCache.swift` (`schemaVersion`) | Spend Buckets | See [Cache schema versions](#cache-schema-versions) below. |
-| CLI entry and help | `Sources/CodexBarCLI/CLIEntry.swift`, `CLIHelp.swift`, `Tests/CodexBarTests/CLIEntryTests.swift` | Machine Sync: `codexbar sync` | Register `sync` next to upstream's commands; help text in `CLIHelp`. Since 0.73.0, `main()` routes `sync` through its `default:` case to the fork-owned `runForkCommand` (`CLISyncCommand.swift`): upstream's new `plugins` case put the dispatch switch at swiftlint's cyclomatic complexity limit (20), so the fork's own `case` made it 21. |
-| CLI errors | `Sources/CodexBarCLI/CLIErrorReporting.swift`, `CLIIO.swift` | Machine Sync: error `reason` | Carry `reason` and `exit(reason:)` into upstream's error reporting. |
-| `serve` | `Sources/CodexBarCLI/CLIServeCommand.swift`, `CLILocalHTTPServer.swift` (409, 502 status cases), `Tests/CodexBarTests/CLIServeRouterTests.swift` | Machine Sync: `/sync/status`, `/sync/push`; `/cost?days=N` | `/sync/*` through upstream's data-route auth, `Cache-Control: no-store`; `ServeRuntime` takes `sync` with a default; `/cost?days=N` maps to `CostReportingPeriod.rolling(days:)`. |
-| OpenCode | `Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift` | OpenCode on Linux | Browser-support exemption lives in the descriptor, like OpenCode Go. |
+| CLI entry and help | `Sources/CodexBarCLI/CLIEntry.swift`, `CLIHelp.swift`, `CLIIO.swift` | Machine Sync: `codexbar sync` | `sync` registration, dispatch and help live in the fork-owned `CLIForkCommands.swift`; upstream's files call into it (`forkCommandDescriptors()` and `runForkCommand` in `CLIEntry`, `forkRootHelpUsage()` in `CLIHelp`, `forkHelp(for:version:)` in `CLIIO`). Also re-apply `forkPrintVersionJSONIfRequested` in `CLIEntry`'s `--version` path, and `CLIHelp`'s inline `codex-accounts` text and `/cost?days` example. Since 0.73.0, `main()` reaches `runForkCommand` from its `default:` case: upstream's new `plugins` case put the dispatch switch at swiftlint's cyclomatic complexity limit (20), so the fork's own `case` made it 21. |
+| CLI errors | `Sources/CodexBarCLI/CLIErrorReporting.swift` | Machine Sync: error `reason` | Take upstream's file and put back one line, `var reason: String?` in `ProviderErrorPayload`. The fork-owned `CLISyncErrorText.swift` fills it in `syncFailurePayload` and exits through upstream's `printProviderPayloads` and `exit`. `syncFailurePayload` builds a `ProviderPayload` itself, so it needs the same arguments as upstream's `makeCLIErrorProviderPayload`. |
+| `serve` | `Sources/CodexBarCLI/CLIServeCommand.swift`, `CLILocalHTTPServer.swift` (409, 502 status cases; `forkFields` and the request body hooks for `/accounts/*`) | Machine Sync: `/sync/status`, `/sync/push`; `/cost?days=N` | Routes: `handleServeRequest` calls `forkServeResponse(_:runtime:)` (`CLIServeForkRoutes.swift`) before upstream's router, and the fork answers its own routes there or returns `nil`. `/sync/*` is handled by `serveSyncRoute` (`CLIServeSync.swift`) with upstream's data-route auth and `Cache-Control: no-store`. `ServeRuntime` is upstream's and no longer takes `sync`. The allowlist note lists `CLIServeCommand.swift`'s other hooks (usage command, claude-swap, cache invalidation). `/cost?days=N`: the `/cost` handler makes one call, `forkServeCostPeriod(_:)` (`CLIServeCostDays.swift`), for the period (`CostReportingPeriod.rolling(days:)`) and the operation kind it passes to `serveOperationKey`; the router stays upstream's. `/health` is upstream's `serveHealthResponse` plus the fork's fields. Fork routes answer 504 after `--request-timeout`, except `/accounts/switch`. |
+| OpenCode | `Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift`, `Sources/CodexBarCore/Providers/OpenCodeGo/OpenCodeGoLocalUsageReader.swift`, `Tests/CodexBarTests/CLIEntryTests.swift` (Auto-mode assertions) | OpenCode on Linux | Take upstream's descriptor and re-insert the two references to the fork-owned `OpenCodeLocalHistoryFallback.swift` (strategies and browser-support exemption); the strategies, fallback rule and local strategy live there. Take upstream's OpenCode Go reader and put `providerID` back: the property, the `?1` in the SQL with its bind, and the `auth.json` lookup. Upstream's reader after v0.73.0 needs two more: the provider id in its v2 filter (`$.model.providerID` in `sessionMessageUsageSQL`), and a cache per provider, because `sharedCache` is keyed by the database file only and would hand one provider's rows to the other. |
 | macOS menu | `StatusItemController+MenuCardItems.swift`, `+MenuTypes.swift`, `+Menu.swift` | none (macOS UI) | Upstream's side taken, fork change dropped. |
 | Plumbing | `Makefile` (`-include linux/fork.mk`), `Scripts/lint.sh` (calls `linux/lint-fork.sh`), `docs/cli.md`, `docs/opencode.md` | repo plumbing | Insert the fork's lines into upstream's text; never reorder upstream's. Since #56 `CHANGELOG.md`, `AGENTS.md` and `.gitignore` match upstream: take upstream's side; fork entries live in `linux/CHANGELOG.md`, `linux/AGENTS.md`, `linux/.gitignore` and `.scratch/.gitignore`. `Makefile` and `Scripts/lint.sh` keep one hook line each; fork targets and checks go in `linux/fork.mk` and `linux/lint-fork.sh`. |
 
@@ -91,9 +91,9 @@ The fork's Spend Buckets store extra data in one upstream cache, so the fork run
 | Claude | `CostUsageClaudeCache.schemaVersion` | 6 (#88: persists `omittedFields`) | 4 |
 
 Which usage fields a Claude log line omitted is only known while parsing it, and the Claude cache is what later
-scans read instead of the logs, so that flag has to live in its rows. Pi hour data no longer touches upstream's
-Pi cache (#59): the fork keeps it in its own `cost-usage/pi-spend-hours-v1.json`, rebuilt per changed session
-file, so `PiSessionCostCache.artifactVersion` follows upstream.
+scans read instead of the logs, so that flag has to live in its rows. Pi hour data doesn't touch upstream's Pi
+cache (#59): the Spend Ledger keeps it in the fork's own `cost-usage/spend-ledger-<provider>.json` (#134), read
+again per changed session file, so `PiSessionCostCache.artifactVersion` follows upstream.
 
 **Rule: when upstream bumps the Claude number to the fork's value or above, bump the fork's above upstream's** in
 the merge PR, and list the cache rebuild under "Notes". Otherwise upstream's new version equals an old fork
@@ -105,8 +105,8 @@ version and users keep a cache with the wrong shape. Update this table on every 
 Upstream files grow between releases. A merge that adds upstream lines to a file the fork also extended can push
 it past swiftlint's `file_length` limit (1,500 lines): in #95, `CLIServeCommand.swift` came out at 1,501. Don't
 raise the limit or trim upstream's code: move the fork's code into a fork-owned file and leave a one-line hook in
-upstream's (#95 moved the `/sync/*` auth and dispatch into `serveSyncRoute` in `CLIServeSync.swift`, leaving one
-`case .syncStatus, .syncPush:` line). That also shrinks the next merge's conflict surface.
+upstream's (#95 moved the `/sync/*` auth and dispatch into `serveSyncRoute` in `CLIServeSync.swift`; since #58 the
+only line left for fork routes is the `forkServeResponse` call). That also shrinks the next merge's conflict surface.
 
 ## 3. Regenerate generated files
 
@@ -122,6 +122,10 @@ git status --short Sources/                      # commit any change
 
 The Codex parser hash changes whenever the fork's Codex scanner hooks change, so expect it on every merge that
 touches the scanners. The 0.72.0 rehearsal found it stale even before conflict resolution.
+
+A store written under a hash the new build doesn't know is dropped, and every Codex log is parsed again. When only the
+fork's hooks changed since the last UsageBar release, add that release's hash to `forkPredecessorParserHashes` in
+`Sources/CodexBarCore/CostUsageStore+UsageBar.swift`. Never add one when the merge changed how Codex logs are parsed.
 
 ## 4. Format, lint, tests
 
@@ -219,9 +223,9 @@ From the container build (`.build/debug/CodexBarCLI`), with a scratch `HOME` and
   prints the UsageBar version. Only check `--version` on a packaged build (step 9), where it must print the
   UsageBar release.
 - `codexbar sync status` runs (not "Unknown command"); unpaired it reports so.
-- `codexbar serve`: `/health` is ok, `/sync/status` returns `{"paired":false}`, `POST /sync/push` returns 409
-  "Machine Sync is off", `GET /sync/push` returns 405, `/cost?provider=codex&days=7` answers with
-  `historyDays: 7`.
+- `codexbar serve`: `/health` is ok, `/sync/status` returns `{"paired":false,"reason":"not_paired"}`,
+  `POST /sync/push` returns 409 "Machine Sync is off", `GET /sync/push` returns 405,
+  `/cost?provider=codex&days=7` answers with `historyDays: 7`.
 - A copy of a real `config.json` gives `Config: OK`.
 
 Don't run live provider fetches or anything that reads the Keychain (AGENTS.md).
@@ -236,7 +240,10 @@ It must exit 0 ([FORK-DELTA.md](FORK-DELTA.md) explains the groups). If a confli
 upstream file that isn't on the allowlist, either move the change into a fork-owned file or add an allowlist entry
 with the feature it serves, and call that out in the PR: growing the allowlist is a deliberate decision, not a merge
 side effect. If upstream now does what a fork edit did and you dropped it (step 2.3), the report flags its allowlist
-line as stale: delete the line. The PR's `UsageBar fork delta` check runs the same report against `upstream/main`.
+line as stale: delete the line. If it says a hook is over budget, the resolution added fork lines to that upstream file:
+move them into a fork-owned file, or raise the budget in the allowlist and give the reason in the PR. If a hook came
+out smaller, lower its budget to the new `+N`. The PR's `UsageBar fork delta` check runs the same report against
+`upstream/main`.
 
 ## 7. Open the PR
 
@@ -326,4 +333,6 @@ git switch - && git branch -D scratch/rehearsal
 
 `linux/upstream/test-merge-rehearsal.sh` and `test-fork-delta.sh` test the scripts against throwaway repositories;
 the workflow runs them first. The rehearsal's fork delta check passes `--allow-stale`: with conflicts resolved to
-upstream's side, some fork hooks are gone on purpose, so only an unlisted upstream edit fails it.
+upstream's side, some fork hooks are gone on purpose, so only an unlisted upstream edit or a hook over its budget
+fails it. The rehearsal reads the allowlist through the report's own parser, `linux/upstream/parse-allowlist.sh`; a copy
+of `merge-rehearsal.sh` run from elsewhere uses the one in the checkout it runs in.

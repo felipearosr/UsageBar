@@ -166,10 +166,10 @@ struct SyncSettingsPayload: Encodable {
     let reportingDay: ReportingDay
 
     init(_ settings: MachineSyncSettings?) throws {
-        self.paired = settings?.pairingLink != nil
+        self.paired = settings?.isPaired == true
         self.machineId = settings?.machineID
         self.displayName = settings?.displayName
-        self.server = try settings?.pairingLink.map { try MachineSyncPairingLink(parsing: $0).baseURL }
+        self.server = try settings?.parsedPairingLink?.baseURL
         let day = settings?.reportingDay ?? MachineSyncReportingDay()
         self.reportingDay = ReportingDay(
             timeZone: day.timeZone,

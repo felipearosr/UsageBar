@@ -93,6 +93,8 @@ public struct MachineSyncCache: Codable, Sendable, Equatable {
     /// When the last `changes` read finished. Surfaces show older data as stale.
     public var refreshedAt: Date?
     public var retentionDays: Int?
+    /// When the Sync Group's writes stop, or `nil` when it never expires.
+    public var expiresAt: Date?
     public var machines: [String: Machine] = [:]
     /// Retired Machines and when they were retired (group blob `retired`, §5.3).
     public var retired: [String: Date] = [:]
@@ -115,29 +117,33 @@ public struct MachineSyncRefreshResult: Sendable {
 public enum MachineSyncReader {
     static let pageLimit = 500
 
+    /// Opens this Machine's session and refreshes with it. Throws `notPaired` on an unpaired Machine.
+    public static func refresh(environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult {
+        try await self.refresh(session: MachineSyncSession.open(environment: environment), environment: environment)
+    }
+
     /// Pulls every blob written since the cached cursor (§6.5), decrypts it into the local cache, and saves it.
     /// A blob that fails to decrypt or parse is dropped from the cache and recorded in `errors`.
-    public static func refresh(environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult {
-        guard let settings = try environment.store.loadSettings(), let rawLink = settings.pairingLink else {
-            throw MachineSyncError.notPaired
-        }
-        let link = try MachineSyncPairingLink(parsing: rawLink)
-        let keys = link.keys
-        let client = MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport)
+    public static func refresh(
+        session: MachineSyncSession,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult
+    {
+        let keys = session.keys
 
         // A missing, unreadable, or other-group cache is rebuilt from scratch.
-        var cache = MachineSyncCache(groupID: keys.groupIDBase64URL)
-        if let saved = try? environment.store.loadCache(), saved.groupID == keys.groupIDBase64URL {
-            cache = saved
-        }
+        var cache = session.loadCache() ?? MachineSyncCache(groupID: keys.groupIDBase64URL)
 
         var fetched = 0
         var listed: Set<String> = []
         var lastSeen: [String: Date] = [:]
         repeat {
-            let page = try await client.changes(keys: keys, since: cache.cursor, limit: Self.pageLimit)
+            let page = try await session.client.changes(keys: keys, since: cache.cursor, limit: Self.pageLimit)
             if let retentionDays = page.limits?.retentionDays {
                 cache.retentionDays = retentionDays
+            }
+            if let limits = page.limits {
+                // `null` is an answer too: a group that stopped expiring must not keep its old date.
+                cache.expiresAt = limits.expiresAt.flatMap(Self.parseDate)
             }
             for machine in page.machines where MachineSyncMachineID.isValid(machine.machineId) {
                 listed.insert(machine.machineId)
@@ -175,14 +181,6 @@ public enum MachineSyncReader {
         let v: Int
     }
 
-    private struct RetiredBlob: Decodable {
-        struct Entry: Decodable {
-            let retiredAt: String
-        }
-
-        let machines: [String: Entry]
-    }
-
     static func apply(
         _ blob: MachineSyncClient.ChangesPage.Blob,
         keys: MachineSyncKeys,
@@ -190,14 +188,17 @@ public enum MachineSyncReader {
     {
         let key = "\(blob.machineId)/\(blob.name)"
         let isGroup = blob.machineId == MachineSyncMachineID.group
-        let isDay = blob.name.hasPrefix("day-")
-        guard isGroup ? blob.name == "retired" : (blob.name == "profile" || isDay) else { return }
+        let utcDate = MachineSyncDay.utcDate(fromBlobName: blob.name)
+        guard isGroup
+            ? blob.name == MachineSyncBlobName.retired
+            : (blob.name == MachineSyncBlobName.profile || utcDate != nil)
+        else { return }
 
         // Whatever happens next, the old copy is superseded and must not be shown.
         if isGroup {
             cache.retired = [:]
-        } else if isDay {
-            cache.machines[blob.machineId]?.days[String(blob.name.dropFirst("day-".count))] = nil
+        } else if let utcDate {
+            cache.machines[blob.machineId]?.days[utcDate] = nil
         } else {
             cache.machines[blob.machineId]?.profile = nil
         }
@@ -226,26 +227,24 @@ public enum MachineSyncReader {
 
         do {
             if isGroup {
-                let retired = try decoder.decode(RetiredBlob.self, from: plaintext)
+                let retired = try decoder.decode(MachineSyncRetiredBlob.self, from: plaintext)
                 cache.retired = retired.machines.compactMapValues { Self.parseDate($0.retiredAt) }
-            } else if isDay {
+            } else if let utcDate {
                 let day = try decoder.decode(MachineSyncDayBlob.self, from: plaintext)
-                cache.machines[blob.machineId, default: MachineSyncCache.Machine()]
-                    .days[String(blob.name.dropFirst("day-".count))] = day
+                cache.machines[blob.machineId, default: MachineSyncCache.Machine()].days[utcDate] = day
             } else {
                 let profile = try decoder.decode(MachineSyncProfile.self, from: plaintext)
                 cache.machines[blob.machineId, default: MachineSyncCache.Machine()].profile = profile
             }
         } catch {
-            fail("not a valid \(isDay ? "day" : blob.name) blob")
+            fail("not a valid \(utcDate == nil ? blob.name : "day") blob")
         }
     }
 
     /// The server deletes days past retention without telling readers (§7), so the cache drops them too.
     static func pruneExpiredDays(_ cache: inout MachineSyncCache, now: Date) {
-        guard let oldest = MachineSyncDay.oldestRetainedDate(retentionDays: cache.retentionDays, now: now) else {
-            return
-        }
+        let oldest = MachineSyncDay.dateString(
+            for: MachineSyncDay.oldestRetainedDay(retentionDays: cache.retentionDays, now: now))
         cache.machines = cache.machines.mapValues { machine in
             var machine = machine
             machine.days = machine.days.filter { $0.key >= oldest }
@@ -261,41 +260,70 @@ public enum MachineSyncReader {
     }
 }
 
-extension MachineSyncDay {
-    /// UTC date of the oldest `day-*` blob the server still keeps, or `nil` when retention is unknown.
-    static func oldestRetainedDate(retentionDays: Int?, now: Date) -> String? {
-        retentionDays.map { self.dateString(for: self.startOfDay(now).addingTimeInterval(-86400 * Double($0))) }
-    }
-}
-
 // MARK: - Status
 
-/// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `--json` payload.
+/// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `status` of `GET /sync/status` and to the
+/// main fields of `sync status --json`.
 public struct MachineSyncStatus: Encodable, Sendable, Equatable {
+    /// Spend summed over Spend Buckets. Encodes without the token split, which only `daily` shows.
     public struct Spend: Encodable, Sendable, Equatable {
-        public var costUSD: Double = 0
-        /// Some buckets had no price, so `costUSD` is a lower bound.
+        /// `nil` when none of the buckets was priced.
+        public var costUSD: Double?
+        /// Some buckets had no price, so `costUSD` is a lower bound (or absent).
         public var costIncomplete = false
+        public var inputTokens = 0
+        public var outputTokens = 0
+        public var cacheReadTokens = 0
+        public var cacheCreationTokens = 0
         public var totalTokens = 0
         public var requests = 0
 
+        enum CodingKeys: String, CodingKey {
+            case costUSD
+            case costIncomplete
+            case totalTokens
+            case requests
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            // Always present: `null` means nothing was priced.
+            try container.encode(self.costUSD, forKey: .costUSD)
+            try container.encode(self.costIncomplete, forKey: .costIncomplete)
+            try container.encode(self.totalTokens, forKey: .totalTokens)
+            try container.encode(self.requests, forKey: .requests)
+        }
+
         public var isEmpty: Bool {
-            self.costUSD == 0 && !self.costIncomplete && self.totalTokens == 0 && self.requests == 0
+            (self.costUSD ?? 0) == 0 && !self.costIncomplete && self.totalTokens == 0 && self.requests == 0
+        }
+
+        /// Sort key that puts unpriced Spend after a priced 0.
+        var costRank: Double {
+            self.costUSD ?? -1
         }
 
         mutating func add(_ bucket: MachineSyncDayBlob.Bucket) {
-            if let cost = bucket.costUSD {
-                self.costUSD += cost
-            } else {
-                self.costIncomplete = true
-            }
-            self.totalTokens += bucket.totalTokens ?? 0
-            self.requests += bucket.requests ?? 0
+            self.add(Spend(
+                costUSD: bucket.costUSD,
+                costIncomplete: bucket.costUSD == nil,
+                inputTokens: bucket.inputTokens ?? 0,
+                outputTokens: bucket.outputTokens ?? 0,
+                cacheReadTokens: bucket.cacheReadTokens ?? 0,
+                cacheCreationTokens: bucket.cacheCreationTokens ?? 0,
+                totalTokens: bucket.totalTokens ?? 0,
+                requests: bucket.requests ?? 0))
         }
 
         mutating func add(_ other: Spend) {
-            self.costUSD += other.costUSD
+            if let cost = other.costUSD {
+                self.costUSD = (self.costUSD ?? 0) + cost
+            }
             self.costIncomplete = self.costIncomplete || other.costIncomplete
+            self.inputTokens += other.inputTokens
+            self.outputTokens += other.outputTokens
+            self.cacheReadTokens += other.cacheReadTokens
+            self.cacheCreationTokens += other.cacheCreationTokens
             self.totalTokens += other.totalTokens
             self.requests += other.requests
         }
@@ -354,10 +382,14 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
     public let reportingDay: ReportingDay
     /// The Reporting Day that contains `generatedAt`.
     public let today: String
+    /// When the Sync Group's writes stop. Left out of the JSON when the group never expires.
+    public let expiresAt: Date?
     public let machines: [Machine]
     public let total: Totals
     public let errors: [MachineSyncCache.BlobError]
 
+    /// After expiry, reads keep working for at least this long (§6.4).
+    public static let readOnlyWindow: TimeInterval = 30 * 86400
     /// A Machine is active while its Last Seen is under 5 minutes old (§8.3).
     public static let activeWindow: TimeInterval = 5 * 60
     public static let windowDays = 30
@@ -375,7 +407,8 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
         let dailyWindow = reportingDay.days(endingAt: now, count: Self.dailyWindowDays)
         let dailyWindowSet = Set(dailyWindow)
         let today = window.last ?? reportingDay.day(of: now)
-        let oldestRetained = MachineSyncDay.oldestRetainedDate(retentionDays: cache.retentionDays, now: now)
+        let oldestRetained = MachineSyncDay.dateString(
+            for: MachineSyncDay.oldestRetainedDay(retentionDays: cache.retentionDays, now: now))
 
         var machines: [Machine] = []
         var totalToday = Spend()
@@ -389,7 +422,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
                     guard let hourStart = MachineSyncDay.hourStart(utcDate: utcDate, hour: bucket.hour)
                     else { continue }
                     let day = reportingDay.day(of: hourStart)
-                    if dailyWindowSet.contains(day), oldestRetained.map({ utcDate >= $0 }) ?? true {
+                    if dailyWindowSet.contains(day), utcDate >= oldestRetained {
                         daily.add(bucket, day: day)
                     }
                     guard windowSet.contains(day) else { continue }
@@ -420,7 +453,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
                 last30Days: last30,
                 models: byModel.values
                     .map { ModelSpend(provider: $0.provider, model: $0.model, spend: $0.spend) }
-                    .sorted { ($0.spend.costUSD, $1.provider, $1.model) > ($1.spend.costUSD, $0.provider, $0.model) },
+                    .sorted { ($0.spend.costRank, $1.provider, $1.model) > ($1.spend.costRank, $0.provider, $0.model) },
                 days: window.compactMap { day in byDay[day].map { DaySpend(date: day, spend: $0) } },
                 coverage: Self.coverage(cached, oldestRetained: oldestRetained),
                 daily: daily.entries(in: dailyWindow)))
@@ -434,6 +467,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
             timeZone: reportingDay.timeZone ?? reportingDay.resolvedTimeZone.identifier,
             startHour: reportingDay.startHour)
         self.today = today
+        self.expiresAt = cache.expiresAt
         self.machines = machines.sorted {
             ($0.isThisMachine ? 0 : 1, $0.displayName.lowercased(), $0.machineId)
                 < ($1.isThisMachine ? 0 : 1, $1.displayName.lowercased(), $1.machineId)
@@ -442,11 +476,9 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
         self.errors = cache.errors.values.sorted { ($0.machineID, $0.name) < ($1.machineID, $1.name) }
     }
 
-    private static func coverage(_ machine: MachineSyncCache.Machine, oldestRetained: String?) -> Coverage? {
-        guard var from = machine.profile?.coverageStart ?? machine.days.keys.min() else { return nil }
-        if let oldestRetained {
-            from = max(from, oldestRetained)
-        }
+    private static func coverage(_ machine: MachineSyncCache.Machine, oldestRetained: String) -> Coverage? {
+        guard let start = machine.profile?.coverageStart ?? machine.days.keys.min() else { return nil }
+        let from = max(start, oldestRetained)
         guard let to = machine.lastSeen.map(MachineSyncDay.dateString(for:)) ?? machine.days.keys.max(),
               from <= to
         else { return nil }

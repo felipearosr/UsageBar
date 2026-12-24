@@ -23,5 +23,5 @@ applies; keep it identical to upstream and put fork notes here. Commands below r
   `make test-linux-ui`.
 - Lint: add fork checks to `linux/lint-fork.sh` (`Scripts/lint.sh` calls it with one hook line).
 - Ignores: fork build outputs go in `linux/.gitignore`; `.scratch/` ignores itself.
-- Any edit to an upstream file must be listed in `linux/upstream/hook-allowlist.tsv`; run
-  `./linux/upstream/fork-delta.sh` (see `linux/upstream/FORK-DELTA.md`).
+- Any edit to an upstream file must be listed in `linux/upstream/hook-allowlist.tsv` and stay within its added-line
+  budget there; run `./linux/upstream/fork-delta.sh` (see `linux/upstream/FORK-DELTA.md`).

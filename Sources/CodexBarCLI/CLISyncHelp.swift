@@ -90,8 +90,10 @@ extension CodexBarCLI {
         CodexBar \(version)
 
         Usage:
-          codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>] [--yes]
+          codexbar sync create <enrollment-link> [--name <display-name>] [--replace] [--yes]
                                [--format text|json] [--json] [--json-only] [--pretty]
+          codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>]
+                               [--replace] [--yes] [--format text|json] [--json] [--json-only] [--pretty]
           codexbar sync pair <pairing-link> [--name <display-name>] [--yes]
                              [--format text|json] [--json] [--json-only] [--pretty]
           codexbar sync push [--format text|json] [--json] [--json-only] [--pretty]
@@ -111,7 +113,12 @@ extension CodexBarCLI {
           create  Generates the Sync Group key on this Machine, registers the group on the server (with an
                   Enrollment Token if the server requires one), backfills this Machine's Spend, and prints the
                   Pairing Link. Store the link somewhere safe: it is the recovery key for the group.
+                  An Enrollment Link holds the server address and the token in one string. Pass - to read it
+                  from stdin, which keeps the token out of the process list and shell history.
                   A plain http:// server that isn't loopback asks first; --yes skips the question.
+                  If this Machine is already in a Sync Group, --replace moves it to the new one, and it stays
+                  in the old group if the server refuses. The old Pairing Link is forgotten here: save it
+                  first (`sync link`) if you still need it. Spend already pushed stays on the old server.
           pair    Joins the Sync Group in a Pairing Link and backfills this Machine's Spend for every day the
                   server keeps. A codexbar-sync+http:// link to a host that isn't loopback asks first; --yes
                   skips the question.
@@ -120,6 +127,8 @@ extension CodexBarCLI {
           status  Shows every Machine: display name, active (Last Seen under 5 minutes), today's and 30-day
                   Spend, the split by provider and model, and Coverage. Days follow the Reporting Day: the
                   system timezone and midnight unless sync.json sets "reportingDay" or the flags override it.
+                  Also shows when the Sync Group ends, if the Sync Server set an expiry.
+                  When the Sync Server can't be read, shows the last good data with a note saying why.
           install-timer
                   For Machines without a desktop surface (VPS, SSH devbox): installs a systemd user timer
                   (Linux) or launchd agent (macOS) that runs `codexbar sync push` about every 150 s, with
@@ -139,6 +148,7 @@ extension CodexBarCLI {
 
         Examples:
           codexbar sync create --server https://sync.example.com --token tok_123 --name laptop
+          codexbar sync create -   # then paste the Enrollment Link, press Enter, then Ctrl-D
           codexbar sync pair 'codexbar-sync://sync.example.com#<key>' --name desk
           codexbar sync push
           codexbar sync status --timezone America/Los_Angeles --day-start 4

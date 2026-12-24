@@ -101,10 +101,18 @@ its share, the top provider/model split, and Coverage. It reads the Sync
 Server (`GET /sync/status?refresh=1`) on the push cadence while the tab is
 open, and otherwise only once its data is older than 5 minutes. When a read
 fails or serve stops answering, the last good data stays on screen, greyed,
-under a banner. Unpaired Machines never see the tab strip.
+under a banner that says why (`syncErrorText` maps the `reason` serve sends: an
+unreachable Sync Server, a Machine that has to be paired again, …). Unpaired
+Machines never see the tab strip.
+
+From 7 days before the Sync Group expires, the popover says under its header
+when sync ends, and afterwards how long the data stays readable; the paired
+Settings page says the same. A notification comes 3 days and 1 day before, once
+each, unless notifications are off.
 
 Settings → **Machine Sync** sets it up without a terminal. Unpaired, it offers
-two paths: create a Sync Group (type the server URL; the page asks the server's
+two paths: create a Sync Group (type the server URL, or paste an Enrollment
+Link to fill in the URL and the Enrollment Token; the page asks the server's
 `GET /v1/info` and shows the Enrollment Token field only when the server says
 the token is optional or required; no server is named or suggested) or join
 one by pasting a Pairing Link. Paired, it shows the Sync Server, shows or
@@ -114,7 +122,21 @@ Retire and Forget, runs a push on demand, and leaves the group. Every action
 runs a `codexbar sync …` command with `--json-only`; failures carry a `reason`
 (`machine_limit`, `enrollment_expired`, …) that `syncprefs.js` turns into
 plain language. The Pairing Link reaches `codexbar sync pair -` on stdin, never
-in argv, and the page doesn't log.
+in argv. The Enrollment Token reaches `codexbar sync create -` the same way,
+inside an Enrollment Link; only a token such a link can't carry, or a CLI too
+old to read one, gets `--token`. The page doesn't log.
+
+An Enrollment Link clicked in a browser opens this page with the link filled
+in. The .deb and .rpm install
+[`io.github.felipearosr.UsageBar.desktop`](../packaging/io.github.felipearosr.UsageBar.desktop)
+for the two link schemes. It is D-Bus activated and has no `Exec`, so GIO calls
+`org.freedesktop.Application.Open` on the name the extension owns while it is
+on (`enrollmentbus.js`), and no UsageBar command line holds the token. The
+extension keeps the link in memory, sets `prefs-page` to `sync-link` and opens
+the preferences, which take the link once over the same bus. A bad link shows
+an error. On a paired Machine the page asks first, then offers **Replace Sync
+Group** (`codexbar sync create --replace`), which leaves the old group only
+after the server accepted the new one.
 
 The pure state tests cover idle-render coalescing and cancellation, bounded
 cost-cache invalidation (including empty results), keyed provider-row reuse and
@@ -131,7 +153,9 @@ It starts an isolated headless GNOME session, injects deterministic cost data,
 opens the real dashboard, verifies that its range/metric/breakdown controls are
 painted on-screen, exercises each control family, checks the four-provider cap,
 and fails on extension JavaScript errors. Every run prints paths to its JSON
-result, GNOME log, and full-stage PNG screenshot under `/tmp`.
+result, GNOME log, and full-stage PNG screenshot under `/tmp`. Settings and
+the CLI's `config.json` live in the run's own directory there, so concurrent
+runs don't change each other's settings or yours.
 
 ## Provider logos
 
@@ -192,19 +216,41 @@ download as its last pass, clicking Not now and then Download.
 
 ## Files
 
+- `usagebar@felipearosr.github.io/clicompat.js`: decides from the CLI's
+  capability report (`/health` for the popover, `--version --json` for
+  Settings) which fork-only features it has. `clifeatures.js`, its table of
+  names and minimum UsageBar versions, is generated from
+  `Sources/CodexBarCLI/CLICapabilities.swift`: after changing that enum, run
+  `python3 linux/usagebar-gnome/tools/gen-capabilities.py`. `make lint` and CI
+  fail while a copy is stale. Tested in `tests/clicompat.test.mjs` and
+  `tests/test_gen_capabilities.py`.
 - `usagebar@felipearosr.github.io/payload.js`: pure `/usage` row and window
   helpers, including tertiary pace. Tested in `tests/payload.test.mjs`.
 - `usagebar@felipearosr.github.io/notify.js`: pure Quota notification planner.
   Its memo survives disable/enable and stale rows, and prunes expired cycles.
   Tested in `tests/notify.test.mjs`.
+- `usagebar@felipearosr.github.io/syncexpiry.js`: when a Sync Group ends: the
+  notice and the once-only notifications, with a memo kept in GSettings.
+  Tested in `tests/syncexpiry.test.mjs`.
 - `usagebar@felipearosr.github.io/servesupervisor.js`: serve child supervisor
   with restart backoff, a port per spawn, and SIGTERM followed by SIGKILL.
   Pure logic tested in `tests/servesupervisor.test.mjs`.
+- `usagebar@felipearosr.github.io/servelimit.js`: runs serve in its own systemd
+  scope with a memory limit (1.5 GB, plus 512 MB of swap), bound to the shell's
+  service so it stops with it, or without a limit where `systemd-run` doesn't
+  work. Tested in `tests/servelimit.test.mjs`.
 - `usagebar@felipearosr.github.io/serveclient.js`: the only module that
   builds serve URLs: one method per route, request sharing (`inflight.js`)
   and typed errors, over an injected transport. Tested in
   `tests/serveclient.test.mjs`. `httptransport.js` is that transport over
-  Soup 3.
+  Soup 3. `serveclient.js` also holds serve's capability report, and for a CLI
+  without one the 404 probe on `/sync/status`; without Machine Sync it sends
+  no `/sync/*` request.
+- `usagebar@felipearosr.github.io/syncmonitor.js`: the Machine Sync state and
+  tick: when to ask `/health`, read the status, push, and what a failure
+  keeps on screen. Tested in `tests/syncmonitor.test.mjs`.
+- `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
+  Node tests and the UI smoke, which connects it with `_connectServe`.
 - `usagebar@felipearosr.github.io/clirunner.js`: the only way the extension
   and Settings run a single CLI command, apart from those opened in a
   terminal: takes a verb (arguments, timeout,
@@ -245,6 +291,10 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/syncpage.js` — the Machine Sync preferences
   page; `syncprefs.js` holds its CLI invocations and error texts (pure; tested
   in `tests/syncprefs.test.mjs`).
+- `usagebar@felipearosr.github.io/enrollmentlinks.js` — Enrollment Links
+  opened from a browser, kept in memory until the preferences take them (pure;
+  tested in `tests/enrollmentlinks.test.mjs`); `enrollmentbus.js` is its D-Bus
+  side.
 - `usagebar@felipearosr.github.io/schemas/` — GSettings schema
   (`org.gnome.shell.extensions.usagebar`); re-run `glib-compile-schemas`
   after editing.

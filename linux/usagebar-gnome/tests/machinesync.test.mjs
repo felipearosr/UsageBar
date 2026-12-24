@@ -10,6 +10,7 @@ import {
     coverageShortfall,
     coverageText,
     MACHINE_PALETTE,
+    freshExpiresAt,
     machineDetailView,
     machinesView,
     shareText,
@@ -23,6 +24,7 @@ import {
     shortCoverageText,
     spendScopeOptions,
     spendText,
+    syncErrorText,
     SYNC_PUSH_SECS,
     SYNC_STALE_SECS,
 } from '../usagebar@felipearosr.github.io/machinesync.js';
@@ -115,8 +117,8 @@ test('hidden tab reads only once the data is older than 5 minutes', () => {
 });
 
 test('the tab is hidden entirely when not paired', () => {
-    assert.deepEqual(machinesView(null), {hidden: true});
-    assert.deepEqual(machinesView({paired: false}), {hidden: true});
+    assert.deepEqual(machinesView(null), {hidden: true, expiry: null});
+    assert.deepEqual(machinesView({paired: false}), {hidden: true, expiry: null});
 });
 
 test('paired but never read shows a loading state', () => {
@@ -155,6 +157,44 @@ test('a failed read keeps the last good data, greyed, with a banner', () => {
     assert.equal(view.stale, true);
     assert.equal(view.machines.length, 2);
     assert.match(view.banner, /Can't reach the Sync Server\. Showing data from 1 min ago\./);
+});
+
+test('each reason of a failed read has its own sentence', () => {
+    const unreachable = "Can't reach the Sync Server.";
+    const badLink = "This Machine's Pairing Link doesn't work. Pair it again in Settings.";
+    const neutral = 'The last Machine Sync read failed.';
+    const cases = [
+        [undefined, unreachable],
+        [null, unreachable],
+        ['', unreachable],
+        ['network', unreachable],
+        ['group_not_found', "The Sync Server doesn't know this Sync Group. Pair this Machine again in Settings."],
+        ['invalid_key', badLink],
+        ['invalid_address', badLink],
+        ['not_paired', "This Machine isn't in a Sync Group."],
+        ['http_500', 'The Sync Server is having problems.'],
+        ['http_503', 'The Sync Server is having problems.'],
+        ['rate_limited', 'The Sync Server is getting too many requests.'],
+        ['enrollment_expired', 'The Enrollment Token or this Sync Group has expired.'],
+        ['unsupported_server', "This Sync Server doesn't support this version of Machine Sync."],
+        ['invalid_response', "The Sync Server sent an answer UsageBar can't read."],
+        ['http_418', neutral],
+        ['machine_limit', neutral],
+        ['constructor', neutral],
+    ];
+    for (const [reason, text] of cases)
+        assert.equal(syncErrorText(reason), text, String(reason));
+});
+
+test('the banner explains the reason and keeps the age of the data', () => {
+    const banner = (overrides, options = {}) =>
+        machinesView(payload(overrides), {now: NOW, ...options}).banner;
+    assert.equal(banner({error: 'unknown group', reason: 'group_not_found'}),
+        "The Sync Server doesn't know this Sync Group. Pair this Machine again in Settings. Showing data from 1 min ago.");
+    assert.equal(banner({}, {fetchError: Object.assign(new Error('HTTP 502'), {reason: 'http_503'})}),
+        'The Sync Server is having problems. Showing data from 1 min ago.');
+    assert.equal(banner({}, {fetchError: Object.assign(new Error('refused'), {reason: null})}),
+        "codexbar serve isn't answering. Showing data from 1 min ago.");
 });
 
 test('data older than 5 minutes is stale even without an error', () => {
@@ -744,4 +784,39 @@ test('spendScopeDetails is empty while unpaired', () => {
     const {details, warn} = spendScopeDetails({paired: false});
     assert.equal(details.size, 0);
     assert.equal(warn, false);
+});
+
+test('an expiring Sync Group sets expiry without marking the data stale', () => {
+    const p = payload();
+    // The day depends on the time zone; exact dates are covered in syncexpiry.test.mjs.
+    p.status.expiresAt = '2026-09-26T12:30:00Z';
+    const view = machinesView(p, {now: NOW});
+    assert.match(view.expiry, /^Sync ends in 2 days \(Sep 2[67]\)$/);
+    assert.equal(view.banner, null);
+    assert.equal(view.stale, false);
+    // A group of one Machine, without a machine picker, says it too.
+    p.status.machines = p.status.machines.slice(0, 1);
+    assert.equal(machinesView(p, {now: NOW}).expiry, view.expiry);
+});
+
+test('only fresh data is trusted for an expiry notification', () => {
+    const p = payload();
+    p.status.expiresAt = '2026-09-26T12:30:00Z';
+    p.refreshedAt = new Date(NOW - 299 * 1000).toISOString();
+    assert.equal(freshExpiresAt(p, NOW), p.status.expiresAt);
+    p.refreshedAt = new Date(NOW - 300 * 1000).toISOString();
+    assert.equal(freshExpiresAt(p, NOW), null);
+    p.refreshedAt = undefined;
+    assert.equal(freshExpiresAt(p, NOW), null);
+    for (const other of [null, {paired: false}, payload()])
+        assert.equal(freshExpiresAt(other, NOW), null);
+});
+
+test('expiry is null when there is nothing to say about it', () => {
+    const far = payload();
+    far.status.expiresAt = '2027-09-24T12:30:00Z';
+    const never = payload();
+    never.status.expiresAt = null;
+    for (const p of [null, {paired: false}, {paired: true}, payload(), never, far])
+        assert.equal(machinesView(p, {now: NOW}).expiry, null);
 });

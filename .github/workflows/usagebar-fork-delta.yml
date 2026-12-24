@@ -2,8 +2,9 @@ name: UsageBar fork delta
 
 # Fork-only. Lints and tests the linux/upstream/ scripts, then runs the fork
 # delta report: it fails when a change edits an upstream (steipete/CodexBar)
-# file that isn't on linux/upstream/hook-allowlist.tsv. Upstream has no copy
-# of this file, so merging upstream never changes or triggers it.
+# file that isn't on linux/upstream/hook-allowlist.tsv, or grows a listed one
+# past its added-line budget. Upstream has no copy of this file, so merging
+# upstream never changes or triggers it.
 # See linux/upstream/FORK-DELTA.md.
 
 on:

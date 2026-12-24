@@ -194,14 +194,18 @@ struct MachineSyncManagementTests {
         #expect(!again.active)
     }
 
-    @Test
-    func `an unreadable retired list is left alone`() async throws {
+    @Test(arguments: [
+        #"{"v":2,"machines":{}}"#,
+        #"{"v":1}"#,
+        #"{"v":1,"machines":{"AAAAAAAAAAAAAAAAAAAAAA":{"note":"no date"}}}"#,
+    ])
+    func `an unreadable retired list is left alone`(json: String) async throws {
         let (laptop, desk) = try await self.twoMachines()
         defer {
             laptop.cleanup()
             desk.cleanup()
         }
-        try self.storeRetired(#"{"v":2,"machines":{}}"#, in: laptop)
+        try self.storeRetired(json, in: laptop)
         let before = laptop.server.blob(machineID: "group", name: "retired")
 
         await #expect(throws: MachineSyncError.unreadableRetiredBlob) {
