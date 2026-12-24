@@ -269,7 +269,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
     public struct Spend: Encodable, Sendable, Equatable {
         /// `nil` when none of the buckets was priced.
         public var costUSD: Double?
-        /// Some buckets had no price, so `costUSD` is a lower bound (or absent).
+        /// Some requests had no price, so `costUSD` is a lower bound (or absent).
         public var costIncomplete = false
         public var inputTokens = 0
         public var outputTokens = 0
@@ -306,7 +306,8 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
         mutating func add(_ bucket: MachineSyncDayBlob.Bucket) {
             self.add(Spend(
                 costUSD: bucket.costUSD,
-                costIncomplete: bucket.costUSD == nil,
+                // Older releases write no count, only a bucket without a cost.
+                costIncomplete: bucket.costUSD == nil || (bucket.unpricedRequests ?? 0) > 0,
                 inputTokens: bucket.inputTokens ?? 0,
                 outputTokens: bucket.outputTokens ?? 0,
                 cacheReadTokens: bucket.cacheReadTokens ?? 0,

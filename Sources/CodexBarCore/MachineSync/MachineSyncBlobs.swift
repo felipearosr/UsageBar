@@ -56,6 +56,9 @@ public struct MachineSyncDayBlob: Codable, Sendable, Equatable {
         public var cacheCreationTokens: Int?
         public var totalTokens: Int?
         public var requests: Int?
+        /// Requests that had no price and are missing from `costUSD`. Written only when there are any; blobs from
+        /// before this field never have it.
+        public var unpricedRequests: Int?
     }
 
     public var v: Int = 1
@@ -77,7 +80,8 @@ public struct MachineSyncDayBlob: Codable, Sendable, Equatable {
                 cacheReadTokens: spend.cacheReadTokens,
                 cacheCreationTokens: spend.cacheCreationTokens,
                 totalTokens: spend.totalTokens,
-                requests: spend.requests))
+                requests: spend.requests,
+                unpricedRequests: spend.unpricedRequests > 0 ? spend.unpricedRequests : nil))
         }
         return byDay.mapValues { buckets in
             MachineSyncDayBlob(buckets: buckets.sorted {

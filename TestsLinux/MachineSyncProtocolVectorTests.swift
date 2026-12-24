@@ -198,6 +198,60 @@ struct MachineSyncProtocolVectorTests {
         #expect(try String(bytes: MachineSyncJSON.encode(blob), encoding: .utf8) == json)
     }
 
+    /// The day blob as releases before `unpricedRequests` read it. Leave it as it is.
+    private struct FormerDayBlob: Codable {
+        struct Bucket: Codable {
+            var hour: Int
+            var provider: String
+            var model: String
+            var costUSD: Double?
+            var inputTokens: Int?
+            var outputTokens: Int?
+            var cacheReadTokens: Int?
+            var cacheCreationTokens: Int?
+            var totalTokens: Int?
+            var requests: Int?
+        }
+
+        var v: Int = 1
+        var buckets: [Bucket]
+    }
+
+    @Test
+    func `a day blob with unpriced requests reads in this release and the previous one`() throws {
+        let vector = try #require(Self.vectors.envelopes.first { $0.name == "day-2026-09-21" })
+        let plaintext = Data(vector.plaintext.utf8)
+
+        let blob = try JSONDecoder().decode(MachineSyncDayBlob.self, from: plaintext)
+        #expect(blob.buckets.map(\.costUSD) == [1.84, nil, 1.84])
+        #expect(blob.buckets.map(\.unpricedRequests) == [1, 2, nil])
+        #expect(try JSONDecoder().decode(MachineSyncDayBlob.self, from: MachineSyncJSON.encode(blob)) == blob)
+
+        let former = try JSONDecoder().decode(FormerDayBlob.self, from: plaintext)
+        #expect(former.v == 1)
+        #expect(former.buckets.map(\.hour) == [8, 9, 10])
+        #expect(former.buckets.map(\.costUSD) == [1.84, nil, 1.84])
+        #expect(former.buckets.map(\.requests) == [41, 2, 41])
+    }
+
+    @Test
+    func `a day blob counts unpriced requests only when it has some`() throws {
+        let hour = MachineSyncTestContext.utc(2026, 9, 24, 9)
+        let priced = MachineSyncTestContext.bucket(hour, model: "a")
+        var partlyPriced = MachineSyncTestContext.bucket(hour, model: "b")
+        partlyPriced.unpricedRequests = 2
+
+        let day = try #require(MachineSyncDayBlob.days(from: [priced, partlyPriced])["day-2026-09-24"])
+
+        #expect(day.buckets.map(\.costUSD) == [1.5, 1.5])
+        #expect(day.buckets.map(\.unpricedRequests) == [nil, 2])
+        // A fully priced day keeps the bytes it was uploaded with, so an upgrade uploads nothing again.
+        let pricedDay = try #require(MachineSyncDayBlob.days(from: [priced])["day-2026-09-24"])
+        #expect(try String(bytes: MachineSyncJSON.encode(pricedDay), encoding: .utf8) == #"{"buckets":[{"costUSD":1.5,"#
+            + #""hour":9,"inputTokens":100,"model":"a","outputTokens":20,"provider":"claude","requests":3,"#
+            + #""totalTokens":120}],"v":1}"#)
+    }
+
     @Test
     func `the day name parser inverts the blob name`() {
         let date = MachineSyncTestContext.utc(2026, 9, 3, 23)

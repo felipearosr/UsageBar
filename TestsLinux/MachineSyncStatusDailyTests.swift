@@ -12,7 +12,8 @@ struct MachineSyncStatusDailyTests {
         _ hour: Int,
         _ provider: String,
         _ model: String,
-        cost: Double?) -> MachineSyncDayBlob.Bucket
+        cost: Double?,
+        unpricedRequests: Int? = nil) -> MachineSyncDayBlob.Bucket
     {
         .init(
             hour: hour,
@@ -24,7 +25,8 @@ struct MachineSyncStatusDailyTests {
             cacheReadTokens: 10,
             cacheCreationTokens: 5,
             totalTokens: 135,
-            requests: 3)
+            requests: 3,
+            unpricedRequests: unpricedRequests)
     }
 
     /// Two Machines, several providers and models, priced and unpriced buckets, and buckets on both sides of a
@@ -204,6 +206,37 @@ struct MachineSyncStatusDailyTests {
         #expect(try Self.json(status.total.today) == total)
         #expect(try Self.json(day).contains(#""costIncomplete":true"#))
         #expect(try Self.json(day).contains(#""totalCost":null"#))
+    }
+
+    @Test
+    func `a partly priced bucket keeps its cost and marks its day incomplete`() throws {
+        var cache = MachineSyncCache(groupID: "g")
+        var machine = MachineSyncCache.Machine(lastSeen: Self.now)
+        machine.days = [
+            "2026-09-23": MachineSyncDayBlob(buckets: [
+                Self.bucket(9, "claude", "claude-sonnet-4-5", cost: 1, unpricedRequests: 0),
+                Self.bucket(10, "claude", "claude-sonnet-4-5", cost: 1),
+            ]),
+            "2026-09-24": MachineSyncDayBlob(buckets: [
+                Self.bucket(9, "claude", "claude-sonnet-4-5", cost: 2, unpricedRequests: 1),
+                Self.bucket(9, "codex", "gpt-5", cost: 0.5),
+            ]),
+        ]
+        cache.machines[Self.laptopID] = machine
+
+        let status = Self.status(cache)
+        let daily = try #require(status.machines.first).daily
+
+        // No count and a count of zero both mean every request had a price.
+        #expect(daily.map(\.spend.costIncomplete) == [false, true])
+        #expect(daily.map(\.spend.costUSD) == [2, 2.5])
+        let today = try #require(daily.last)
+        #expect(today.providers.map(\.provider) == ["claude", "codex"])
+        #expect(today.providers.map(\.spend.costIncomplete) == [true, false])
+        #expect(try Self.json(today).contains(#""costIncomplete":true,"date":"2026-09-24""#))
+        #expect(try Self.json(today).contains(#""totalCost":2.5"#))
+        #expect(status.total.today.costUSD == 2.5)
+        #expect(status.total.today.costIncomplete)
     }
 
     @Test

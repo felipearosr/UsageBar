@@ -10,6 +10,7 @@ import {
     hkdfSha256,
     openEnvelope,
     pad,
+    parseDayBlob,
     parseEnrollmentLink,
     parsePairingLink,
     parseRetiredBlob,
@@ -131,6 +132,38 @@ test('the pairing link scheme is case-insensitive', () => {
 test('the envelope vectors pin a plaintext that is exactly one padding block', () => {
     const { envelopes } = buildVectors();
     assert.ok(envelopes.some((blob) => Buffer.byteLength(blob.plaintext) === 1024));
+});
+
+test('every day vector is a valid day blob, and one counts unpriced requests', () => {
+    const days = buildVectors().envelopes.filter((blob) => blob.name.startsWith('day-'));
+    const parsed = Object.fromEntries(days.map((blob) => [blob.name, parseDayBlob(blob.plaintext)]));
+    const costs = parsed['day-2026-09-21'].map(({ costUSD, unpricedRequests, costIncomplete }) => (
+        { costUSD, unpricedRequests, costIncomplete }));
+    assert.deepEqual(costs, [
+        { costUSD: 1.84, unpricedRequests: 1, costIncomplete: true },
+        { costUSD: undefined, unpricedRequests: 2, costIncomplete: true },
+        { costUSD: 1.84, unpricedRequests: 0, costIncomplete: false },
+    ]);
+    // Written before the field existed: an absent count is zero, and a missing cost is still incomplete.
+    const former = parsed['day-2026-09-22'];
+    assert.ok(former.every((bucket) => bucket.unpricedRequests === 0));
+    assert.deepEqual(former.filter((bucket) => bucket.costIncomplete).map((bucket) => bucket.hour), [13]);
+});
+
+test('a day blob without the documented shape is rejected', () => {
+    const bucket = { hour: 1, provider: 'claude', model: 'fictional-model-a' };
+    assert.equal(parseDayBlob(JSON.stringify({ v: 1, buckets: [bucket] })).length, 1);
+    for (const body of [
+        { v: 2, buckets: [] },
+        { v: 1 },
+        { v: 1, buckets: [{ ...bucket, hour: 24 }] },
+        { v: 1, buckets: [{ hour: 1, provider: 'claude' }] },
+        { v: 1, buckets: [{ ...bucket, costUSD: '1' }] },
+        { v: 1, buckets: [{ ...bucket, unpricedRequests: -1 }] },
+        { v: 1, buckets: [{ ...bucket, unpricedRequests: 1.5 }] },
+    ]) {
+        assert.throws(() => parseDayBlob(JSON.stringify(body)), JSON.stringify(body));
+    }
 });
 
 test('every retired vector is a valid retired blob, and one carries unknown fields', () => {
