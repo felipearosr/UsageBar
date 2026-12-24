@@ -43,7 +43,7 @@ Tests/CodexBarTests/CostUsageClaudeWriteAmplificationTests.swift	Spend Buckets	4
 Tests/CodexBarTests/CostUsageScannerClaudeCacheUpgradeTests.swift	Spend Buckets	3	Claude cache schema version and omittedFields in fixtures; #60
 
 # OpenCode on Linux: local-history fallback in Auto mode (upstream candidate: #53)
-Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift	OpenCode on Linux	45	Auto-mode local-history fallback and web-support exemption; #53
+Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift	OpenCode on Linux	5	one call each into OpenCodeLocalHistoryFallback.swift: Auto-mode strategies and web-support exemption; #53
 Tests/CodexBarTests/CLIEntryTests.swift	OpenCode on Linux	38	Auto-mode web-support exemption assertions; #53
 docs/opencode.md	OpenCode on Linux	7	local-history source and Auto-mode order; #53
 
