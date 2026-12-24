@@ -60,11 +60,25 @@ extensions.gnome.org version doesn't include it.
 Until then, use the [UsageBar package](#the-usagebar-package), or install the
 same zip extensions.gnome.org will get from a release:
 
-1. Download `usagebar@felipearosr.github.io-<version>.shell-extension.zip`
-   and its `.sha256` from
-   [Releases](https://github.com/felipearosr/UsageBar/releases), then check
-   it: `sha256sum -c usagebar@felipearosr.github.io-*.shell-extension.zip.sha256`.
-2. `gnome-extensions install --force usagebar@felipearosr.github.io-*.shell-extension.zip`
+1. Pick a version from
+   [Releases](https://github.com/felipearosr/UsageBar/releases) and set `v` to
+   it (1.1.0-rc.1 or newer; 1.0.0 has no zip), then download the zip and its
+   `.sha256` and check the zip:
+
+   ```sh
+   v=1.1.0-rc.5
+   zip="usagebar@felipearosr.github.io-$v.shell-extension.zip"
+   url="https://github.com/felipearosr/UsageBar/releases/download/usagebar-v$v/usagebar%40felipearosr.github.io-$v.shell-extension.zip"
+   curl -fL -o "$zip" "$url"
+   curl -fL -o "$zip.sha256" "$url.sha256"
+   sha256sum -c "$zip.sha256"
+   ```
+
+   `-o` is needed because GitHub's download URL spells the `@` as `%40`, and
+   `curl -O` would save the zip under that name, which the check and the
+   install don't look for.
+2. In the same terminal, install it:
+   `gnome-extensions install --force "usagebar@felipearosr.github.io-$v.shell-extension.zip"`
 3. Log out and back in once, then
    `gnome-extensions enable usagebar@felipearosr.github.io`.
 4. Install the [command-line helper](#the-command-line-helper).
