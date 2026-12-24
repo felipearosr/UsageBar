@@ -44,6 +44,7 @@ Tests/CodexBarTests/CostUsageScannerClaudeCacheUpgradeTests.swift	Spend Buckets	
 
 # OpenCode on Linux: local-history fallback in Auto mode (upstream candidate: #53)
 Sources/CodexBarCore/Providers/OpenCode/OpenCodeProviderDescriptor.swift	OpenCode on Linux	5	one call each into OpenCodeLocalHistoryFallback.swift: Auto-mode strategies and web-support exemption; #53
+Sources/CodexBarCore/Providers/OpenCodeGo/OpenCodeGoLocalUsageReader.swift	OpenCode on Linux	6	providerID property (default opencode-go) used in the SQL filter and the auth.json lookup, so the fork-owned OpenCodeLocalUsageReader.swift can wrap the reader for opencode (#148); goes if upstream takes a provider id; #53
 Tests/CodexBarTests/CLIEntryTests.swift	OpenCode on Linux	38	Auto-mode web-support exemption assertions; #53
 docs/opencode.md	OpenCode on Linux	7	local-history source and Auto-mode order; #53
 

@@ -135,7 +135,8 @@ Ordered by leverage. Confidence is HIGH unless noted.
   in the maintainer's notes).
 - **S5** `OpenCodeLocalUsageReader.swift` is a copy of the OpenCodeGo reader
   without upstream's idle-WAL `?immutable=1` fallback (`grep immutable` → 0 vs
-  5) and ignores `XDG_DATA_HOME`. S, MED.
+  5) and ignores `XDG_DATA_HOME`. S, MED. Copy replaced by a wrapper over the
+  OpenCodeGo reader in #148; `XDG_DATA_HOME` is still ignored, by both.
 - **E10** The inline Python for OpenCode Go cost (`extension.js:616-672`,
   run at `:2599`) runs without `-I` from the Shell's cwd and reruns every
   2–3 min in the background. Short term: `python3 -I` + neutral cwd; long

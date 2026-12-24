@@ -31,6 +31,7 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
 
     private let authURL: URL
     private let databaseURL: URL
+    var providerID = "opencode-go"
 
     public init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
         let openCodeDirectory = homeDirectory
@@ -47,7 +48,7 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
     }
 
     public func fetch(now: Date = Date(), historyDays: Int = 30) throws -> OpenCodeGoUsageSnapshot {
-        let hasAuth = Self.hasAuthKey(at: self.authURL)
+        let hasAuth = Self.hasAuthKey(at: self.authURL, providerID: self.providerID)
         guard FileManager.default.fileExists(atPath: self.databaseURL.path) else {
             if hasAuth {
                 throw OpenCodeGoLocalUsageError.historyUnavailable("database not found")
@@ -107,6 +108,7 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
             throw Self.sqliteFailure(db: db, resultCode: prepareResult)
         }
         defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, self.providerID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
 
         var rows: [UsageRow] = []
         while true {
@@ -179,7 +181,7 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
             THEN json_extract(data, '$.tokens') END AS tokens
         FROM message
         WHERE json_valid(data)
-          AND json_extract(data, '$.providerID') = 'opencode-go'
+          AND json_extract(data, '$.providerID') = ?1
           AND json_extract(data, '$.role') = 'assistant'
     """
 
@@ -251,10 +253,10 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
         let message: String
     }
 
-    private static func hasAuthKey(at url: URL) -> Bool {
+    private static func hasAuthKey(at url: URL, providerID: String) -> Bool {
         guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let entry = object["opencode-go"] as? [String: Any],
+              let entry = object[providerID] as? [String: Any],
               let key = entry["key"] as? String
         else {
             return false
