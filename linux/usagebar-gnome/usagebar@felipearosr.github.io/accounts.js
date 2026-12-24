@@ -263,8 +263,13 @@ export function accountsRenderKey(card) {
 // altogether, since serve now answers it with one untagged row. Otherwise
 // a later provider-level error row would bring the removed account back
 // through mergeStale's expansion of the previous tagged rows.
-export function forgetAccount(rows, provider, accountId) {
+// sole: the account was the provider's only one, so its untagged row goes
+// too; mergeStale would otherwise lend its Quota to the next error row.
+// Without it an untagged row belongs to the account that is left, and stays.
+export function forgetAccount(rows, provider, accountId, {sole = false} = {}) {
     const list = Array.isArray(rows) ? rows : [];
+    if (sole)
+        return list.filter(row => row.provider !== provider);
     const kept = list.filter(row => !(row.provider === provider && row.accountId === accountId));
     const tagged = kept.filter(row => row.provider === provider && hasAccountId(row));
     if (tagged.length >= 2)

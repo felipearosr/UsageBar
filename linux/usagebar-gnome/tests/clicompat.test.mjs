@@ -50,7 +50,7 @@ test('compareVersions follows semver precedence and ignores build metadata', () 
 
 test('meetsMinimum compares against a minimum version', () => {
     for (const [name, {minVersion}] of Object.entries(FEATURES))
-        assert.equal(meetsMinimum('1.1.0-rc.5', minVersion), true, name);
+        assert.equal(meetsMinimum('1.1.0-rc.6', minVersion), true, name);
     assert.equal(meetsMinimum('1.1.0-rc.3', '1.1.0-rc.4'), false);
     assert.equal(meetsMinimum('1.0.0', '1.1.0-rc.4'), false);
     assert.equal(meetsMinimum(null, '1.0.0'), false);

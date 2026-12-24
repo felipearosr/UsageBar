@@ -52,6 +52,7 @@ test('each method asks for its own route', () => {
     h.client.syncStatus({refresh: true}, cb);
     h.client.syncPush(cb);
     h.client.accountKinds(cb);
+    h.client.accounts('open router&x', cb);
     assert.deepEqual(h.sent.map(({request}) => `${request.method} ${request.url}`), [
         'GET http://127.0.0.1:42001/usage',
         'GET http://127.0.0.1:42001/usage?accounts=all',
@@ -61,6 +62,7 @@ test('each method asks for its own route', () => {
         'GET http://127.0.0.1:42001/sync/status?refresh=1',
         'POST http://127.0.0.1:42001/sync/push',
         'GET http://127.0.0.1:42001/accounts/kinds',
+        'GET http://127.0.0.1:42001/accounts?provider=open%20router%26x',
     ]);
     for (const {request} of h.sent) {
         assert.equal(request.headers, null);
@@ -246,6 +248,19 @@ test('account actions carry the token and a JSON body, and are never shared', ()
     h.client.accountAction(removeRequest({provider: 'openrouter', accountId: 'token:1'}),
         {actionToken: 'secret'}, () => {});
     assert.equal(h.sent[2].request.timeoutSecs, null);
+});
+
+test('two account lists for one provider are two requests, each with its own answer', () => {
+    const h = harness();
+    const before = recorder();
+    const after = recorder();
+    h.client.accounts('openrouter', before.cb);
+    h.client.accounts('openrouter', after.cb);
+    assert.equal(h.sent.length, 2);
+    h.sent[0].json([{accountId: 'token:a'}]);
+    assert.deepEqual([before.calls, after.calls], [[[[{accountId: 'token:a'}], null]], []]);
+    h.sent[1].json([]);
+    assert.deepEqual(after.calls, [[[], null]]);
 });
 
 test('nothing fires after close', () => {

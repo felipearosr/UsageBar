@@ -25,6 +25,11 @@ enum CLICapability: String, CaseIterable, Encodable, Sendable {
     /// - Label: Adding accounts
     /// - Since: 1.1.0-rc.4
     case providerAccountKinds
+    /// serve's `GET /accounts?provider=<id>`: the token accounts a provider's `/usage` row uses, including an only
+    /// account (CLIServeProviderAccountActions.swift).
+    /// - Label: Listing accounts
+    /// - Since: 1.1.0-rc.6
+    case providerAccountList
     /// serve's `POST /accounts/add`: store a labelled key or cookie as a new Provider Account.
     /// - Label: Adding key accounts
     /// - Since: 1.1.0-rc.4
@@ -57,6 +62,7 @@ enum CLICapability: String, CaseIterable, Encodable, Sendable {
     /// (CLIServeActionGuard.swift), since it refuses every one of them without it.
     static let accountActions: Set<CLICapability> = [
         .providerAccountKinds,
+        .providerAccountList,
         .providerAccountAddKey,
         .providerAccountAddCliLogin,
         .providerAccountRename,

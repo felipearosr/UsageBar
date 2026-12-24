@@ -132,12 +132,16 @@ import {
     addAction,
     addKeyRequest,
     cliLoginArgv,
+    keyAccountActions,
     keyFormError,
+    readAccounts,
     readKinds,
     removeRequest,
     renameFormError,
     renameRequest,
     rowActions,
+    soleAccount,
+    wantsAccounts,
     wantsKinds,
 } from './accountactions.js';
 import {
@@ -1782,6 +1786,12 @@ export default class UsageBarExtension extends Extension {
         // per card for the panel, overview, issues and notifications.
         this._usageRows = [];
         this._accountCards = new Map();
+        // Provider → its key accounts as GET /accounts listed them, for the
+        // cards whose one row doesn't name its account.
+        this._accountLists = new Map();
+        this._accountListsRound = 0;
+        // Accounts removed while the current /usage fetch is out.
+        this._removedAccounts = [];
         this._names = {};
         this._namesVersion = 0;
         this._selectedProvider = null;
@@ -2228,6 +2238,9 @@ export default class UsageBarExtension extends Extension {
         this._usageRefetchQueued = false;
         this._accountKindsInFlight = false;
         this._accountKinds = null;
+        this._accountLists = new Map();
+        this._accountListsRound = 0;
+        this._removedAccounts = [];
         this._accountSwitch = idleSwitch();
         this._usageWaiters = [];
         if (this._tickId) {
@@ -2613,12 +2626,14 @@ export default class UsageBarExtension extends Extension {
                 return;
             this._fetchInFlight = false;
             this._retryInFlight = false;
+            // Only this fetch may predate them, whether it worked or not.
+            const removed = this._removedAccounts.splice(0);
             let failure = error;
             if (!failure) {
                 // Rows that can't be applied count as a failed fetch: polling
                 // and whoever waits for this refresh must go on.
                 try {
-                    this._applyUsage(rows, accountRows);
+                    this._applyUsage(rows, accountRows, removed);
                 } catch (e) {
                     console.error(e, 'usagebar: usage update failed');
                     failure = e;
@@ -2640,10 +2655,14 @@ export default class UsageBarExtension extends Extension {
         });
     }
 
-    _applyUsage(rows, accountRows) {
+    _applyUsage(rows, accountRows, removed = []) {
         this._usageAccountRows = accountRows;
         this._usageRows = mergeStale(this._usageRows ?? [], rows);
+        // Accounts removed while this fetch was out may be in its answer.
+        for (const {provider, id, sole} of removed)
+            this._usageRows = forgetAccount(this._usageRows, provider, id, {sole});
         this._buildAccountCards();
+        this._fetchAccountLists();
         this._loadClaudeAccountPlan();
         this._lastFetchAt = Date.now();
         this._trackIssueSince(this._rows);
@@ -4315,11 +4334,66 @@ export default class UsageBarExtension extends Extension {
                                 finish(assertions, error);
                                 return;
                             }
-                            later(600, () => capture('accounts-after-actions.png', () => finish(assertions)));
+                            later(600, () => capture('accounts-after-actions.png', () => soleAccountSmoke(assertions)));
                         });
                     });
                 });
             }));
+        };
+
+        // Down to one key account (#181): its card has no account blocks, and
+        // still offers rename and remove. Removing it leaves neither.
+        const soleAccountSmoke = assertions => {
+            const sole = () => {
+                const row = this._rows.find(r => r.provider === 'openrouter');
+                return row ? this._soleAccount(row) : null;
+            };
+            const actionButtons = () => descendants(this._indicator._detailBox)
+                .filter(actor => actor.style_class?.includes('usagebar-account-action'));
+            const attempt = step => {
+                try {
+                    step();
+                } catch (error) {
+                    finish(assertions, error);
+                }
+            };
+            const checkCard = () => {
+                assertions.push(assertion('the only account left is known by its label',
+                    sole()?.label === 'Hobby', {actual: sole()}));
+                const blocks = descendants(this._indicator._detailBox)
+                    .filter(actor => actor.style_class === 'usagebar-account-head');
+                const names = actionButtons().map(button => button.accessible_name);
+                assertions.push(assertion('a single-account card offers rename and remove, without account blocks',
+                    blocks.length === 0 && names.join(',') === 'Rename,Remove',
+                    {blocks: blocks.length, names}));
+                if (actionButtons()[0])
+                    assertions.push(painted('the rename button is painted', actionButtons()[0]));
+                capture('accounts-single.png', () => attempt(() => {
+                    submitAccountDialog(this._showRenameAccountDialog('openrouter', sole()), ['Main']);
+                    waitFor(() => !this._accountDialog && sole()?.label === 'Main', () => attempt(() => {
+                        assertions.push(assertion('the only account can be renamed',
+                            sole()?.label === 'Main', {actual: sole()}));
+                        this._showRemoveAccountDialog('openrouter', sole());
+                        this._accountDialog.usagebarConfirm.emit('clicked', 1);
+                        const gone = () => !this._rows.some(row => row.provider === 'openrouter');
+                        waitFor(() => !this._accountDialog && gone(), () => {
+                            assertions.push(assertion('the only account can be removed', gone(),
+                                {rows: this._rows.map(row => row.provider)}));
+                            finish(assertions);
+                        });
+                    }));
+                }));
+            };
+            attempt(() => {
+                this._showRemoveAccountDialog('openrouter', this._accountCards.get('openrouter').accounts[0]);
+                this._accountDialog.usagebarConfirm.emit('clicked', 1);
+                waitFor(() => !this._accountDialog && sole()?.label === 'Hobby', () => attempt(() => {
+                    this._indicator.menu.open();
+                    this._selectedProvider = 'openrouter';
+                    this._render();
+                    later(600, () => attempt(checkCard));
+                }));
+            });
         };
 
         // Run with USAGEBAR_UI_SMOKE_CODEX_ACCOUNTS=1 against the stub CLI with
@@ -5841,7 +5915,7 @@ export default class UsageBarExtension extends Extension {
             provider,
             this._detailPayloadKey(row),
             accountsRenderKey(accountCard),
-            this._accountActionsKey(provider),
+            this._accountActionsKey(row),
             switchRenderKey(accountCard, this._switchViewOptions()),
             (accountCard?.accounts ?? []).map(account => this._detailPayloadKey(account.row)).join(','),
             this._displayName(provider),
@@ -8028,6 +8102,11 @@ export default class UsageBarExtension extends Extension {
                 y_align: Clutter.ActorAlign.CENTER,
             }));
         }
+        // A provider's only key account has no block of its own: its rename
+        // and remove sit up here.
+        const sole = flat ? this._soleAccount(row) : null;
+        if (sole)
+            this._addAccountActionButtons(head, row.provider, sole);
         card.add_child(head);
         const incident = showCost ? this._buildIncidentBanner(row) : null;
         if (incident)
@@ -8223,17 +8302,8 @@ export default class UsageBarExtension extends Extension {
         }
         if (statusBox.get_n_children())
             head.add_child(statusBox);
-        const allowed = actions && provider
-            ? rowActions(account, {provider, kinds: this._accountKinds, capabilities: this._accountCapabilities()})
-            : {};
-        if (allowed.rename) {
-            head.add_child(this._accountIconButton('document-edit-symbolic', 'Rename',
-                () => this._showRenameAccountDialog(provider, account)));
-        }
-        if (allowed.remove) {
-            head.add_child(this._accountIconButton('user-trash-symbolic', 'Remove',
-                () => this._showRemoveAccountDialog(provider, account)));
-        }
+        if (actions && provider)
+            this._addAccountActionButtons(head, provider, account);
         const switching = actions && provider
             ? rowSwitchView(account, {...this._switchViewOptions(), provider})
             : {};
@@ -8401,13 +8471,45 @@ export default class UsageBarExtension extends Extension {
     }
 
     // What the detail view's actions depend on, for its render cache.
-    _accountActionsKey(provider) {
+    _accountActionsKey(row) {
+        const provider = row.provider;
         return JSON.stringify([
+            this._soleAccount(row),
             this._addAccountAction(provider)?.kind ?? null,
-            rowActions({id: 'token:x'},
-                {provider, kinds: this._accountKinds, capabilities: this._accountCapabilities()}),
+            keyAccountActions(provider,
+                {kinds: this._accountKinds, capabilities: this._accountCapabilities()}),
             this._addAccountAction(provider)?.replacesCurrent ?? false,
         ]);
+    }
+
+    // The key account behind a single-account card, {id, label}, or null
+    // (accountactions.js soleAccount).
+    _soleAccount(row) {
+        return soleAccount(row, !!this._accountCards?.get(row.provider)?.multi,
+            this._accountLists.get(row.provider), {hidePersonalInfo: DISPLAY.hidePersonalInfo});
+    }
+
+    // GET /accounts for each single-account card that could offer rename or
+    // remove, after every /usage, kinds report and account change. Only the
+    // latest round counts: an earlier one may predate a change.
+    _fetchAccountLists() {
+        const round = ++this._accountListsRound;
+        const options = {kinds: this._accountKinds, capabilities: this._accountCapabilities()};
+        for (const row of this._rows ?? []) {
+            const provider = row.provider;
+            if (!wantsAccounts(row, !!this._accountCards?.get(provider)?.multi, options))
+                continue;
+            this._serve.accounts(provider, (payload, error) => {
+                if (round !== this._accountListsRound)
+                    return;
+                if (error) {
+                    console.warn(`usagebar: accounts of ${provider} unavailable: ${error.message}`);
+                    return;
+                }
+                this._accountLists.set(provider, readAccounts(payload));
+                this._requestRender();
+            });
+        }
     }
 
     // GET /accounts/kinds, after each capability report that advertises it.
@@ -8423,6 +8525,7 @@ export default class UsageBarExtension extends Extension {
             }
             this._accountKinds = readKinds(payload);
             this._publishAccountAdders();
+            this._fetchAccountLists();
             this._requestRender();
         });
     }
@@ -8436,6 +8539,20 @@ export default class UsageBarExtension extends Extension {
         });
         button.connect('clicked', () => this._addAccount(action));
         return button;
+    }
+
+    // Rename and remove for one key account, where serve allows them.
+    _addAccountActionButtons(head, provider, account) {
+        const allowed = rowActions(account,
+            {provider, kinds: this._accountKinds, capabilities: this._accountCapabilities()});
+        if (allowed.rename) {
+            head.add_child(this._accountIconButton('document-edit-symbolic', 'Rename',
+                () => this._showRenameAccountDialog(provider, account)));
+        }
+        if (allowed.remove) {
+            head.add_child(this._accountIconButton('user-trash-symbolic', 'Remove',
+                () => this._showRemoveAccountDialog(provider, account)));
+        }
     }
 
     _accountIconButton(iconName, accessibleName, onClick) {
@@ -8673,6 +8790,7 @@ export default class UsageBarExtension extends Extension {
         // `replacesCurrent` depends on how many accounts a provider has.
         if (wantsKinds(this._accountCapabilities()))
             this._fetchAccountKinds();
+        this._fetchAccountLists();
         if (this._fetchInFlight)
             this._usageRefetchQueued = true;
         else
@@ -8816,7 +8934,9 @@ export default class UsageBarExtension extends Extension {
         const name = this._displayName(provider);
         return this._openAccountDialog({
             title: `Rename ${name} account`,
-            description: 'The new label shows on this account’s row.',
+            description: this._accountCards?.get(provider)?.multi
+                ? 'The new label shows on this account’s row.'
+                : `The label shows once ${name} has more than one account.`,
             fields: [{name: 'label', text: account.label ?? '', hint: 'Label'}],
             confirmLabel: 'Rename',
             provider,
@@ -8834,6 +8954,7 @@ export default class UsageBarExtension extends Extension {
 
     _showRemoveAccountDialog(provider, account) {
         const name = this._displayName(provider);
+        const sole = !this._accountCards?.get(provider)?.multi;
         return this._openAccountDialog({
             title: `Remove ${account.label ?? 'this account'}?`,
             description: `UsageBar deletes this ${name} key from its config file and stops showing the ` +
@@ -8846,7 +8967,10 @@ export default class UsageBarExtension extends Extension {
                     fail,
                     done: () => {
                         // Never let a later provider error bring it back.
-                        this._usageRows = forgetAccount(this._usageRows, provider, account.id);
+                        this._usageRows = forgetAccount(this._usageRows, provider, account.id, {sole});
+                        if (this._fetchInFlight)
+                            this._removedAccounts.push({provider, id: account.id, sole});
+                        this._accountLists.delete(provider);
                         done();
                     },
                 });

@@ -322,6 +322,35 @@ test('forgetAccount keeps a removed account from coming back as a stale row', ()
     assert.ok(mergeStale(rows, fresh()).some(r => r.accountLabel === 'Personal'));
 });
 
+test('forgetAccount drops the only account\'s untagged row, so an error can\'t show its old Quota', () => {
+    const rows = singlePayload();
+    const errorRow = () => [{provider: 'openrouter', error: {message: 'no key'}}];
+    const pruned = forgetAccount(rows, 'openrouter', WORK, {sole: true});
+    assert.deepEqual(pruned, [rows[0]]);
+    assert.deepEqual(mergeStale(pruned, errorRow()), errorRow());
+    // Without forgetting, the removed key's Quota would come back as stale.
+    assert.equal(mergeStale(rows, errorRow())[0].stale, true);
+    // One of two removed, and the answer already has the other's untagged row: it stays.
+    assert.deepEqual(forgetAccount(rows, 'openrouter', PERSONAL), rows);
+    // A provider without rows changes nothing.
+    assert.deepEqual(forgetAccount(rows, 'copilot', WORK, {sole: true}), rows);
+    assert.deepEqual(forgetAccount(null, 'openrouter', WORK, {sole: true}), []);
+});
+
+test('a single untagged row keeps its card shape', () => {
+    const row = singlePayload()[1];
+    const updatedAt = Date.parse('2026-11-10T11:55:00Z');
+    assert.deepEqual(buildCards([row], {accountRows: true, now: NOW}), [{
+        provider: 'openrouter',
+        row,
+        multi: false,
+        accounts: [{
+            id: null, source: null, label: 'Work', ordinal: 1, active: true, updatedAt, ageSecs: 300,
+            freshness: 'updated 5m ago', error: null, stale: false, row,
+        }],
+    }]);
+});
+
 // Managed Codex accounts (#168): serve tags the everyday login `codex-system`
 // (active) and each managed account `codex-managed`, in one Codex card.
 test('managed Codex accounts and the everyday login share one Codex card', () => {

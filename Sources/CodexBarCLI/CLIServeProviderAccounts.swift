@@ -228,8 +228,19 @@ extension CodexBarCLI {
         if provider == .codex {
             return self.codexProviderAccounts(context.visibleCodexAccounts())
         }
-        guard let data = context.accountsByProvider[provider],
-              data.accounts.count >= 2,
+        let accounts = self.tokenProviderAccounts(for: provider, context: context)
+        return accounts.count >= 2 ? accounts : []
+    }
+
+    /// The token accounts `provider`'s `/usage` row uses, even when there is only one: all of them when the source
+    /// mode in use reads them, else none. `GET /accounts` lists these (CLIServeProviderAccountActions.swift).
+    static func tokenProviderAccounts(
+        for provider: UsageProvider,
+        context: TokenAccountCLIContext) -> [ProviderAccount]
+    {
+        // Provider-specific by design: Codex accounts are separate Codex homes, never token accounts (#168).
+        guard provider != .codex,
+              let data = context.accountsByProvider[provider],
               // Upstream's default selection reads token accounts only in an active source mode, and then
               // exactly one; an empty answer (a passive mode) means the provider doesn't use them.
               let selected = try? context.resolvedAccounts(for: provider),

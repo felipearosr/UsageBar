@@ -14,9 +14,12 @@ import Musl
 /// - `GET /accounts/kinds`: per provider, the kind of Provider Account it can add (`ProviderAccountKind`) and
 ///   whether its accounts can be renamed and removed here. `cli-login` (Codex) has no route of its own: the client
 ///   runs `codexbar codex-accounts add` in a terminal (CLICodexAccountsAdd.swift).
+/// - `GET /accounts?provider=<id>`: the token accounts the provider's `/usage` row uses, as a JSON array
+///   (`ProviderAccountListEntry`). It includes a provider's only account, whose `/usage` row carries no account
+///   fields, so clients can offer rename and remove for it.
 /// - `POST /accounts/add`: store a labelled key or cookie as a new token account (`key` kind).
 /// - `POST /accounts/rename`, `POST /accounts/remove`: change or delete one account, named by the `accountId` its
-///   `/usage?accounts=all` row carries.
+///   `/usage?accounts=all` row or `GET /accounts` entry carries.
 ///
 /// The POST routes change the config, so they go through `refuseUnlessMutatingForkRequestAllowed`
 /// (CLIServeActionGuard.swift: data-route bearer, action token, no `Origin`) and take only an `application/json`
@@ -25,6 +28,7 @@ import Musl
 /// line carries a token.
 enum CLIServeProviderAccountRoute: Equatable {
     case kinds
+    case list
     case add
     case rename
     case remove
@@ -34,12 +38,13 @@ enum CLIServeProviderAccountRoute: Equatable {
         let route: CLIServeProviderAccountRoute
         switch path {
         case "/accounts/kinds": route = .kinds
+        case "/accounts": route = .list
         case "/accounts/add": route = .add
         case "/accounts/rename": route = .rename
         case "/accounts/remove": route = .remove
         default: return nil
         }
-        let expected = route == .kinds ? "GET" : "POST"
+        let expected = route == .kinds || route == .list ? "GET" : "POST"
         guard method.uppercased() == expected else { throw CLIServeRouteError.methodNotAllowed }
         return route
     }
@@ -73,6 +78,16 @@ struct ProviderAccountKindPayload: Encodable, Equatable {
 struct ProviderAccountKindsPayload: Encodable, Equatable {
     /// Keyed by provider id (a `/usage` row's `provider`); providers without multi-account support are left out.
     let providers: [String: ProviderAccountKindPayload]
+}
+
+/// One token account in `GET /accounts`, with the names and values its `/usage?accounts=all` row would carry. Every
+/// field is always sent. Never the token.
+struct ProviderAccountListEntry: Encodable, Equatable {
+    let accountId: String
+    let accountLabel: String
+    /// The account has no label of its own, so `accountLabel` is a made-up "Account N".
+    let accountLabelIsDefault: Bool
+    let active: Bool
 }
 
 /// A failed account action: its HTTP status and a message that never quotes the request body.
@@ -186,17 +201,70 @@ extension CodexBarCLI {
         return ProviderAccountKindsPayload(providers: providers)
     }
 
+    /// The token accounts `rawProvider`'s `/usage` row uses, in store order. Empty when it uses none: no accounts, a
+    /// source mode that ignores them, Codex (its accounts are Codex homes), or Claude while claude-swap is on
+    /// (even with no slots to show). Only reads the config; claude-swap never runs.
+    static func providerAccountList(
+        provider rawProvider: String?,
+        store: CodexBarConfigStore) throws -> [ProviderAccountListEntry]
+    {
+        let name = rawProvider?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let provider = UsageProvider(rawValue: name) else { throw ProviderAccountActionError.unknownProvider }
+        guard let config = try store.load() else { return [] }
+        if provider == ClaudeSwapServeSource.provider,
+           ClaudeSwapServeSource.configuredExecutable(in: config) != nil
+        {
+            return []
+        }
+        let context = try TokenAccountCLIContext(
+            selection: TokenAccountCLISelection(label: nil, index: nil, allAccounts: false),
+            config: config,
+            verbose: false)
+        return self.tokenProviderAccounts(for: provider, context: context).map { account in
+            ProviderAccountListEntry(
+                accountId: account.fields.accountID,
+                accountLabel: account.fields.label,
+                accountLabelIsDefault: account.fields.labelIsDefault,
+                active: account.fields.active)
+        }
+    }
+
+    /// `GET /accounts/kinds` and `GET /accounts`: they change nothing, so they need the data routes' bearer and no
+    /// action token.
+    private static func serveProviderAccountRead(
+        _ request: CLILocalHTTPRequest,
+        runtime: ServeRuntime,
+        answer: () throws -> CLILocalHTTPResponse) -> CLILocalHTTPResponse
+    {
+        guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
+            return self.serveUnauthorizedResponse()
+        }
+        do {
+            return try self.addingNoStore(answer())
+        } catch {
+            // A config error can quote the file, so only the fixed messages are sent.
+            let error = error as? ProviderAccountActionError ?? .storeFailed
+            return self.addingNoStore(self.forkServeError(status: error.status, message: error.message))
+        }
+    }
+
     static func serveProviderAccountRoute(
         _ route: CLIServeProviderAccountRoute,
         request: CLILocalHTTPRequest,
         runtime: ServeRuntime) async -> CLILocalHTTPResponse
     {
         if route == .kinds {
-            guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
-                return self.serveUnauthorizedResponse()
+            return self.serveProviderAccountRead(request, runtime: runtime) {
+                let config = try? runtime.configStore.load()
+                return self.forkServeJSON(self.providerAccountKinds(config: config))
             }
-            let config = try? runtime.configStore.load()
-            return self.addingNoStore(self.forkServeJSON(self.providerAccountKinds(config: config)))
+        }
+        if route == .list {
+            return self.serveProviderAccountRead(request, runtime: runtime) {
+                try self.forkServeJSON(self.providerAccountList(
+                    provider: request.queryItems["provider"],
+                    store: runtime.configStore))
+            }
         }
         if let refusal = self.refuseUnlessMutatingForkRequestAllowed(request, runtime: runtime) {
             return refusal
@@ -205,7 +273,7 @@ extension CodexBarCLI {
         do {
             let store = runtime.configStore
             switch route {
-            case .kinds:
+            case .kinds, .list:
                 return self.forkServeError(status: .methodNotAllowed, message: "method not allowed")
             case .add:
                 let body = try self.decodeProviderAccountBody(AddKeyAccountBody.self, request: request)

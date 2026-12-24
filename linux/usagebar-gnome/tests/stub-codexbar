@@ -17,7 +17,8 @@ STUB_CODEXBAR_ACCOUNTS=1 advertises providerAccountRows on /health and answers
 Personal key failing) next to a single-account Claude row; plain /usage gets
 the single-account rows an older CLI would send. STUB_CODEXBAR_ACCOUNTS=3 adds
 a third OpenRouter account, Spare, at 12% (the most headroom). Both also
-advertise the account actions: /accounts/kinds offers `key` for OpenRouter, and
+advertise the account actions: /accounts/kinds offers `key` for OpenRouter,
+/accounts?provider=openrouter lists its accounts (any other provider none), and
 /accounts/add, /accounts/rename and /accounts/remove change the OpenRouter
 accounts in memory (keys are checked for presence and never stored). Like
 serve, those need the X-UsageBar-Action-Token header to match
@@ -156,7 +157,8 @@ def iso(offset_secs=0):
 
 ACTION_TOKEN = (os.environ.get("USAGEBAR_SERVE_ACTION_TOKEN") or "").strip()
 ACCOUNT_CAPABILITIES = ["providerAccountRows"] + (
-    ["providerAccountKinds", "providerAccountAddKey", "providerAccountRename", "providerAccountRemove"]
+    ["providerAccountKinds", "providerAccountList", "providerAccountAddKey", "providerAccountRename",
+     "providerAccountRemove"]
     if ACTION_TOKEN else []) + (["providerAccountAddClaudeSwap"] if ACTION_TOKEN and CLAUDE_SWAP_ADD else []) + (
     ["providerAccountSwitch"] if ACTION_TOKEN and CLAUDE_SWITCH else [])
 DETECTS = {"count": 0}
@@ -495,6 +497,11 @@ class Handler(BaseHTTPRequestHandler):
                                **({"kind": "claude-swap"} if CLAUDE_SWAP_ADD else {})),
                 **({"codex": {"kind": "cli-login", "rename": False, "remove": False,
                               "replacesCurrent": False}} if SHOWCASE else {})}})
+        elif path == "/accounts" and ACCOUNTS:
+            with LOCK:
+                listed = [{"accountId": f"token:{a['id']}", "accountLabel": a["label"],
+                           "accountLabelIsDefault": False, "active": a["id"] == ACTIVE["id"]} for a in OPENROUTER]
+            self.send_json(200, listed if "provider=openrouter" in parts.query.split("&") else [])
         elif path == "/usage" and CODEX_ACCOUNTS:
             self.send_json(200, codex_account_rows("accounts=all" in parts.query.split("&")))
         elif path == "/usage" and ACCOUNTS:

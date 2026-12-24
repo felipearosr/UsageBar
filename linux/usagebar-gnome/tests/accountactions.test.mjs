@@ -3,16 +3,20 @@ import test from 'node:test';
 
 import {
     CLI_LOGIN_HELPERS,
+    LIST_CAPABILITY,
     actionErrorText,
     addAction,
     addKeyRequest,
     cliLoginArgv,
     keyFormError,
+    readAccounts,
     readKinds,
     removeRequest,
     renameFormError,
     renameRequest,
     rowActions,
+    soleAccount,
+    wantsAccounts,
     wantsKinds,
 } from '../usagebar@felipearosr.github.io/accountactions.js';
 import {readReport} from '../usagebar@felipearosr.github.io/clicompat.js';
@@ -153,4 +157,62 @@ test('the cli-login helper runs the extension\'s own codexbar with fixed argumen
     // The argv is a fresh array each time; callers can't change the table.
     cliLoginArgv('codex', '/usr/bin/codexbar').push('--evil');
     assert.deepEqual(CLI_LOGIN_HELPERS.codex, ['codex-accounts', 'add']);
+});
+
+// ---------- the account behind a single card (#181) ----------
+
+const WITH_LIST = new Set([...ALL, LIST_CAPABILITY]);
+const TOKEN_ID = 'token:6f0c2a9e-1b4d-4c8a-9e2f-0a1b2c3d4e5f';
+const LISTED = {accountId: TOKEN_ID, accountLabel: 'Work', accountLabelIsDefault: false, active: true};
+
+test('readAccounts keeps well-formed token accounts only', () => {
+    assert.equal(LIST_CAPABILITY, 'providerAccountList');
+    assert.deepEqual(readAccounts([{...LISTED, extra: 1}]), [LISTED]);
+    assert.deepEqual(readAccounts([
+        null, 'x', {}, {accountId: 7}, {accountId: 'token:'}, {accountId: 'codex-home:abc'}, {accountId: 'token:a'},
+    ]), [{accountId: 'token:a', accountLabel: null, accountLabelIsDefault: false, active: false}]);
+    for (const malformed of [null, undefined, 'x', {}, {accounts: [LISTED]}])
+        assert.deepEqual(readAccounts(malformed), []);
+});
+
+test('the account list is asked for only where it could offer an action', () => {
+    const wants = (row, multi = false, capabilities = WITH_LIST, kinds = KINDS) =>
+        wantsAccounts(row, multi, {kinds, capabilities});
+    assert.equal(wants({provider: 'openrouter'}), true);
+    // Rename only.
+    assert.equal(wants({provider: 'antigravity'}), true);
+    // Neither action, or no kinds entry: no token accounts to manage.
+    assert.equal(wants({provider: 'codex'}), false);
+    assert.equal(wants({provider: 'cursor'}), false);
+    // The card already knows its accounts.
+    assert.equal(wants({provider: 'openrouter'}, true), false);
+    assert.equal(wants({provider: 'openrouter', accountId: TOKEN_ID}), false);
+    // An old serve, one without the actions, and kinds not fetched yet.
+    assert.equal(wants({provider: 'openrouter'}, false, ALL), false);
+    assert.equal(wants({provider: 'openrouter'}, false, null), false);
+    assert.equal(wants({provider: 'openrouter'}, false, new Set([LIST_CAPABILITY])), false);
+    assert.equal(wants({provider: 'openrouter'}, false, WITH_LIST, null), false);
+    assert.equal(wants(null), false);
+});
+
+test('soleAccount names the one listed account of a single untagged card', () => {
+    const row = {provider: 'openrouter'};
+    assert.deepEqual(soleAccount(row, false, [LISTED], {hidePersonalInfo: false}), {id: TOKEN_ID, label: 'Work'});
+    assert.equal(soleAccount(row, true, [LISTED]), null);
+    assert.equal(soleAccount({...row, accountId: TOKEN_ID}, false, [LISTED]), null);
+    assert.equal(soleAccount(row, false, []), null);
+    assert.equal(soleAccount(row, false, [LISTED, {...LISTED, accountId: 'token:b'}]), null);
+    assert.equal(soleAccount(row, false, null), null);
+    assert.equal(soleAccount(null, false, [LISTED]), null);
+});
+
+test('soleAccount labels follow the account rows\' rules', () => {
+    const row = {provider: 'openrouter', account: 'me@example.com',
+        usage: {identity: {providerID: 'openrouter', accountEmail: 'me@example.com'}}};
+    assert.deepEqual(soleAccount(row, false, [LISTED], {hidePersonalInfo: true}), {id: TOKEN_ID, label: 'Account 1'});
+    // A label serve made up gives way to the row's own email.
+    const unnamed = {...LISTED, accountLabel: 'Account 3', accountLabelIsDefault: true};
+    assert.equal(soleAccount(row, false, [unnamed]).label, 'me@example.com');
+    assert.equal(soleAccount(row, false, [unnamed], {hidePersonalInfo: true}).label, 'Account 1');
+    assert.equal(soleAccount({provider: 'openrouter'}, false, [unnamed]).label, 'Account 1');
 });

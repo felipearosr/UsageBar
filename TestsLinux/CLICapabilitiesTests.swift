@@ -11,6 +11,7 @@ struct CLICapabilitiesTests {
         "machineSync",
         "providerAccountRows",
         "providerAccountKinds",
+        "providerAccountList",
         "providerAccountAddKey",
         "providerAccountAddCliLogin",
         "providerAccountRename",
