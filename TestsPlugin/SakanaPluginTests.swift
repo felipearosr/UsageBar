@@ -63,7 +63,7 @@ struct SakanaPluginTests {
         #expect(await transport.capturedRequestsSnapshot().count == 2)
     }
 
-    @Test(arguments: BundledPluginTestSupport.engines)
+    @Test(.timeLimit(.minutes(1)), arguments: BundledPluginTestSupport.engines)
     func `quick optional response can arrive after primary within shared budget`(
         engine: ProviderPluginEngineKind) async throws
     {
@@ -72,7 +72,26 @@ struct SakanaPluginTests {
             body: Self.billingHTML,
             overridesByURL: ["https://console.sakana.ai/billing?tab=payAsYouGo": (200, Self.payAsYouGoHTML)],
             payAsYouGoDelayAfterBilling: .milliseconds(500))
-        let usage = try await Self.fetch(transport, engine: engine)
+        let (budgets, budgetReceived) = AsyncStream<Duration>.makeStream()
+        defer { budgetReceived.finish() }
+        let usage = try await Self.fetch(transport, engine: engine, contextOptions: ProviderPluginContextOptions(
+            optionalRequestTimeoutSeconds: nil,
+            optionalCollectionBudget: .seconds(3),
+            waitForOptionalDeadline: { _, budget in
+                budgetReceived.yield(budget)
+                // A loaded runner can spend a real budget on scheduling, so only cancellation ends this one.
+                let (pending, release) = AsyncStream<Void>.makeStream()
+                defer { release.finish() }
+                for await _ in pending {}
+                try Task.checkCancellation()
+            },
+            beforeHTTPAttempt: { request in
+                guard request.url?.query == "tab=payAsYouGo" else { return }
+                // Wait here, before the optional request's own timer starts, for the budget and the primary.
+                var iterator = budgets.makeAsyncIterator()
+                #expect(await iterator.next() == .seconds(3))
+                await transport.waitForBillingCompletion()
+            }))
         #expect(usage.detailRow(label: "Balance")?.value == "$12.34")
         #expect(await transport.capturedRequestsSnapshot().map(\.url) == [
             "https://console.sakana.ai/billing",
@@ -270,16 +289,17 @@ struct SakanaPluginTests {
         _ transport: any ProviderHTTPTransport,
         engine: ProviderPluginEngineKind,
         optional: Bool = true,
-        now: Date = Date()) async throws -> UsageSnapshot
-    {
+        now: Date = Date(),
         // Parser fixtures must not race loaded CI runners against the production 200 ms budget.
+        contextOptions: ProviderPluginContextOptions = ProviderPluginContextOptions(
+            optionalRequestTimeoutSeconds: nil,
+            optionalCollectionBudget: .seconds(3))) async throws -> UsageSnapshot
+    {
         let runtime = try BundledPluginTestSupport.runtime(
             "sakana",
             engine: engine,
             transport: transport,
-            contextOptions: ProviderPluginContextOptions(
-                optionalRequestTimeoutSeconds: nil,
-                optionalCollectionBudget: .seconds(3)))
+            contextOptions: contextOptions)
         return try await runtime.fetchUsage(
             settings: ["OPTIONAL_USAGE": String(optional)],
             secrets: ["SAKANA_COOKIE": "session=fixture"],
@@ -386,12 +406,16 @@ private actor SakanaScriptedTransport: ProviderHTTPTransport {
         self.capturedRequests
     }
 
+    func waitForBillingCompletion() async {
+        for await _ in self.billingCompletions {}
+    }
+
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         let isPayAsYouGo = request.url?.query == "tab=payAsYouGo"
         if isPayAsYouGo {
             self.markPayAsYouGoStarted()
             if let payAsYouGoDelayAfterBilling {
-                for await _ in self.billingCompletions {}
+                await self.waitForBillingCompletion()
                 try await Task.sleep(for: payAsYouGoDelayAfterBilling)
             }
         } else if self.billingWaitsForPayAsYouGo {
