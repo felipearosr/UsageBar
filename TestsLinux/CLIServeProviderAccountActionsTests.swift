@@ -6,7 +6,7 @@ import Testing
 @testable import CodexBarCLI
 @testable import CodexBarCore
 
-/// serve's Provider Account action routes: `/accounts/kinds`, `/accounts/add`, `/accounts/rename` and
+/// serve's Provider Account action routes: `/accounts/kinds`, `/accounts`, `/accounts/add`, `/accounts/rename` and
 /// `/accounts/remove`. Each test writes a temporary config file; tokens are fake strings, and no test reaches a
 /// provider (the one `/usage` check uses a stub fetch).
 struct CLIServeProviderAccountActionsTests {
@@ -127,7 +127,9 @@ struct CLIServeProviderAccountActionsTests {
         }
         let kinds = try await Self.send(Self.request("/accounts/kinds", method: "POST", json: [:]), runtime)
         #expect(kinds.status == .methodNotAllowed)
-        #expect(try await CodexBarCLI.forkServeResponse(Self.request("/accounts", method: "GET"), runtime: runtime)
+        let list = try await Self.send(Self.request("/accounts?provider=openrouter", json: [:]), runtime)
+        #expect(list.status == .methodNotAllowed)
+        #expect(try await CodexBarCLI.forkServeResponse(Self.request("/accounts/nope", method: "GET"), runtime: runtime)
             == nil)
     }
 
@@ -210,6 +212,132 @@ struct CLIServeProviderAccountActionsTests {
 
     private static func addable(_ provider: UsageProvider) -> Bool {
         CodexBarCLI.addableProviderAccountKind(for: provider) == .key
+    }
+
+    // MARK: List
+
+    /// `GET /accounts?provider=<provider>` without the action token, which the route doesn't need.
+    private static func list(_ provider: String, _ runtime: ServeRuntime) async throws -> [[String: Any]] {
+        let response = try await Self.send(
+            Self.request("/accounts?provider=\(provider)", method: "GET", extraHeaders: []),
+            runtime,
+            actionToken: nil)
+        #expect(response.status == .ok)
+        #expect(response.extraHeaders.contains { $0 == ("Cache-Control", "no-store") })
+        #expect(!Self.leaks(response.body))
+        return try #require(JSONSerialization.jsonObject(with: response.body) as? [[String: Any]])
+    }
+
+    @Test
+    func `list shows a provider's only account without its token`() async throws {
+        let runtime = try Self.runtime(config: Self.config([
+            Self.account(Self.personalID, "Personal", token: Self.secret),
+        ]))
+        let accounts = try await Self.list("openrouter", runtime)
+        #expect(accounts.count == 1)
+        let account = try #require(accounts.first)
+        #expect(Set(account.keys) == ["accountId", "accountLabel", "accountLabelIsDefault", "active"])
+        #expect(account["accountId"] as? String == Self.personalAccountID)
+        #expect(account["accountLabel"] as? String == "Personal")
+        #expect(account["accountLabelIsDefault"] as? Bool == false)
+        #expect(account["active"] as? Bool == true)
+    }
+
+    @Test
+    func `list marks the active account of two`() async throws {
+        let runtime = try Self.runtime(config: Self.config(Self.twoAccounts, activeIndex: 1))
+        let accounts = try await Self.list("openrouter", runtime)
+        #expect(accounts.map { $0["accountId"] as? String } == [Self.personalAccountID, Self.workAccountID])
+        #expect(accounts.map { $0["active"] as? Bool } == [false, true])
+    }
+
+    @Test
+    func `list names a blank label Account N and flags it as default`() async throws {
+        let runtime = try Self.runtime(config: Self.config([Self.account(Self.personalID, "  ")]))
+        let account = try #require(try await Self.list("openrouter", runtime).first)
+        #expect(account["accountLabel"] as? String == "Account 1")
+        #expect(account["accountLabelIsDefault"] as? Bool == true)
+    }
+
+    @Test
+    func `list is empty when the usage row uses no token account`() async throws {
+        // No config file, and a config without accounts.
+        #expect(try await Self.list("openrouter", Self.runtime()).isEmpty)
+        #expect(try await Self.list("openrouter", Self.runtime(config: Self.config([]))).isEmpty)
+        // Codex and Gemini have no token accounts, whatever the config holds.
+        for provider in [UsageProvider.codex, .gemini] {
+            let runtime = try Self.runtime(config: Self.config(Self.twoAccounts, provider: provider))
+            #expect(try await Self.list(provider.rawValue, runtime).isEmpty, "\(provider.rawValue)")
+        }
+        // Venice reads its token accounts, except in the web source mode.
+        var config = Self.config([Self.account(Self.personalID, "Personal")], provider: .venice)
+        #expect(try await Self.list("venice", Self.runtime(config: config)).count == 1)
+        var entry = try #require(config.providerConfig(for: UsageProvider.venice.instanceID))
+        entry.source = .web
+        config.setProviderConfig(entry)
+        #expect(try await Self.list("venice", Self.runtime(config: config)).isEmpty)
+    }
+
+    @Test
+    func `list leaves Claude to claude-swap only while it supplies the rows`() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CLIServeProviderAccountActionsTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Running the fake cswap would leave a marker file.
+        let marker = directory.appendingPathComponent("ran")
+        let executable = directory.appendingPathComponent("cswap")
+        try Data("#!/bin/sh\ntouch '\(marker.path)'\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+        func claude(enabled: Bool, path: String) throws -> ServeRuntime {
+            var config = Self.config([Self.account(Self.personalID, "Personal")], provider: .claude)
+            var entry = try #require(config.providerConfig(for: UsageProvider.claude.instanceID))
+            entry.claudeSwapEnabled = enabled
+            entry.claudeSwapExecutablePath = path
+            config.setProviderConfig(entry)
+            return try Self.runtime(config: config)
+        }
+        #expect(try await Self.list("claude", claude(enabled: true, path: executable.path)).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        // Turned off, or with its executable gone, Claude's row uses the token account again.
+        let missing = directory.appendingPathComponent("missing").path
+        for runtime in try [claude(enabled: false, path: executable.path), claude(enabled: true, path: missing)] {
+            let accounts = try await Self.list("claude", runtime)
+            #expect(accounts.map { $0["accountId"] as? String } == [Self.personalAccountID])
+        }
+    }
+
+    @Test
+    func `list refuses a missing or unknown provider and an unreadable config`() async throws {
+        let runtime = try Self.runtime(config: Self.config(Self.twoAccounts))
+        for target in ["/accounts", "/accounts?provider=", "/accounts?provider=%20", "/accounts?provider=nope"] {
+            let response = try await Self.send(Self.request(target, method: "GET"), runtime)
+            #expect(response.status == .badRequest, "\(target)")
+            #expect(try Self.object(response)["error"] as? String == "Unknown provider.", "\(target)")
+        }
+        try Data("{not json \(Self.secret)".utf8).write(to: runtime.configStore.fileURL)
+        let unreadable = try await Self.send(
+            Self.request("/accounts?provider=openrouter", method: "GET"),
+            runtime)
+        #expect(unreadable.status == .internalServerError)
+        #expect(!Self.leaks(unreadable.body))
+    }
+
+    @Test
+    func `list needs only the dashboard token on a non loopback bind`() async throws {
+        let runtime = try Self.runtime(config: Self.config(Self.twoAccounts), bindHost: "0.0.0.0", token: "secret")
+        let refused = try await Self.send(
+            Self.request("/accounts?provider=openrouter", method: "GET", extraHeaders: []),
+            runtime)
+        #expect(refused.status == .unauthorized)
+        let allowed = try await Self.send(
+            Self.request(
+                "/accounts?provider=openrouter",
+                method: "GET",
+                extraHeaders: ["Authorization: Bearer secret"]),
+            runtime)
+        #expect(allowed.status == .ok)
     }
 
     // MARK: Add
@@ -330,6 +458,7 @@ struct CLIServeProviderAccountActionsTests {
         let runtime = try Self.runtime(config: Self.config(Self.twoAccounts), bindHost: "0.0.0.0", token: "secret")
         for request in try [
             Self.request("/accounts/kinds", method: "GET"),
+            Self.request("/accounts?provider=openrouter", method: "GET"),
             Self.request("/accounts/add", json: ["provider": "openrouter", "token": Self.secret]),
             Self.request("/accounts/rename", json: [
                 "provider": "openrouter", "accountId": Self.workAccountID, "label": "Job",
@@ -445,6 +574,7 @@ struct CLIServeProviderAccountActionsTests {
         let capabilities = try #require(object["capabilities"] as? [String])
         for name in [
             "providerAccountKinds",
+            "providerAccountList",
             "providerAccountAddKey",
             "providerAccountAddCliLogin",
             "providerAccountRename",
@@ -498,6 +628,7 @@ struct CLIServeProviderAccountActionsTests {
         #expect(capabilities.contains("providerAccountRows"))
         for name in [
             "providerAccountKinds",
+            "providerAccountList",
             "providerAccountAddKey",
             "providerAccountAddCliLogin",
             "providerAccountRename",

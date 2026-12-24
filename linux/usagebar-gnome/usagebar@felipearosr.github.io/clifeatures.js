@@ -8,6 +8,7 @@ export const FEATURES = {
     machineSync: {label: "Machine Sync", minVersion: "1.0.0"},
     providerAccountRows: {label: "Several accounts per provider", minVersion: "1.1.0-rc.4"},
     providerAccountKinds: {label: "Adding accounts", minVersion: "1.1.0-rc.4"},
+    providerAccountList: {label: "Listing accounts", minVersion: "1.1.0-rc.6"},
     providerAccountAddKey: {label: "Adding key accounts", minVersion: "1.1.0-rc.4"},
     providerAccountAddCliLogin: {label: "Adding Codex accounts", minVersion: "1.1.0-rc.4"},
     providerAccountRename: {label: "Renaming accounts", minVersion: "1.1.0-rc.4"},

@@ -71,9 +71,7 @@ struct ClaudeSwapServeSource: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment) async -> Self?
     {
         guard let config = context.config.providerConfig(for: self.provider.instanceID),
-              config.claudeSwapEnabled == true,
-              let configured = config.sanitizedClaudeSwapExecutablePath,
-              let executablePath = resolvedExecutable(configured, environment: environment)
+              let executablePath = configuredExecutable(in: context.config, environment: environment)
         else {
             await state.clear()
             return nil
@@ -92,6 +90,19 @@ struct ClaudeSwapServeSource: Sendable {
             loadClaudeCode: { now in
                 ClaudeCodeSignedInState.load(environment: environment, applicationSupport: support, now: now)
             })
+    }
+
+    /// The executable serve reads Claude's rows from, or nil when claude-swap is off or its executable can't be found.
+    /// Only looks at the config and the file system: it runs nothing and leaves `state` alone.
+    static func configuredExecutable(
+        in config: CodexBarConfig,
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> String?
+    {
+        guard let entry = config.providerConfig(for: self.provider.instanceID),
+              entry.claudeSwapEnabled == true,
+              let configured = entry.sanitizedClaudeSwapExecutablePath
+        else { return nil }
+        return self.resolvedExecutable(configured, environment: environment)
     }
 
     /// The configured path as an absolute executable file: tilde-expanded, or looked up on the absolute entries of
