@@ -9,6 +9,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Seen:** PR #211, run 51383020615, attempts 1 and 2 on 2026-12-23: `swift-build-macos-compatibility` and `swift-test-macos (0, 2)` cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts". `lint-build-test` failed only because of them.
 - **Workaround:** read the cancelled jobs' annotations (`gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`). With that message and no steps run, it is an infrastructure flake, not the diff. Re-run once; if it is red the same way again, end RETRY_LATER and let a later iteration re-run it.
 - **Fix:** no issue yet
+- **Seen again:** 2026-12-24
 
 ## Fixed: kept for context
 
