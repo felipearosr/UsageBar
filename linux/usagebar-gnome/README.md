@@ -202,6 +202,14 @@ download as its last pass, clicking Not now and then Download.
 
 ## Files
 
+- `usagebar@felipearosr.github.io/clicompat.js`: decides from the CLI's
+  capability report (`/health` for the popover, `--version --json` for
+  Settings) which fork-only features it has. `clifeatures.js`, its table of
+  names and minimum UsageBar versions, is generated from
+  `Sources/CodexBarCLI/CLICapabilities.swift`: after changing that enum, run
+  `python3 linux/usagebar-gnome/tools/gen-capabilities.py`. `make lint` and CI
+  fail while a copy is stale. Tested in `tests/clicompat.test.mjs` and
+  `tests/test_gen_capabilities.py`.
 - `usagebar@felipearosr.github.io/payload.js`: pure `/usage` row and window
   helpers, including tertiary pace. Tested in `tests/payload.test.mjs`.
 - `usagebar@felipearosr.github.io/notify.js`: pure Quota notification planner.

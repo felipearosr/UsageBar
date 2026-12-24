@@ -5,29 +5,52 @@ import Foundation
 /// Features this `codexbar` build has, for clients that check before they use one: the GNOME extension's
 /// Settings runs `codexbar --version --json`, and anything talking to `codexbar serve` reads `GET /health`.
 /// Both come from `CLICapabilitiesPayload`, which lists every case here, so the two can't disagree.
+///
+/// The extension's feature table, the list in `docs/cli.md` and the one in the tests are generated from this enum.
+/// Each case's comment ends with two fields: `Label` is the name Settings shows, and `Since` is the first UsageBar
+/// version with the feature (the `usagebarVersion` scale, not upstream's). After a change here, run
+/// `python3 linux/usagebar-gnome/tools/gen-capabilities.py`; the fork lint fails while a copy is stale.
 enum CLICapability: String, CaseIterable, Encodable, Sendable {
     /// `codexbar sync` and serve's `/sync/status` and `/sync/push`.
+    /// - Label: Machine Sync
+    /// - Since: 1.0.0
     case machineSync
     /// serve's `GET /usage?accounts=all`: one row per Provider Account, each with `accountId`, `accountSource`,
     /// `accountLabel`, `active` and `updatedAt` (CLIServeProviderAccounts.swift).
+    /// - Label: Several accounts per provider
+    /// - Since: 1.1.0-rc.4
     case providerAccountRows
     /// serve's `GET /accounts/kinds`: the kind of Provider Account each provider can add
     /// (CLIServeProviderAccountActions.swift).
+    /// - Label: Adding accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountKinds
     /// serve's `POST /accounts/add`: store a labelled key or cookie as a new Provider Account.
+    /// - Label: Adding key accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountAddKey
     /// `/accounts/kinds` may report `cli-login` (Codex), which clients add by running `codexbar codex-accounts add`
     /// in a terminal (CLICodexAccountsAdd.swift, #169).
+    /// - Label: Adding Codex accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountAddCliLogin
     /// serve's `POST /accounts/rename`: relabel one Provider Account by its `accountId`.
+    /// - Label: Renaming accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountRename
     /// serve's `POST /accounts/remove`: delete one Provider Account by its `accountId`.
+    /// - Label: Removing accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountRemove
     /// serve's `POST /accounts/claude-swap/detect` and `codexbar claude add-account`: add a Claude account through
     /// claude-swap (`claude-swap` kind, CLIServeClaudeSwapSetup.swift and CLIClaudeSwapAddAccount.swift).
+    /// - Label: Adding Claude accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountAddClaudeSwap
     /// serve's `POST /accounts/switch`: make a claude-swap slot Claude Code's active account
     /// (CLIServeClaudeSwapSwitch.swift). Rows it can target carry `canSwitch: true`.
+    /// - Label: Switching Claude accounts
+    /// - Since: 1.1.0-rc.4
     case providerAccountSwitch
 
     /// The account actions. serve lists them on `/health` only when it was started with an action token

@@ -7,7 +7,7 @@
 // Enrollment Token goes on stdin too, inside an Enrollment Link, unless the
 // link can't carry it or the CLI is too old to read one.
 
-import {isUnknownCommand, needsCliNote} from './clicompat.js';
+import {FEATURES, featureState, isUnknownCommand, needsCliNote, reportStates} from './clicompat.js';
 import {jsonIn} from './clirunner.js';
 import {machineColor} from './machinesync.js';
 
@@ -193,14 +193,16 @@ export function redactPairingLinks(text) {
         /^-enroll/i.test(suffix) ? '[Enrollment Link]' : '[Pairing Link]');
 }
 
-// The reason parseResult gives a CLI that has no `codexbar sync` at all
-// (upstream's): Settings shows the needs-the-UsageBar-CLI note for it.
+// The reason given for a CLI that has no `codexbar sync` at all (upstream's),
+// known from its capability report or, without one, from its "Unknown command"
+// error. Settings shows the needs-the-UsageBar-CLI note for it.
 export const CLI_WITHOUT_SYNC = 'cli_without_sync';
 
 // A finished `codexbar sync … --json-only` run → {ok, data} or
 // {ok: false, reason, message}. Failures print
 // [{"provider":"cli","error":{"message","reason",…}}] on stdout; stderr is
-// only read to recognise a CLI without the `sync` command.
+// only read to recognise a CLI that has neither the `sync` command nor a
+// capability report.
 export function parseResult({success, stdout = '', stderr = ''}) {
     const data = jsonIn(stdout);
     const error = Array.isArray(data) ? data.find(entry => entry?.error)?.error : null;
@@ -247,6 +249,35 @@ export function syncVerb(args, stdin = null) {
             ? {ok: false, reason: null, message}
             : parseResult({success: ok, stdout, stderr}),
     };
+}
+
+// ---------- capabilities ----------
+
+// This Machine's sync settings in parseResult's shape. `report` is the CLI's
+// capability report (clicompat.js), or null when it sent none.
+export async function readSyncSettings(runner, report) {
+    if (report && featureState('machineSync', {report}).state !== 'available')
+        return {ok: false, reason: CLI_WITHOUT_SYNC, message: ''};
+    // The fallback for CLIs that predate the report: one without `sync` answers
+    // "Unknown command", which parseResult turns into CLI_WITHOUT_SYNC.
+    return runner.run(syncVerb(settingsArgs()));
+}
+
+// Feature states for clicompat.js's supportSummary, from cli.js's readCliInfo.
+// Without a report only Machine Sync can be asked about. Every other feature is
+// newer than the report, so a CLI that answered without one lacks them all.
+export async function readFeatureStates(runner, {report, answered}) {
+    if (report)
+        return reportStates(report);
+    const result = await readSyncSettings(runner, null);
+    const probe = result.ok ? true : result.reason === CLI_WITHOUT_SYNC ? false : null;
+    const states = {};
+    for (const feature of Object.keys(FEATURES)) {
+        states[feature] = featureState(feature, {
+            probe: feature === 'machineSync' ? probe : probe !== null && answered ? false : null,
+        });
+    }
+    return states;
 }
 
 // ---------- plain language ----------

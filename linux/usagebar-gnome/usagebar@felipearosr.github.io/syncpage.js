@@ -15,6 +15,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 import Pango from 'gi://Pango';
 
+import {capabilityReportVerb} from './cli.js';
 import {needsCliNote} from './clicompat.js';
 import {hexColor} from './modelprefs.js';
 import {expiryNotice} from './syncexpiry.js';
@@ -42,6 +43,7 @@ import {
     pushText,
     RECOVERY_GUIDANCE,
     renameArgs,
+    readSyncSettings,
     reportingDaySummary,
     retireArgs,
     runCreate,
@@ -212,7 +214,11 @@ export class MachineSyncPage {
             })]);
             return;
         }
-        const result = await this._run(settingsArgs());
+        // Asked again on every reload: the CLI may have been upgraded since.
+        const report = await this._cli.run(capabilityReportVerb());
+        if (!this._alive)
+            return;
+        const result = await readSyncSettings(this._cli, report);
         if (!this._alive)
             return;
         if (result.reason === CLI_WITHOUT_SYNC) {
