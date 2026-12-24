@@ -20,15 +20,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Change:** in `linux/test-devkit-ui.sh`, export an `XDG_CONFIG_HOME` inside the run's own artifact directory, as it already does for `XDG_DATA_HOME`.
 - **Verify:** two `linux/test-devkit-ui.sh` runs started together both pass, and `~/.config/dconf/codexbar_ui_smoke` is not modified by either.
 
-### A real-sleep plugin test fails on the arm64 Linux CI job under load (2026-12-23)
-<!-- learning: plugin-optional-request-timing-flake -->
-- **Seen:** two tests, on both Linux jobs (linux-arm64 and linux-x64), all 2026-12-23 unless noted. (1) `ProviderPluginOptionalRequestTests.swift:60`, "slow primary keeps a secondary that completed after the collection budget" (.quickJS), expected `ready`: linux-arm64 on PR #218 run 51411097823 attempts 1 and 2 (6.9 s and 7.7 s), `remi/139-status-snapshot` run 51413853148 (6.7 s), `rafa/146-hook-budget` run 51405785137 (5.0 s); linux-x64 on PR #226 run 51444509419 attempt 2 (5.9 s). (2) `SakanaPluginTests.swift:76`, "quick optional response can arrive after primary within shared budget" (.quickJS), Balance nil: linux-x64 on PR #226 run 51444509419 attempt 1 (9.3 s), and linux-arm64 on `felipearosr/fresnel-setup` run 51079646847, together with test 1. Neither #218 nor #226 touches plugin code. Test 1 needs a 1 s optional sleep to finish before a 2 s primary sleep; the two start in separate tasks, so a late start or wake-up under the full parallel run can swap them. Test 2 needs a 500 ms delay to fit a shared budget. Both mechanisms are read from the code, not reproduced.
-- **Workaround:** a known flake, not the diff, for either test on either Linux job, when the diff leaves plugin code alone. Follow the flake rule: re-run the failed jobs once in an iteration, and end `RETRY_LATER` if it is red again.
-- **Fix:** https://github.com/felipearosr/UsageBar/issues/222
-- **Change:** in test 1, stop relying on two independent sleeps for the order. Have the primary's transport handler wait for a signal that the optional handler has returned, then sleep 1 s before it responds, and keep the optional handler's 1 s sleep so it still finishes after the 200 ms production budget. The file is upstream's, so either send the change upstream or add it to `linux/upstream/hook-allowlist.tsv`. PR #223 does this for test 1 only; test 2 is still open and needs its own change.
-- **Verify:** `swift test --parallel` (the full Linux suite) passes both tests on repeated linux-arm64 and linux-x64 CI runs, and `swift test --filter ProviderPluginOptionalRequestTests` passes with a delay added before the optional request starts, which fails the current version.
-- **Seen again:** 2026-12-23
-- **Seen again:** 2026-12-23
+
 
 ### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
 <!-- learning: github-macos-runner-capacity-reds-ci -->
@@ -58,6 +50,9 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ## Fixed: kept for context
 
+
+
 | Problem | Fixed by |
 | --- | --- |
 | The GNOME UI smoke fails on main since serve got its memory limit | #226 |
+| A real-sleep plugin test fails on the arm64 Linux CI job under load | #223 |
