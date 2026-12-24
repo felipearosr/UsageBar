@@ -126,6 +126,18 @@ in argv. The Enrollment Token reaches `codexbar sync create -` the same way,
 inside an Enrollment Link; only a token such a link can't carry, or a CLI too
 old to read one, gets `--token`. The page doesn't log.
 
+An Enrollment Link clicked in a browser opens this page with the link filled
+in. The .deb and .rpm install
+[`io.github.felipearosr.UsageBar.desktop`](../packaging/io.github.felipearosr.UsageBar.desktop)
+for the two link schemes. It is D-Bus activated and has no `Exec`, so GIO calls
+`org.freedesktop.Application.Open` on the name the extension owns while it is
+on (`enrollmentbus.js`), and no UsageBar command line holds the token. The
+extension keeps the link in memory, sets `prefs-page` to `sync-link` and opens
+the preferences, which take the link once over the same bus. A bad link shows
+an error. On a paired Machine the page asks first, then offers **Replace Sync
+Group** (`codexbar sync create --replace`), which leaves the old group only
+after the server accepted the new one.
+
 The pure state tests cover idle-render coalescing and cancellation, bounded
 cost-cache invalidation (including empty results), keyed provider-row reuse and
 order changes, and positive/negative icon lookup caching. `tests/cli.test.mjs`

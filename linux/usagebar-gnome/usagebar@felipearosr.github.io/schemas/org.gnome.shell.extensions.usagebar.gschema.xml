@@ -151,7 +151,7 @@
     <key name="prefs-page" type="s">
       <default>''</default>
       <summary>Preferences page to open</summary>
-      <description>Set by the popover before it opens the preferences window on a page ("sync"); the window clears it.</description>
+      <description>Set by the extension before it opens the preferences window on a page ("sync", or "sync-link" for an opened Enrollment Link, which is never stored here); the window clears it.</description>
     </key>
     <key name="machine-colors" type="a{ss}">
       <default>{}</default>

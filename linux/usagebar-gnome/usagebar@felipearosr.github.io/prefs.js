@@ -35,6 +35,7 @@ import {PROVIDER_META} from './providermeta.js';
 import {moveProviderOrder, resolveProviderOrder} from './renderstate.js';
 import {scopeOf, setScope} from './statusscopes.js';
 import {INSTALL_URL} from './onboarding.js';
+import {takeEnrollmentLink} from './enrollmentbus.js';
 import {MachineSyncPage} from './syncpage.js';
 import {readFeatureStates} from './syncprefs.js';
 import {featureState, supportSummary} from './clicompat.js';
@@ -940,13 +941,15 @@ export default class UsageBarPreferences extends ExtensionPreferences {
         window.add(page);
 
         // --- Machine Sync ---
-        const syncPage = new MachineSyncPage(window, cli, settings).page;
+        const machineSync = new MachineSyncPage(window, cli, settings);
+        const syncPage = machineSync.page;
         window.add(syncPage);
-        // The popover asks for a page by setting `prefs-page`: "Sync settings…"
-        // opens Machine Sync, a rate-limited Claude card's "Set up…" opens
-        // Providers scrolled to the open feed row. The window may already be
-        // open (openPreferences then only raises it), so a later request is
-        // honoured too.
+        // The extension asks for a page by setting `prefs-page`: "Sync
+        // settings…" opens Machine Sync, an Enrollment Link clicked in a
+        // browser opens it with that link, a rate-limited Claude card's
+        // "Set up…" opens Providers scrolled to the open feed row. The window
+        // may already be open (openPreferences then only raises it), so a
+        // later request is honoured too.
         let claudeFeedRow = null;
         let feedRequested = false; // kept until the feed row exists
         const showRequestedFeed = () => {
@@ -956,14 +959,22 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             claudeFeedRow.expanded = true;
             revealRow(claudeFeedRow);
         };
+        const openEnrollmentLink = () => takeEnrollmentLink().then(link => {
+            if (!link)
+                return;
+            window.present(); // the browser may cover a window already open
+            machineSync.openLink(link);
+        }).catch(e => console.warn(`UsageBar: couldn’t get the opened Enrollment Link: ${e.message}`));
         const showRequestedPage = () => {
             const requested = settings.get_string('prefs-page');
             if (!requested)
                 return;
             settings.set_string('prefs-page', '');
-            if (requested === 'sync') {
+            if (requested === 'sync' || requested === 'sync-link') {
                 feedRequested = false;
                 window.set_visible_page(syncPage);
+                if (requested === 'sync-link')
+                    openEnrollmentLink();
             } else if (requested === 'claude-feed') {
                 window.set_visible_page(page);
                 feedRequested = true;
