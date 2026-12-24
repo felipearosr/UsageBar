@@ -61,6 +61,11 @@ export XDG_DATA_HOME=$artifact_dir/data
 rm -rf "$XDG_DATA_HOME"
 mkdir -p "$XDG_DATA_HOME/gnome-shell/extensions"
 ln -sfn "$extension_dir" "$XDG_DATA_HOME/gnome-shell/extensions/usagebar@felipearosr.github.io"
+# A config directory of its own too: dconf keeps the database named below in
+# it, so smokes running at the same time don't change each other's settings.
+export XDG_CONFIG_HOME=$artifact_dir/config
+rm -rf "$XDG_CONFIG_HOME"
+mkdir -p "$XDG_CONFIG_HOME"
 printf 'user-db:codexbar_ui_smoke\n' > "$dconf_profile"
 
 # servelimit.js binds serve to the user service in the shell's cgroup. When

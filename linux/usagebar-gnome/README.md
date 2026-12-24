@@ -141,7 +141,8 @@ It starts an isolated headless GNOME session, injects deterministic cost data,
 opens the real dashboard, verifies that its range/metric/breakdown controls are
 painted on-screen, exercises each control family, checks the four-provider cap,
 and fails on extension JavaScript errors. Every run prints paths to its JSON
-result, GNOME log, and full-stage PNG screenshot under `/tmp`.
+result, GNOME log, and full-stage PNG screenshot under `/tmp`. Settings live in
+the run's own directory there, so several runs can share a host.
 
 ## Provider logos
 
