@@ -2945,11 +2945,23 @@ export default class UsageBarExtension extends Extension {
                 finish(progress, error);
             }
         };
-        const later = (delay, callback) => {
+        // A rebuilt actor has no position until a frame lays it out.
+        const laidOut = () => Main.uiGroup.get_children()
+            .every(child => !child.mapped || child.has_allocation());
+        // Runs `callback` after `delay` ms, once what the last step changed is
+        // laid out: on a loaded host no frame may have passed by then. It
+        // waits at most 5 s more, so a check that needs the layout still runs
+        // and reports what is missing. Chain steps rather than start two
+        // timers together: a late first one leaves the second no frame.
+        const later = (delay, callback, waits = 0) => {
             const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                 this._uiSmokeTimeoutIds = this._uiSmokeTimeoutIds.filter(value => value !== id);
-                if (!finished && generation === this._generation && this._indicator)
-                    guarded(callback);
+                if (!finished && generation === this._generation && this._indicator) {
+                    if (waits < 100 && !laidOut())
+                        later(50, callback, waits + 1);
+                    else
+                        guarded(callback);
+                }
                 return GLib.SOURCE_REMOVE;
             });
             this._uiSmokeTimeoutIds.push(id);
@@ -3437,6 +3449,13 @@ export default class UsageBarExtension extends Extension {
                         return localDateKey(date);
                     };
                     const pickScope = id => panelRefs().scopeButtons.get(id).emit('clicked', 1);
+                    // The rebuilt spend row the dashboard hangs off needs a
+                    // layout before a range change places the panel by it, and
+                    // the new panel one before it is checked.
+                    const pickRange = (days, then) => later(300, () => {
+                        panelRefs().rangeButtons.get(days).emit('clicked', 1);
+                        later(300, then);
+                    });
                     try {
                         setSync({
                             ...fullPayload,
@@ -3448,10 +3467,7 @@ export default class UsageBarExtension extends Extension {
                         done(error);
                         return;
                     }
-                    // The rebuilt spend row the dashboard hangs off needs a
-                    // layout before a range change places the panel by it.
-                    later(300, () => panelRefs().rangeButtons.get(90).emit('clicked', 1));
-                    later(600, () => {
+                    pickRange(90, () => {
                         try {
                             const refs = panelRefs();
                             assertions.push(painted('stale dashboard is painted', refs?.panel));
@@ -3507,8 +3523,7 @@ export default class UsageBarExtension extends Extension {
                                             done(error);
                                             return;
                                         }
-                                        later(300, () => panelRefs().rangeButtons.get(30).emit('clicked', 1));
-                                        later(600, after);
+                                        pickRange(30, after);
                                     });
                                 });
                             });
@@ -4215,7 +4230,7 @@ export default class UsageBarExtension extends Extension {
             ready();
         };
 
-        // Waits for `done()` (up to 15 s), then runs `then`.
+        // Waits for `done()` (60 polls, about 15 s), then runs `then`.
         const waitFor = (done, then) => {
             let waited = 0;
             const poll = () => {
@@ -4265,7 +4280,8 @@ export default class UsageBarExtension extends Extension {
                     finish(assertions, error);
                     return;
                 }
-                waitFor(() => openrouterLabels().includes('Side project'), () => {
+                // The dialog fades out while the card refreshes: either can end first.
+                waitFor(() => !this._accountDialog && openrouterLabels().includes('Side project'), () => {
                     assertions.push(assertion('the card refreshes with the added account',
                         openrouterLabels().join(',') === 'Personal,Work,Side project',
                         {labels: openrouterLabels()}));
@@ -4592,12 +4608,7 @@ export default class UsageBarExtension extends Extension {
                     done(error);
                     return;
                 }
-                // Reopening lands on the All tab.
-                later(300, () => {
-                    this._indicator.menu.open();
-                    this._render();
-                });
-                later(1000, () => {
+                const checkRow = () => {
                     try {
                         const row = this._overviewView?.rows?.get('claude')?.rowBox;
                         const dots = descendants(row).filter(actor => hasStyle(actor, 'usagebar-compact-account-dot'))
@@ -4612,6 +4623,12 @@ export default class UsageBarExtension extends Extension {
                         return;
                     }
                     capture('overview-accounts.png', () => done());
+                };
+                // Reopening lands on the All tab.
+                later(300, () => {
+                    this._indicator.menu.open();
+                    this._render();
+                    later(700, checkRow);
                 });
             };
         };
