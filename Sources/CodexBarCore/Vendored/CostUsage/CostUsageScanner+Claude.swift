@@ -592,12 +592,12 @@ extension CostUsageScanner {
         return [rootPath]
     }
 
-    private struct ClaudeSourceFile {
+    struct ClaudeSourceFile {
         let url: URL
         let stamp: CostUsageClaudeFileStamp
     }
 
-    private struct ClaudeSourceInventory {
+    struct ClaudeSourceInventory {
         var files: [String: ClaudeSourceFile] = [:]
 
         var stamps: [String: CostUsageClaudeFileStamp] {
@@ -669,7 +669,7 @@ extension CostUsageScanner {
         state.sourceFileIDs[path] = stamp.fileID
     }
 
-    private static func inventoryClaudeRoots(
+    static func inventoryClaudeRoots(
         _ roots: [URL],
         checkCancellation: CancellationCheck?) throws -> ClaudeSourceInventory
     {
@@ -831,7 +831,8 @@ extension CostUsageScanner {
             cache: cache,
             rows: rows,
             range: range,
-            pricingResolver: pricingResolver)
+            pricingResolver: pricingResolver,
+            rowObserver: options.rowObserver)
         try checkCancellation?()
 
         artifact.usage = cache

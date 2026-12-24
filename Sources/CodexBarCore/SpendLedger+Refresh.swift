@@ -1,8 +1,10 @@
+import Crypto
 import Foundation
 
 extension SpendLedger {
-    /// Records every local-log row `provider` has in the hours starting in `since..<until`: its own session logs
-    /// plus the Pi sessions that ran against it. Account Billing sources never feed this path.
+    /// Brings the ledger up to date with every local-log row `provider` has in the hours starting in
+    /// `since..<until`: its own session logs plus the Pi sessions that ran against it. Older hours are forgotten.
+    /// Account Billing sources never feed this path.
     func refresh(
         provider: UsageProvider,
         since: Date,
@@ -18,21 +20,30 @@ extension SpendLedger {
         if piOptions.cacheRoot == nil {
             piOptions.cacheRoot = scannerOptions.cacheRoot
         }
-        // The daily report refreshes and saves the scanner's cache; the same rows are then read back from it.
-        _ = try CostUsageScanner.loadDailyReportCancellable(
-            provider: provider,
-            since: since,
-            until: until,
-            now: now,
-            options: scannerOptions,
-            checkCancellation: checkCancellation)
-        let range = CostUsageScanner.CostUsageDayRange(since: since, until: until, calendar: scannerOptions.calendar)
-        // Provider-specific by design: each provider's rows come from its own scanner cache.
-        let rows = provider == .codex
-            ? CostUsageScanner.cachedCodexSpendRows(range: range, options: scannerOptions)
-            : CostUsageScanner.cachedClaudeSpendRows(range: range, now: now, options: scannerOptions)
-        // Both read every cached row of the window, so the ledger can drop what is no longer there.
-        self.record(rows, provider: provider, since: since, until: until)
+        self.forget(provider: provider, before: since)
+        // Taken before the scan, so a log that grows during it is read again next time.
+        // Provider-specific by design: only Claude's rows depend on nothing but its log files, the prices and the
+        // options. Codex also reads a trace database and catches up on large logs over several scans.
+        let fingerprint = provider == .claude
+            ? try CostUsageScanner.claudeSpendFingerprint(
+                now: now,
+                options: scannerOptions,
+                checkCancellation: checkCancellation)
+            : nil
+        let isCurrent = fingerprint.map {
+            self.isCurrent(provider: provider, since: since, until: until, fingerprint: $0)
+        } ?? false
+        if !isCurrent {
+            // Both sources hold every row of the window, so the ledger can drop what is no longer there.
+            let rows = try CostUsageScanner.spendRows(
+                provider: provider,
+                since: since,
+                until: until,
+                now: now,
+                options: scannerOptions,
+                checkCancellation: checkCancellation)
+            self.record(rows, provider: provider, since: since, until: until, fingerprint: fingerprint)
+        }
         try PiSessionCostScanner.recordSpend(
             in: self,
             provider: provider,
@@ -45,6 +56,69 @@ extension SpendLedger {
 }
 
 extension CostUsageScanner {
+    /// The rows the daily report prices while it refreshes the scanner's cache. A report that comes from
+    /// somewhere else (Claude's memo, or Codex's previous report during a catch-up) prices none, and then the rows
+    /// are priced from the cache. That is also how a ledger that is new to an existing cache gets its rows without
+    /// parsing the logs again.
+    fileprivate static func spendRows(
+        provider: UsageProvider,
+        since: Date,
+        until: Date,
+        now: Date,
+        options: Options,
+        checkCancellation: CancellationCheck?) throws -> [CostUsageObservedRow]
+    {
+        var rows: [CostUsageObservedRow] = []
+        var options = options
+        options.rowObserver = CostUsageRowObserver { rows.append($0) }
+        // Provider-specific by design: without a report memo, a Claude scan inside the minimum interval would
+        // answer from a cache that misses the newest log lines, and the fingerprint would then vouch for it.
+        if provider == .claude {
+            options.refreshMinIntervalSeconds = 0
+        }
+        _ = try self.loadDailyReportCancellable(
+            provider: provider,
+            since: since,
+            until: until,
+            now: now,
+            options: options,
+            checkCancellation: checkCancellation)
+        guard rows.isEmpty else { return rows }
+        let range = CostUsageDayRange(since: since, until: until, calendar: options.calendar)
+        // Provider-specific by design: each provider's rows come from its own scanner cache.
+        return provider == .codex
+            ? self.cachedCodexSpendRows(range: range, options: options)
+            : self.cachedClaudeSpendRows(range: range, now: now, options: options)
+    }
+
+    /// Changes whenever a Claude row's Spend could: with the log files, the prices, or the options that pick rows.
+    fileprivate static func claudeSpendFingerprint(
+        now: Date,
+        options: Options,
+        checkCancellation: CancellationCheck?) throws -> String
+    {
+        let inventory = try self.inventoryClaudeRoots(
+            self.defaultClaudeProjectsRoots(options: options),
+            checkCancellation: checkCancellation)
+        var hash = SHA256()
+        func add(_ part: String) {
+            // The length keeps two lists of parts from reading the same.
+            hash.update(data: Data("\(part.utf8.count):\(part)".utf8))
+        }
+        // The Pi scanner's key covers Claude's prices too: built in, from models.dev and custom.
+        add(PiSessionCostScanner.pricingContext(now: now, cacheRoot: options.cacheRoot).pricingKey)
+        add("\(CostUsageClaudeReportMemo.reportSemanticsVersion)")
+        add("\(options.claudeLogProviderFilter)")
+        add(options.calendar.timeZone.identifier)
+        for (path, stamp) in inventory.stamps.sorted(by: { $0.key < $1.key }) {
+            add(path)
+            add(stamp.fileID)
+            add("\(stamp.size)")
+            add("\(stamp.modifiedSeconds).\(stamp.modifiedNanoseconds)")
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Prices the cached Codex rows of `range` again, by the same rules as the daily report.
     fileprivate static func cachedCodexSpendRows(
         range: CostUsageDayRange,

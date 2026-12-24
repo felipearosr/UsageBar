@@ -123,6 +123,10 @@ git status --short Sources/                      # commit any change
 The Codex parser hash changes whenever the fork's Codex scanner hooks change, so expect it on every merge that
 touches the scanners. The 0.72.0 rehearsal found it stale even before conflict resolution.
 
+A store written under a hash the new build doesn't know is dropped, and every Codex log is parsed again. When only the
+fork's hooks changed since the last UsageBar release, add that release's hash to `forkPredecessorParserHashes` in
+`Sources/CodexBarCore/CostUsageStore+UsageBar.swift`. Never add one when the merge changed how Codex logs are parsed.
+
 ## 4. Format, lint, tests
 
 Without a local Swift toolchain, use containers: `localhost/codexbar-swift:6.3.3` (the image #26 used, Swift

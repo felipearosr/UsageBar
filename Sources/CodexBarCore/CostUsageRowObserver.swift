@@ -27,7 +27,10 @@ struct CostUsageObservedRow: Equatable {
 /// everything built from the rows (Spend Buckets) lives outside the scanners. The `observe…` adapters
 /// below turn each scanner's own row type into a `CostUsageObservedRow`, so the scanner call sites stay
 /// one line each.
-final class CostUsageRowObserver {
+///
+/// Unchecked because `CostUsageScanner.Options` carries it and is `Sendable`: an observer belongs to one scan, which
+/// calls it from one thread.
+final class CostUsageRowObserver: @unchecked Sendable {
     private let onRow: (CostUsageObservedRow) -> Void
     /// How often this pass has seen each identity that `numbered` built.
     private var identityCounts: [String: Int] = [:]
