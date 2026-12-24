@@ -4,6 +4,12 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 
 ## Open: fix these
 
+### The Linux Swift test process hangs with no output until the job's 20 min limit (2026-12-24)
+<!-- learning: linux-swift-test-process-hangs -->
+- **Seen:** 2026-12-24, `build-linux-cli (linux-x64)`, step `Swift Test (Linux only)`, on two branches. PR #252, run 51664430220, job 159701292176: no output from 15 s into the step until the job was cancelled. Branch rosa/136, run 51648067851, job 159646882500: silent from about 27 s in. No test had failed. In both, ProcessOwnershipReaperTests, ProviderPluginRuntimeTests, AbacusPluginTests and ClaudeWebManualCookieLinuxTests were unfinished. The cause is unknown.
+- **Workaround:** if the log shows this silence and no failed test, treat it as a timeout flake: re-run the failed jobs once with `ci-log.ts --pr <pr> --rerun`. PR #252 went green on that re-run with the same head.
+- **Fix:** no issue yet
+
 ### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
 <!-- learning: github-macos-runner-capacity-reds-ci -->
 - **Seen:** PR #211, run 51383020615, attempts 1 and 2 on 2026-12-23: `swift-build-macos-compatibility` and `swift-test-macos (0, 2)` cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts". `lint-build-test` failed only because of them.
