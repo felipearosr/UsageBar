@@ -37,13 +37,7 @@ struct PiSpendBucketLinuxTests {
         since: Date,
         until: Date) throws -> [CostUsageSpendBucket]
     {
-        try PiSessionCostScanner.loadSpendBuckets(
-            provider: provider,
-            since: since,
-            until: until,
-            now: until,
-            options: self.options(env),
-            checkCancellation: nil)
+        try env.spendBuckets(provider: provider, since: since, until: until)
     }
 
     @Test
@@ -110,6 +104,34 @@ struct PiSpendBucketLinuxTests {
         #expect(bucket.cacheReadTokens == nil)
         #expect(bucket.cacheCreationTokens == nil)
         #expect(bucket.totalTokens == 55)
+    }
+
+    @Test
+    func `a nonsense timestamp is ignored`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+
+        let at = try SpendBucketTestEnvironment.utc(2026, 4, 2, 10, 0)
+        func nonsense(_ timestamp: Double) -> [String: Any] {
+            var line = Self.assistant(at: at)
+            var message = line["message"] as? [String: Any] ?? [:]
+            message["timestamp"] = timestamp
+            line["message"] = message
+            line["timestamp"] = timestamp
+            return line
+        }
+        try env.write(root: env.piSessionsRoot, relativePath: "run/2026-04-02T10-00-00-000Z_s.jsonl", lines: [
+            nonsense(1e26),
+            nonsense(1e18),
+            Self.assistant(at: at),
+        ])
+
+        let buckets = try Self.load(
+            env,
+            provider: .claude,
+            since: SpendBucketTestEnvironment.utc(2026, 4, 2, 0),
+            until: SpendBucketTestEnvironment.utc(2026, 4, 3, 0))
+        #expect(buckets.map(\.requests) == [1])
     }
 
     @Test

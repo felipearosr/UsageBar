@@ -3,8 +3,10 @@ import Foundation
 /// Remembers every priced usage row it was given and answers with UTC-hour Spend Buckets.
 ///
 /// Each row is kept under its identity, so reading the same log entry again replaces its earlier
-/// contribution instead of adding to it. One JSON file per provider lives beside the scanner caches. It is
-/// only a cache: a file that can't be used is dropped and the next record rebuilds it.
+/// contribution instead of adding to it. Rows come either from a provider's own scanner cache or from single
+/// log files (Pi sessions), and the ledger remembers which file each of those came from. One JSON file per
+/// provider lives beside the scanner caches. It is only a cache: a file that can't be used is dropped and the
+/// next record rebuilds it.
 final class SpendLedger {
     private let cacheRoot: URL?
     private var spendByProvider: [UsageProvider: ProviderSpend] = [:]
@@ -25,9 +27,9 @@ final class SpendLedger {
         }
     }
 
-    /// Records a complete read of the hours starting in `since..<until`: whatever the ledger holds for those
-    /// hours that `rows` no longer contains is dropped, so a deleted log leaves no stale Spend. Rows of other
-    /// providers or outside the window are ignored.
+    /// Records a complete read of the provider's own scanner cache for the hours starting in `since..<until`:
+    /// whatever the ledger holds from it for those hours that `rows` no longer contains is dropped, so a deleted
+    /// log leaves no stale Spend. Rows of other providers or outside the window are ignored.
     func record(_ rows: [CostUsageObservedRow], provider: UsageProvider, since: Date, until: Date) {
         let spend = self.spend(for: provider)
         spend.replace(
@@ -37,6 +39,32 @@ final class SpendLedger {
             },
             since: since,
             until: until)
+        self.saveIfNeeded(spend)
+    }
+
+    /// Brings the rows of single log files in line with `logs`, the complete list of files as they are now, for
+    /// the hours from `since` on. `read` is called only for a file that changed since it was recorded, and
+    /// returns all its rows from `since` on; after `nil` (the file can't be read completely) the ledger keeps
+    /// what it has and asks again next time. A file missing from `logs` loses its rows.
+    ///
+    /// Files can repeat each other's rows (a forked session): an identity held by several counts once.
+    func record(
+        logs: [SpendLedgerLog],
+        provider: UsageProvider,
+        since: Date,
+        read: (SpendLedgerLog) throws -> [CostUsageObservedRow]?) rethrows
+    {
+        let spend = self.spend(for: provider)
+        for log in logs where !spend.isCurrent(log, since: since) {
+            guard let rows = try read(log) else { continue }
+            spend.replace(
+                log: log,
+                with: rows.filter {
+                    $0.provider == provider && CostUsageSpendBucket.hourStart(of: $0.timestamp) >= since
+                },
+                since: since)
+        }
+        spend.dropLogs(except: Set(logs.map(\.path)), since: since)
         self.saveIfNeeded(spend)
     }
 
@@ -86,13 +114,82 @@ final class SpendLedger {
     }
 }
 
+/// One log file as it was when its rows were read. While all of it stays the same, those rows are current.
+struct SpendLedgerLog: Codable, Equatable {
+    let path: String
+    let fileIdentity: String?
+    let mtimeUnixMs: Int64
+    let size: Int64
+    /// The prices the rows were read with.
+    let pricingKey: String
+}
+
+// MARK: - Row rules
+
+extension SpendLedger {
+    /// A token count from a log that stores a field it omitted as 0: 0 is reported as absent.
+    static func reported(_ count: Int) -> Int? {
+        count > 0 ? count : nil
+    }
+
+    /// The cost of `requests` requests, known only when every one of them was priced.
+    static func knownCost(_ costUSD: Double, pricedRequests: Int, requests: Int) -> Double? {
+        requests > 0 && pricedRequests == requests ? costUSD : nil
+    }
+}
+
+extension CostUsageSpendBucket {
+    /// What an observed row contributes to its UTC hour.
+    fileprivate init(observed row: CostUsageObservedRow) {
+        self.init(
+            hourStart: Self.hourStart(of: row.timestamp),
+            provider: row.provider,
+            model: row.model,
+            costUSD: row.costUSD,
+            inputTokens: row.inputTokens,
+            outputTokens: row.outputTokens,
+            cacheReadTokens: row.cacheReadTokens,
+            cacheCreationTokens: row.cacheCreationTokens,
+            totalTokens: row.totalTokens,
+            requests: row.requests)
+    }
+
+    /// Adds `other` into `self`. Counts add where either side reports them; cost stays known only
+    /// while both sides are fully priced.
+    fileprivate mutating func absorb(_ other: CostUsageSpendBucket) {
+        func add(_ lhs: Int?, _ rhs: Int?) -> Int? {
+            guard let lhs, let rhs else { return lhs ?? rhs }
+            // Counts come from log files, so a nonsense one must not trap.
+            let sum = lhs.addingReportingOverflow(rhs)
+            return sum.overflow ? .max : sum.partialValue
+        }
+        self.inputTokens = add(self.inputTokens, other.inputTokens)
+        self.outputTokens = add(self.outputTokens, other.outputTokens)
+        self.cacheReadTokens = add(self.cacheReadTokens, other.cacheReadTokens)
+        self.cacheCreationTokens = add(self.cacheCreationTokens, other.cacheCreationTokens)
+        self.totalTokens = add(self.totalTokens, other.totalTokens)
+        self.requests = add(self.requests, other.requests)
+        self.costUSD = if let lhs = self.costUSD, let rhs = other.costUSD {
+            lhs + rhs
+        } else {
+            nil
+        }
+    }
+}
+
 // MARK: - One provider's rows
 
 /// One provider's rows, grouped into hour × model cells.
 private final class ProviderSpend {
+    struct Row {
+        /// Path of the log file the row was read from; `nil` for the provider's own scanner cache.
+        let log: String?
+        let amounts: SpendLedgerAmounts
+    }
+
     struct Cell {
         /// Rows by sequence number. Sequence order is recording order, which keeps `Double` sums reproducible.
-        var rows: [Int: SpendLedgerAmounts] = [:]
+        var rows: [Int: Row] = [:]
         /// `nil` after a row changed, until the next read or save adds the rows up again.
         var totals: CostUsageSpendBucket?
 
@@ -104,12 +201,23 @@ private final class ProviderSpend {
     struct Location {
         let cell: CostUsageSpendBucket.Key
         let sequence: Int
+        let log: String?
+    }
+
+    struct HeldLog {
+        /// The file's state when it was read, and the first hour that read covered. `nil` once the file is gone;
+        /// rows older than the window it disappeared from stay.
+        var read: (log: SpendLedgerLog, since: Date)?
+        /// The cell of each of the file's rows, by sequence number.
+        var cells: [Int: CostUsageSpendBucket.Key] = [:]
     }
 
     let provider: UsageProvider
     var hasUnsavedChanges = false
     private var cells: [CostUsageSpendBucket.Key: Cell] = [:]
-    private var locations: [String: Location] = [:]
+    /// Every row with this identity: at most one from the scanner cache and one per log file.
+    private var locations: [String: [Location]] = [:]
+    private var logs: [String: HeldLog] = [:]
     private var nextSequence = 0
 
     init(provider: UsageProvider) {
@@ -122,26 +230,81 @@ private final class ProviderSpend {
         self.cells.keys.filter { $0.hourStart >= since && $0.hourStart < until }
     }
 
+    /// `nil` when the cell is empty or holds only copies that count in another cell.
     func totals(for key: CostUsageSpendBucket.Key) -> CostUsageSpendBucket? {
         guard let cell = self.cells[key] else { return nil }
         if let totals = cell.totals { return totals }
-        // `merged` owns the count and cost rules; every row here shares one key, so it returns one bucket.
-        let rows = cell.sequences.compactMap { cell.rows[$0]?.bucket(provider: self.provider, key: key) }
-        let totals = CostUsageSpendBucket.merged(rows).first
+        var totals: CostUsageSpendBucket?
+        for sequence in cell.sequences {
+            guard let row = cell.rows[sequence], self.counts(row, sequence: sequence) else { continue }
+            let bucket = row.amounts.bucket(provider: self.provider, key: key)
+            if totals == nil {
+                totals = bucket
+            } else {
+                totals?.absorb(bucket)
+            }
+        }
         self.cells[key]?.totals = totals
         return totals
+    }
+
+    /// Of the copies of one identity only the one from the first path counts.
+    private func counts(_ row: Row, sequence: Int) -> Bool {
+        guard let identity = row.amounts.identity, let copies = self.locations[identity], copies.count > 1
+        else { return true }
+        return copies.min { ($0.log ?? "") < ($1.log ?? "") }?.sequence == sequence
     }
 
     // MARK: Recording
 
     func upsert(_ rows: [CostUsageObservedRow]) {
         for row in Self.lastCopies(rows) {
-            self.upsert(row)
+            self.upsert(row, log: nil)
         }
     }
 
-    /// Makes the cells of the window hold exactly `rows`, which must all lie inside it.
+    /// Makes the scanner cache's rows in the window exactly `rows`, which must all lie inside it.
     func replace(with rows: [CostUsageObservedRow], since: Date, until: Date) {
+        let held = self.cellKeys(since: since, until: until).flatMap { key in
+            (self.cells[key]?.rows ?? [:]).filter { $0.value.log == nil }
+                .map { Location(cell: key, sequence: $0.key, log: nil) }
+        }
+        self.replace(held, with: rows, log: nil)
+    }
+
+    func isCurrent(_ log: SpendLedgerLog, since: Date) -> Bool {
+        guard let read = self.logs[log.path]?.read else { return false }
+        return read.log == log && read.since <= since
+    }
+
+    /// Makes the file's rows from `since` on exactly `rows`, none of which may be older.
+    func replace(log: SpendLedgerLog, with rows: [CostUsageObservedRow], since: Date) {
+        self.replace(self.locations(log: log.path, since: since), with: rows, log: log.path)
+        self.logs[log.path, default: HeldLog()].read = (log, since)
+        self.hasUnsavedChanges = true
+    }
+
+    func dropLogs(except paths: Set<String>, since: Date) {
+        for (path, held) in self.logs where !paths.contains(path) {
+            self.locations(log: path, since: since).forEach(self.remove)
+            if self.logs[path]?.cells.isEmpty == true {
+                self.logs[path] = nil
+            } else {
+                self.logs[path]?.read = nil
+            }
+            if held.read != nil {
+                self.hasUnsavedChanges = true
+            }
+        }
+    }
+
+    private func locations(log path: String, since: Date) -> [Location] {
+        (self.logs[path]?.cells ?? [:]).filter { $0.value.hourStart >= since }
+            .map { Location(cell: $0.value, sequence: $0.key, log: path) }
+    }
+
+    /// Replaces the `held` rows, all from `log`, with `rows`. Rows that did not change keep their place.
+    private func replace(_ held: [Location], with rows: [CostUsageObservedRow], log: String?) {
         let rows = Self.lastCopies(rows)
         let identities = Set(rows.compactMap(\.entryID))
         // Rows without an identity can only be compared as a group: a cell's group stays when it is the same.
@@ -149,21 +312,20 @@ private final class ProviderSpend {
             grouping: rows.filter { $0.entryID == nil }.map(CostUsageSpendBucket.init(observed:)),
             by: \.key)
         var stale: [Location] = []
-        for key in self.cellKeys(since: since, until: until) {
+        for (key, locations) in Dictionary(grouping: held, by: \.cell) {
             guard let cell = self.cells[key] else { continue }
             var heldUnidentified: [Location] = []
-            for sequence in cell.sequences {
-                let location = Location(cell: key, sequence: sequence)
-                if let identity = cell.rows[sequence]?.identity {
+            for location in locations.sorted(by: { $0.sequence < $1.sequence }) {
+                if let identity = cell.rows[location.sequence]?.amounts.identity {
                     if !identities.contains(identity) { stale.append(location) }
                 } else {
                     heldUnidentified.append(location)
                 }
             }
-            let held = heldUnidentified.compactMap {
-                cell.rows[$0.sequence]?.bucket(provider: self.provider, key: key)
+            let heldBuckets = heldUnidentified.compactMap {
+                cell.rows[$0.sequence]?.amounts.bucket(provider: self.provider, key: key)
             }
-            if held == unidentified[key] ?? [] {
+            if heldBuckets == unidentified[key] ?? [] {
                 unidentified[key] = nil
             } else {
                 stale += heldUnidentified
@@ -173,7 +335,7 @@ private final class ProviderSpend {
         for row in rows
             where row.entryID != nil || unidentified[CostUsageSpendBucket(observed: row).key] != nil
         {
-            self.upsert(row)
+            self.upsert(row, log: log)
         }
     }
 
@@ -194,69 +356,113 @@ private final class ProviderSpend {
         return result
     }
 
-    private func upsert(_ row: CostUsageObservedRow) {
+    private func upsert(_ row: CostUsageObservedRow, log: String?) {
         let bucket = CostUsageSpendBucket(observed: row)
-        let entry = SpendLedgerAmounts(identity: row.entryID, bucket: bucket)
-        if let identity = row.entryID, let held = self.locations[identity] {
+        let amounts = SpendLedgerAmounts(identity: row.entryID, bucket: bucket)
+        if let identity = row.entryID, let held = self.locations[identity]?.first(where: { $0.log == log }) {
             if held.cell == bucket.key {
-                guard self.cells[held.cell]?.rows[held.sequence] != entry else { return }
-                self.cells[held.cell]?.rows[held.sequence] = entry
+                guard self.cells[held.cell]?.rows[held.sequence]?.amounts != amounts else { return }
+                self.cells[held.cell]?.rows[held.sequence] = Row(log: log, amounts: amounts)
                 self.cells[held.cell]?.totals = nil
                 self.hasUnsavedChanges = true
                 return
             }
             self.remove(held)
         }
-        self.append(entry, to: bucket.key)
-        self.cells[bucket.key]?.totals = nil
+        self.append(Row(log: log, amounts: amounts), to: bucket.key)
         self.hasUnsavedChanges = true
     }
 
-    private func append(_ entry: SpendLedgerAmounts, to key: CostUsageSpendBucket.Key) {
+    private func append(_ row: Row, to key: CostUsageSpendBucket.Key) {
         let sequence = self.nextSequence
         self.nextSequence += 1
-        self.cells[key, default: Cell()].rows[sequence] = entry
-        if let identity = entry.identity {
-            self.locations[identity] = Location(cell: key, sequence: sequence)
+        self.cells[key, default: Cell()].rows[sequence] = row
+        self.cells[key]?.totals = nil
+        if let log = row.log {
+            self.logs[log, default: HeldLog()].cells[sequence] = key
+        }
+        if let identity = row.amounts.identity {
+            self.forgetTotals(ofCopies: identity)
+            self.locations[identity, default: []].append(Location(cell: key, sequence: sequence, log: row.log))
         }
     }
 
     private func remove(_ location: Location) {
-        guard let entry = self.cells[location.cell]?.rows.removeValue(forKey: location.sequence) else { return }
-        if let identity = entry.identity {
-            self.locations[identity] = nil
-        }
+        guard let row = self.cells[location.cell]?.rows.removeValue(forKey: location.sequence) else { return }
         if self.cells[location.cell]?.rows.isEmpty == true {
             self.cells[location.cell] = nil
         } else {
             self.cells[location.cell]?.totals = nil
         }
+        if let log = row.log {
+            self.logs[log]?.cells[location.sequence] = nil
+        }
+        if let identity = row.amounts.identity {
+            self.locations[identity]?.removeAll { $0.sequence == location.sequence }
+            if self.locations[identity]?.isEmpty == true {
+                self.locations[identity] = nil
+            }
+            self.forgetTotals(ofCopies: identity)
+        }
         self.hasUnsavedChanges = true
+    }
+
+    /// Adding or removing a copy can change which one counts.
+    private func forgetTotals(ofCopies identity: String) {
+        for copy in self.locations[identity] ?? [] {
+            self.cells[copy.cell]?.totals = nil
+        }
     }
 
     // MARK: Cache content
 
     func restore(_ file: SpendLedgerFile) {
+        for log in file.logs {
+            var held = HeldLog()
+            if let read = log.read, let since = log.since {
+                held.read = (read, since)
+            }
+            self.logs[log.path] = held
+        }
+        var totals: [CostUsageSpendBucket.Key: CostUsageSpendBucket] = [:]
         for (epochHour, models) in file.hours {
             let hourStart = CostUsageSpendBucket.hourStart(epochHour: Int64(epochHour))
             for (model, cell) in models where !cell.rows.isEmpty {
                 let key = CostUsageSpendBucket.Key(hourStart: hourStart, model: model)
-                for entry in cell.rows {
-                    self.append(entry, to: key)
+                for var amounts in cell.rows {
+                    let log = amounts.logIndex.flatMap { file.logs.indices.contains($0) ? file.logs[$0].path : nil }
+                    amounts.logIndex = nil
+                    self.append(Row(log: log, amounts: amounts), to: key)
                 }
-                self.cells[key]?.totals = cell.totals.bucket(provider: self.provider, key: key)
+                totals[key] = cell.totals?.bucket(provider: self.provider, key: key)
             }
+        }
+        // Last, because appending a copy forgets the totals of the cells its other copies are in.
+        for (key, bucket) in totals {
+            self.cells[key]?.totals = bucket
         }
     }
 
     func file() -> SpendLedgerFile {
         var file = SpendLedgerFile(provider: self.provider.rawValue)
+        var logIndexes: [String: Int] = [:]
+        for path in self.logs.keys.sorted() {
+            guard let held = self.logs[path] else { continue }
+            logIndexes[path] = file.logs.count
+            file.logs.append(SpendLedgerFile.Log(path: path, read: held.read?.log, since: held.read?.since))
+        }
         for key in Array(self.cells.keys) {
-            guard let totals = self.totals(for: key), let cell = self.cells[key] else { continue }
+            let totals = self.totals(for: key)
+            guard let cell = self.cells[key] else { continue }
             let epochHour = Int(CostUsageSpendBucket.epochHour(of: key.hourStart))
             file.hours[epochHour, default: [:]][key.model] = SpendLedgerFile.Cell(
-                totals: SpendLedgerAmounts(identity: nil, bucket: totals),
-                rows: cell.sequences.compactMap { cell.rows[$0] })
+                totals: totals.map { SpendLedgerAmounts(identity: nil, bucket: $0) },
+                rows: cell.sequences.compactMap { sequence in
+                    guard let row = cell.rows[sequence] else { return nil }
+                    var amounts = row.amounts
+                    amounts.logIndex = row.log.flatMap { logIndexes[$0] }
+                    return amounts
+                })
         }
         return file
     }
@@ -265,16 +471,25 @@ private final class ProviderSpend {
 // MARK: - Cache schema
 
 private struct SpendLedgerFile: Codable {
-    static let currentVersion = 1
+    /// 2: rows can come from log files.
+    static let currentVersion = 2
 
     struct Cell: Codable {
-        var totals: SpendLedgerAmounts
+        /// `nil` when every row is a copy that counts in another cell.
+        var totals: SpendLedgerAmounts?
         /// In the order they were first recorded.
         var rows: [SpendLedgerAmounts]
     }
 
+    struct Log: Codable {
+        var path: String
+        var read: SpendLedgerLog?
+        var since: Date?
+    }
+
     var version = Self.currentVersion
     var provider: String
+    var logs: [Log] = []
     /// Keyed by `CostUsageSpendBucket.epochHour`, then model. `Int` because `Int64` keys don't encode as a
     /// JSON object.
     var hours: [Int: [String: Cell]] = [:]
@@ -292,6 +507,7 @@ private struct SpendLedgerAmounts: Codable, Equatable {
         case cacheCreationTokens = "w"
         case totalTokens = "t"
         case requests = "n"
+        case logIndex = "f"
     }
 
     let identity: String?
@@ -302,6 +518,8 @@ private struct SpendLedgerAmounts: Codable, Equatable {
     let cacheCreationTokens: Int?
     let totalTokens: Int?
     let requests: Int?
+    /// In the cache file only: the row's log file, as an index into `SpendLedgerFile.logs`.
+    var logIndex: Int?
 
     init(identity: String?, bucket: CostUsageSpendBucket) {
         self.identity = identity

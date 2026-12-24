@@ -16,8 +16,8 @@ struct CostUsageObservedRow: Equatable {
     var costUSD: Double?
     var requests: Int?
     /// Identifies the log entry, so a later read of the same entry can replace this row instead of adding to it.
-    /// Pi: the entry's own id, which forked session files repeat. Codex: built by `observeCodex`, unique within
-    /// one pass and the same on every rescan. `nil` when the source has no identity to offer (Claude).
+    /// Codex and Claude: built by their adapters below, unique within one pass and the same on every rescan.
+    /// Pi: the entry's own id, which forked session files repeat, or `nil` when the entry has none.
     var entryID: String?
 }
 
@@ -29,8 +29,8 @@ struct CostUsageObservedRow: Equatable {
 /// one line each.
 final class CostUsageRowObserver {
     private let onRow: (CostUsageObservedRow) -> Void
-    /// How often this pass has seen each Codex base identity.
-    private var codexIdentityCounts: [String: Int] = [:]
+    /// How often this pass has seen each identity that `numbered` built.
+    private var identityCounts: [String: Int] = [:]
 
     init(_ onRow: @escaping (CostUsageObservedRow) -> Void) {
         self.onRow = onRow
@@ -83,8 +83,12 @@ extension CostUsageRowObserver {
             let eventIndex = row.eventIndex.map(String.init) ?? "-"
             base = "\(eventIndex):\(timestamp):\(row.turnID ?? "")"
         }
-        let count = (self.codexIdentityCounts["\(kind):\(base)"] ?? 0) + 1
-        self.codexIdentityCounts["\(kind):\(base)"] = count
+        return self.numbered(kind, base)
+    }
+
+    private func numbered(_ kind: String, _ base: String) -> String {
+        let count = (self.identityCounts["\(kind):\(base)"] ?? 0) + 1
+        self.identityCounts["\(kind):\(base)"] = count
         // The number goes before the log's own text, so no id in a log can look like a numbered repeat.
         return count == 1 ? "\(kind):\(base)" : "\(kind)#\(count):\(base)"
     }
@@ -93,6 +97,7 @@ extension CostUsageRowObserver {
     func observeClaude(_ row: CostUsageScanner.ClaudeUsageRow, costUSD: Double?) {
         guard let timestampUnixMs = row.timestampUnixMs else { return }
         let timestamp = Date(timeIntervalSince1970: Double(timestampUnixMs) / 1000)
+        let entryID = self.claudeEntryID(row, timestampUnixMs: timestampUnixMs)
         // An incomplete streaming estimate has no trustworthy counts or cost; it still counts as a request.
         guard row.isIncomplete != true else {
             // Provider-specific by design: this adapter only ever reads Claude transcript cache rows.
@@ -100,7 +105,8 @@ extension CostUsageRowObserver {
                 provider: .claude,
                 model: row.model,
                 timestamp: timestamp,
-                requests: 1))
+                requests: 1,
+                entryID: entryID))
             return
         }
         let omitted = row.omittedFields ?? []
@@ -118,29 +124,43 @@ extension CostUsageRowObserver {
             cacheCreationTokens: reported(row.cacheCreate, .cacheCreation),
             totalTokens: row.input + row.cacheRead + row.cacheCreate + row.output,
             costUSD: costUSD,
-            requests: 1))
+            requests: 1,
+            entryID: entryID))
+    }
+
+    /// The row's identity: the ids `reconciledClaudeRows` counts a message once by, so a later copy of a
+    /// streamed message replaces the earlier one even in another hour. A row without them always counts on its
+    /// own there, so here repeats are numbered as for Codex.
+    private func claudeEntryID(_ row: CostUsageScanner.ClaudeUsageRow, timestampUnixMs: Int64) -> String {
+        func isBlank(_ text: String) -> Bool {
+            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        // The first id's length keeps two pairs of ids from reading the same.
+        if let messageID = row.messageId, let requestID = row.requestId {
+            return "request:\(messageID.utf8.count):\(messageID):\(requestID)"
+        }
+        if let messageID = row.messageId, !isBlank(messageID), let sessionID = row.sessionId, !isBlank(sessionID) {
+            return "session:\(sessionID.utf8.count):\(sessionID):\(messageID)"
+        }
+        return self.numbered("row", "\(timestampUnixMs):\(row.sessionId ?? "")")
     }
 
     /// One Pi assistant message as `parsePiSessionFile` priced it.
     func observePi(provider: UsageProvider, model: String, timestamp: Date, usage: PiPackedUsage, entryID: String?) {
         guard !usage.isZero else { return }
-        /// Pi stores a field the log omitted as 0, so 0 is reported as absent.
-        func reported(_ value: Int) -> Int? {
-            value > 0 ? value : nil
-        }
-        let requests = usage.usageSampleCount ?? 0
-        // Each message is priced when parsed; an unpriced one carries no cost sample.
-        let isPriced = requests > 0 && usage.costSampleCount == requests
         self.observe(CostUsageObservedRow(
             provider: provider,
             model: model,
             timestamp: timestamp,
-            inputTokens: reported(usage.inputTokens),
-            outputTokens: reported(usage.outputTokens),
-            cacheReadTokens: reported(usage.cacheReadTokens),
-            cacheCreationTokens: reported(usage.cacheWriteTokens),
-            totalTokens: reported(usage.totalTokens),
-            costUSD: isPriced ? Double(usage.costNanos) / PiSessionCostScanner.costScale : nil,
+            inputTokens: SpendLedger.reported(usage.inputTokens),
+            outputTokens: SpendLedger.reported(usage.outputTokens),
+            cacheReadTokens: SpendLedger.reported(usage.cacheReadTokens),
+            cacheCreationTokens: SpendLedger.reported(usage.cacheWriteTokens),
+            totalTokens: SpendLedger.reported(usage.totalTokens),
+            costUSD: SpendLedger.knownCost(
+                Double(usage.costNanos) / PiSessionCostScanner.costScale,
+                pricedRequests: usage.costSampleCount,
+                requests: usage.usageSampleCount ?? 0),
             requests: usage.usageSampleCount,
             entryID: entryID))
     }

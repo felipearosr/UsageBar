@@ -37,18 +37,7 @@ struct ClaudeSpendBucketLinuxTests {
         since: Date,
         until: Date) throws -> [CostUsageSpendBucket]
     {
-        var options = CostUsageScanner.Options(
-            codexSessionsRoot: nil,
-            claudeProjectsRoots: [env.claudeProjectsRoot],
-            cacheRoot: env.cacheRoot)
-        options.refreshMinIntervalSeconds = 0
-        return try CostUsageScanner.loadSpendBuckets(
-            provider: .claude,
-            since: since,
-            until: until,
-            now: until,
-            options: options,
-            checkCancellation: nil)
+        try env.spendBuckets(provider: .claude, since: since, until: until)
     }
 
     @Test
