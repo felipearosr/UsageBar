@@ -4280,7 +4280,8 @@ export default class UsageBarExtension extends Extension {
                     finish(assertions, error);
                     return;
                 }
-                waitFor(() => openrouterLabels().includes('Side project'), () => {
+                // The dialog fades out while the card refreshes: either can end first.
+                waitFor(() => !this._accountDialog && openrouterLabels().includes('Side project'), () => {
                     assertions.push(assertion('the card refreshes with the added account',
                         openrouterLabels().join(',') === 'Personal,Work,Side project',
                         {labels: openrouterLabels()}));
