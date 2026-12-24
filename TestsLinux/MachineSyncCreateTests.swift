@@ -214,6 +214,23 @@ struct MachineSyncCreateTests {
     }
 
     @Test
+    func `replace keeps a rename saved while the server answers`() async throws {
+        let context = try await self.pairedMachine()
+        defer { context.cleanup() }
+        context.server.onRequest = {
+            var settings = try #require(try context.store.loadSettings())
+            settings.displayName = "renamed"
+            try context.store.saveSettings(settings)
+        }
+
+        let result = try await self.replace(context)
+
+        let after = try #require(try context.store.loadSettings())
+        #expect(after.displayName == "renamed")
+        #expect(after.pairingLink == result.link.link)
+    }
+
+    @Test
     func `a refused replace leaves the old group untouched`() async throws {
         let context = try await self.pairedMachine()
         defer { context.cleanup() }

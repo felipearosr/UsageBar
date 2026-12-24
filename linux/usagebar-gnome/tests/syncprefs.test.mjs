@@ -294,7 +294,7 @@ test('an opened link is an Enrollment Link or gets a reason', () => {
     assert.deepEqual(openedEnrollmentLink(` ${ENROLL_LINK}\n`),
         {server: 'https://sync.example.com/base', token: TOKEN});
     assert.deepEqual(openedEnrollmentLink(LINK), {reason: 'is_pairing_link'});
-    for (const text of ['', null, 'https://s.test', 'codexbar-sync-enroll://s.test'])
+    for (const text of ['', null, 'https://s.test', 'codexbar-sync-enroll://s.test', 'codexbar-sync-enroll://#tok'])
         assert.deepEqual(openedEnrollmentLink(text), {reason: 'invalid_enrollment_link'}, String(text));
 });
 

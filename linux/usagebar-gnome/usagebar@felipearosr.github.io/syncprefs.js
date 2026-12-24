@@ -185,9 +185,11 @@ export function parseEnrollmentLink(text) {
 }
 
 // An Enrollment Link clicked in a browser: {server, token} or {reason}. Unlike
-// pasted text, it can't be a plain server URL.
+// pasted text, it can't be a plain server URL, and there is no address the
+// user could correct.
 export function openedEnrollmentLink(text) {
-    return parseEnrollmentLink(text) ?? {reason: 'invalid_enrollment_link'};
+    const link = parseEnrollmentLink(text);
+    return !link || link.reason === 'invalid_address' ? {reason: 'invalid_enrollment_link'} : link;
 }
 
 // The Enrollment Link for a server URL and token, or null when there is no

@@ -285,8 +285,8 @@ Upload one `day-*` blob per UTC day that has Spend in the local scan window, old
 
 ```
 codexbar sync pair <pairing-link> [--name <display-name>]
-codexbar sync create <enrollment-link> [--name <display-name>]  # - reads the link from stdin
-codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>]
+codexbar sync create <enrollment-link> [--name <display-name>] [--replace]  # - reads the link from stdin
+codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>] [--replace]
 codexbar sync push
 codexbar sync status [--json]
 codexbar sync link              # print the Pairing Link (with a warning)

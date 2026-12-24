@@ -453,7 +453,9 @@ export class MachineSyncPage {
             infoRow.visible = true;
             // Never passed on to the CLI: it may hold a Sync Group's key.
             if (link?.reason) {
-                infoRow.subtitle = friendlyError(link);
+                // The replace form has no Join group for a Pairing Link.
+                infoRow.subtitle = friendlyError(replace && link.reason === 'is_pairing_link'
+                    ? {reason: 'already_paired'} : link);
                 serverRow.add_css_class('error');
                 return;
             }
@@ -520,7 +522,11 @@ export class MachineSyncPage {
             createRow.title = createTitle;
             update();
             if (!result.ok) {
-                if (replace) {
+                if (replace && !result.reason) {
+                    // The CLI may have died after it saved the new group.
+                    this._failed('Couldn’t replace the Sync Group', result);
+                    this.reload();
+                } else if (replace) {
                     this._alert('Couldn’t replace the Sync Group',
                         `${friendlyError(result)}\n\nThis Machine’s current Sync Group is unchanged.`);
                 } else {
@@ -571,7 +577,7 @@ export class MachineSyncPage {
             if (!result.ok && result.reason === 'cleartext_not_confirmed' && !allowCleartext) {
                 const host = cleartextHost(link) ?? 'the server';
                 if (await this._confirm('Use plain http://?', cleartextWarning(host), 'Use http://'))
-                    join(true);
+                    await join(true);
                 return;
             }
             if (!result.ok) {
@@ -585,11 +591,11 @@ export class MachineSyncPage {
         };
         joinRow.connect('activated', () => {
             if (!busy && linkRow.text.trim())
-                join(false);
+                this._holdLinks(() => join(false));
         });
         linkRow.connect('entry-activated', () => {
             if (!busy && linkRow.text.trim())
-                join(false);
+                this._holdLinks(() => join(false));
         });
         return group;
     }
@@ -783,7 +789,8 @@ export class MachineSyncPage {
             refresh.sensitive = false;
             setRows([new Adw.ActionRow({title: 'Loading…'})]);
             const result = await this._run(statusArgs());
-            if (!this._alive)
+            // A late answer may be about a group the page no longer shows.
+            if (!this._alive || !this._groups.includes(group))
                 return;
             refresh.sensitive = true;
             if (!result.ok) {
@@ -935,7 +942,7 @@ export class MachineSyncPage {
         const group = new Adw.PreferencesGroup();
         const leaveRow = buttonRow({title: 'Leave Sync Group'});
         leaveRow.add_css_class('destructive-action');
-        leaveRow.connect('activated', async () => {
+        const leave = async () => {
             if (!await this._confirm('Leave the Sync Group?', LEAVE_WARNING, 'Leave'))
                 return;
             leaveRow.sensitive = false;
@@ -949,7 +956,8 @@ export class MachineSyncPage {
             }
             this._toast('This Machine left the Sync Group. Its Spend stays on the server.');
             this.reload();
-        });
+        };
+        leaveRow.connect('activated', () => this._holdLinks(leave));
         group.add(leaveRow);
         return group;
     }

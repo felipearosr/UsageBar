@@ -107,12 +107,14 @@ public enum MachineSyncGroupCreator {
             keys: keys,
             enrollmentToken: info.enrollment == "none" ? nil : token)
 
+        // A rename or a new Reporting Day saved while the server answered must survive.
+        let current = (try? environment.store.loadSettings()) ?? existing
         let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let settings = MachineSyncSettings(
-            machineID: existing?.machineID ?? MachineSyncMachineID.generate(),
-            displayName: name ?? existing?.displayName ?? environment.hostName,
+            machineID: current?.machineID ?? MachineSyncMachineID.generate(),
+            displayName: name ?? current?.displayName ?? environment.hostName,
             pairingLink: link.link,
-            reportingDay: existing?.reportingDay)
+            reportingDay: current?.reportingDay)
         let state = MachineSyncPushState(
             groupID: keys.groupIDBase64URL,
             retentionDays: limits.retentionDays ?? info.retentionDays)

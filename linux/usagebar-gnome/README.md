@@ -289,6 +289,10 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/syncpage.js` — the Machine Sync preferences
   page; `syncprefs.js` holds its CLI invocations and error texts (pure; tested
   in `tests/syncprefs.test.mjs`).
+- `usagebar@felipearosr.github.io/enrollmentlinks.js` — Enrollment Links
+  opened from a browser, kept in memory until the preferences take them (pure;
+  tested in `tests/enrollmentlinks.test.mjs`); `enrollmentbus.js` is its D-Bus
+  side.
 - `usagebar@felipearosr.github.io/schemas/` — GSettings schema
   (`org.gnome.shell.extensions.usagebar`); re-run `glib-compile-schemas`
   after editing.
