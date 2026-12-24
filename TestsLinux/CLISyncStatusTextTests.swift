@@ -6,8 +6,9 @@ import Testing
 struct CLISyncStatusTextTests {
     private static let now = MachineSyncTestContext.utc(2026, 9, 24, 12, 30)
 
-    private static func status() -> MachineSyncStatus {
+    private static func status(expiresAt: Date? = nil) -> MachineSyncStatus {
         var cache = MachineSyncCache(groupID: "g")
+        cache.expiresAt = expiresAt
         cache.retentionDays = 400
         var laptop = MachineSyncCache.Machine(lastSeen: Self.now.addingTimeInterval(-60))
         laptop.profile = MachineSyncProfile(
@@ -81,6 +82,34 @@ struct CLISyncStatusTextTests {
         #expect(json.contains(#""from" : "2026-06-25""#))
         #expect(json.contains(#""machineId" : "AAAAAAAAAAAAAAAAAAAAAA""#))
         #expect(!json.contains("machineID"))
+    }
+
+    @Test
+    func `status text says when the Sync Group ends`() {
+        func text(_ left: TimeInterval) -> String {
+            CodexBarCLI.syncStatusText(Self.status(expiresAt: Self.now.addingTimeInterval(left)))
+        }
+        let day: TimeInterval = 86400
+
+        #expect(text(60 * day).contains("\nSync ends in 60 days (2026-11-23).\n"))
+        #expect(text(1.5 * day).contains("\nSync ends in 2 days (2026-09-26).\n"))
+        #expect(text(day).contains("\nSync ends in 1 day (2026-09-25).\n"))
+        #expect(text(1).contains("\nSync ends in 1 day (2026-09-24).\n"))
+        #expect(text(0).contains("\nSync has ended, data is read-only until 2026-10-24.\n"))
+        #expect(text(-30 * day + 1).contains("data is read-only until 2026-09-24."))
+        #expect(text(-30 * day).contains("\nSync has ended.\n"))
+    }
+
+    @Test
+    func `the JSON has expiresAt only for a group that expires`() throws {
+        let expiring = Self.status(expiresAt: Self.now.addingTimeInterval(86400))
+        let json = try #require(CodexBarCLI.encodeJSON(expiring, pretty: false))
+        #expect(json.contains(#""expiresAt":"2026-09-25T12:30:00Z""#))
+
+        let endless = Self.status()
+        #expect(try !#require(CodexBarCLI.encodeJSON(endless, pretty: false)).contains("expiresAt"))
+        #expect(!CodexBarCLI.syncStatusText(endless).contains("Sync ends"))
+        #expect(!CodexBarCLI.syncStatusText(endless).contains("Sync has ended"))
     }
 
     @Test

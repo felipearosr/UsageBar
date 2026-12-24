@@ -35,6 +35,8 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     var enrollment = "none"
     var protocols = [1]
     var retentionDays: Int? = 400
+    /// `limits.expiresAt`; `nil` is sent as `null`.
+    var expiresAt: String?
     /// Misbehave: answer every `changes` with `hasMore: true` and the cursor that was sent.
     var stuckCursor = false
     /// Server clock: Last Seen is the receive time of a Machine's latest PUT (§6.4).
@@ -204,7 +206,11 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     }
 
     private var limits: [String: Any] {
-        ["maxMachines": 10, "retentionDays": self.retentionDays as Any, "expiresAt": NSNull()]
+        [
+            "maxMachines": 10,
+            "retentionDays": self.retentionDays as Any,
+            "expiresAt": self.expiresAt as Any? ?? NSNull(),
+        ]
     }
 
     private func changes(_ request: URLRequest) throws -> (Data, URLResponse) {

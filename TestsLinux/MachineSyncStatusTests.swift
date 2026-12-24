@@ -78,6 +78,22 @@ struct MachineSyncStatusTests {
     }
 
     @Test
+    func `status carries the Sync Group's expiry until the server drops it`() async throws {
+        let laptop = MachineSyncTestContext(now: Self.now)
+        defer { laptop.cleanup() }
+        laptop.server.expiresAt = "2026-09-28T12:30:00.000Z"
+        _ = try await laptop.create()
+        #expect(try await laptop.status().expiresAt == MachineSyncTestContext.utc(2026, 9, 28, 12, 30))
+
+        // Renewed, with nothing new to fetch.
+        laptop.server.expiresAt = "2026-10-28T12:30:00Z"
+        #expect(try await laptop.status().expiresAt == MachineSyncTestContext.utc(2026, 10, 28, 12, 30))
+
+        laptop.server.expiresAt = nil
+        #expect(try await laptop.status().expiresAt == nil)
+    }
+
+    @Test
     func `later reads fetch only new blobs from the cursor`() async throws {
         let (laptop, desk) = try await self.twoMachines()
         defer {

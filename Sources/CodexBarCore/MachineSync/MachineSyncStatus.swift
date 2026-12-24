@@ -93,6 +93,8 @@ public struct MachineSyncCache: Codable, Sendable, Equatable {
     /// When the last `changes` read finished. Surfaces show older data as stale.
     public var refreshedAt: Date?
     public var retentionDays: Int?
+    /// When the Sync Group's writes stop, or `nil` when it never expires.
+    public var expiresAt: Date?
     public var machines: [String: Machine] = [:]
     /// Retired Machines and when they were retired (group blob `retired`, §5.3).
     public var retired: [String: Date] = [:]
@@ -131,6 +133,10 @@ public enum MachineSyncReader {
             let page = try await session.client.changes(keys: keys, since: cache.cursor, limit: Self.pageLimit)
             if let retentionDays = page.limits?.retentionDays {
                 cache.retentionDays = retentionDays
+            }
+            if let limits = page.limits {
+                // `null` is an answer too: a group that stopped expiring must not keep its old date.
+                cache.expiresAt = limits.expiresAt.flatMap(Self.parseDate)
             }
             for machine in page.machines where MachineSyncMachineID.isValid(machine.machineId) {
                 listed.insert(machine.machineId)
@@ -347,10 +353,14 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
     public let reportingDay: ReportingDay
     /// The Reporting Day that contains `generatedAt`.
     public let today: String
+    /// When the Sync Group's writes stop. Left out of the JSON when the group never expires.
+    public let expiresAt: Date?
     public let machines: [Machine]
     public let total: Totals
     public let errors: [MachineSyncCache.BlobError]
 
+    /// After expiry, reads keep working for at least this long (§6.4).
+    public static let readOnlyWindow: TimeInterval = 30 * 86400
     /// A Machine is active while its Last Seen is under 5 minutes old (§8.3).
     public static let activeWindow: TimeInterval = 5 * 60
     public static let windowDays = 30
@@ -427,6 +437,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
             timeZone: reportingDay.timeZone ?? reportingDay.resolvedTimeZone.identifier,
             startHour: reportingDay.startHour)
         self.today = today
+        self.expiresAt = cache.expiresAt
         self.machines = machines.sorted {
             ($0.isThisMachine ? 0 : 1, $0.displayName.lowercased(), $0.machineId)
                 < ($1.isThisMachine ? 0 : 1, $1.displayName.lowercased(), $1.machineId)

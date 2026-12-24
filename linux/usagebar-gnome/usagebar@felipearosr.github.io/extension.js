@@ -29,6 +29,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {notificationTitle, planNotifications} from './notify.js';
+import {planExpiryNotification} from './syncexpiry.js';
 import {
     ACCOUNT_ROWS_CAPABILITY,
     accountsRenderKey,
@@ -95,6 +96,7 @@ import {
     costScopeLabel,
     costScopeOptions,
     costSyncNotice,
+    freshExpiresAt,
     machineDetailView,
     machinesView,
     scopedCostReports,
@@ -1378,6 +1380,15 @@ class UsageBarIndicator extends PanelMenu.Button {
         this._statusItem.visible = false;
         this.menu.addMenuItem(this._statusItem);
 
+        // The Sync Group's expiry, on every view and with any number of
+        // Machines: the machine picker above needs two.
+        this._noticeItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._noticeLabel = new St.Label({style_class: 'usagebar-banner', x_expand: true});
+        this._noticeLabel.clutter_text.line_wrap = true;
+        this._noticeItem.add_child(this._noticeLabel);
+        this._noticeItem.visible = false;
+        this.menu.addMenuItem(this._noticeItem);
+
         const detailItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
         detailItem.add_style_class_name('usagebar-detail-item');
         this._detailBox = new St.BoxLayout({vertical: true, x_expand: true});
@@ -1739,6 +1750,12 @@ class UsageBarIndicator extends PanelMenu.Button {
             this._linksSection.addMenuItem(item);
         }
         this._linksSeparator.visible = links.length > 0;
+    }
+
+    // One line under the header, or null for none.
+    setNotice(text) {
+        this._noticeLabel.text = text ? `⚠ ${text}` : '';
+        this._noticeItem.visible = !!text;
     }
 
     setTabs(visible, selected) {
@@ -2417,7 +2434,10 @@ export default class UsageBarExtension extends Extension {
             serve,
             tabVisible: () => this._machinesTabVisible(),
             onHealth: current(ok => this._healthAnswered(ok)),
-            onChange: current(() => this._requestRender()),
+            onChange: current(() => {
+                this._maybeNotifySyncExpiry();
+                this._requestRender();
+            }),
             onCatalog: current(() => this._publishModelCatalog()),
             onPushError: current(message =>
                 console.warn(`usagebar: machine sync push failed: ${message}`)),
@@ -2719,7 +2739,7 @@ export default class UsageBarExtension extends Extension {
         Main.notify(title, body);
         if (this._settings.get_boolean('notify-sound')) {
             global.display.get_sound_player()
-                .play_from_theme('dialog-warning', 'UsageBar quota alert', null);
+                .play_from_theme('dialog-warning', 'UsageBar alert', null);
         }
     }
 
@@ -2744,6 +2764,23 @@ export default class UsageBarExtension extends Extension {
                 : pace.summary ?? 'current pace exceeds the window');
         }
         this._notified = result.memo;
+    }
+
+    // The Sync Group ends soon. What was announced is a setting, so a Shell
+    // restart doesn't announce it again.
+    _maybeNotifySyncExpiry() {
+        if (!this._settings.get_boolean('notify-enabled'))
+            return;
+        const now = Date.now();
+        const {notification, memo} = planExpiryNotification({
+            expiresAt: freshExpiresAt(this._sync?.payload, now),
+            memo: this._settings.get_string('notified-sync-expiry'),
+            now,
+        });
+        if (!notification)
+            return;
+        this._settings.set_string('notified-sync-expiry', memo);
+        this._notify(notification.title, notification.body);
     }
 
     // One /cost?provider= request per provider, in parallel. Scoped requests
@@ -3565,13 +3602,55 @@ export default class UsageBarExtension extends Extension {
                         });
                     });
                 };
+                // The Sync Group ends in two days: a notice in the
+                // popover even with one Machine, data that isn't greyed, and
+                // one notification however often it's read.
+                const expiryStep = () => {
+                    const titles = [];
+                    const notify = this._notify;
+                    this._notify = title => titles.push(title);
+                    this._settings.reset('notified-sync-expiry');
+                    const {status} = this._sync.payload;
+                    const expiresAt = new Date(Date.now() + 47 * 3600 * 1000).toISOString();
+                    try {
+                        for (const generatedAt of ['first', 'second'])
+                            setSync({...this._sync.payload, status: {
+                                ...status, expiresAt, generatedAt, machines: status.machines.slice(0, 1),
+                            }});
+                    } finally {
+                        this._notify = notify;
+                        this._settings.reset('notified-sync-expiry');
+                    }
+                    later(200, () => {
+                        try {
+                            assertions.push(assertion('an expiring Sync Group notifies once',
+                                titles.length === 1 && titles[0] === 'Sync ends in 2 days', {actual: titles}));
+                            const {_noticeItem: item, _noticeLabel: label} = this._indicator;
+                            assertions.push(assertion('an expiring Sync Group of one Machine shows a notice',
+                                item.visible && label.text.startsWith('⚠ Sync ends in 2 days ('),
+                                {actual: label.text}));
+                            assertions.push(painted('expiry notice is painted', label));
+                            assertions.push(assertion('expiry does not grey the data',
+                                machinesBox()?._usagebarContent.opacity === 255));
+                        } catch (error) {
+                            done(error);
+                            return;
+                        }
+                        capture('sync-expiry.png', () => {
+                            setSync({...this._sync.payload, status});
+                            assertions.push(assertion('without an expiry there is no notice',
+                                !this._indicator._noticeItem.visible));
+                            staleStep();
+                        });
+                    });
+                };
                 capture('machines-tab.png', () => {
                     openDetail(() => machinesBox()._usagebarMachineCards.get('qa-desk').emit('clicked', 1),
                         'Machine', 'machines-detail.png', () => openDetail(() => this._selectMachine('all'),
                             'All Machines', 'machines-all.png', () => later(200, () => {
                                 assertions.push(assertion('back returns to the Machines list',
                                     machinesBox()?._usagebarMachineCards.size === 2));
-                                scopeStep(staleStep);
+                                scopeStep(expiryStep);
                             })));
                 });
             });
@@ -5084,6 +5163,7 @@ export default class UsageBarExtension extends Extension {
         if (machines.hidden && this._view === 'machines')
             this._view = 'providers';
         this._indicator.setTabs(!machines.hidden, this._view);
+        this._indicator.setNotice(machines.expiry);
 
         // A closed menu only needs the panel and state caches refreshed. The
         // retained overview is attached lazily on the next open, so a burst

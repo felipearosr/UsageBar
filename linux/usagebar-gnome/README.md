@@ -105,6 +105,11 @@ under a banner that says why (`syncErrorText` maps the `reason` serve sends: an
 unreachable Sync Server, a Machine that has to be paired again, …). Unpaired
 Machines never see the tab strip.
 
+From 7 days before the Sync Group expires, the popover says under its header
+when sync ends, and afterwards how long the data stays readable; the paired
+Settings page says the same. A notification comes 3 days and 1 day before, once
+each, unless notifications are off.
+
 Settings → **Machine Sync** sets it up without a terminal. Unpaired, it offers
 two paths: create a Sync Group (type the server URL, or paste an Enrollment
 Link to fill in the URL and the Enrollment Token; the page asks the server's
@@ -202,6 +207,9 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/notify.js`: pure Quota notification planner.
   Its memo survives disable/enable and stale rows, and prunes expired cycles.
   Tested in `tests/notify.test.mjs`.
+- `usagebar@felipearosr.github.io/syncexpiry.js`: when a Sync Group ends: the
+  notice and the once-only notifications, with a memo kept in GSettings.
+  Tested in `tests/syncexpiry.test.mjs`.
 - `usagebar@felipearosr.github.io/servesupervisor.js`: serve child supervisor
   with restart backoff, a port per spawn, and SIGTERM followed by SIGKILL.
   Pure logic tested in `tests/servesupervisor.test.mjs`.

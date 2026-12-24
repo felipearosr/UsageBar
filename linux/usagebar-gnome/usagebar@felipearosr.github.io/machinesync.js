@@ -3,6 +3,7 @@
 // Dependency-free so the Node tests can exercise it without GJS.
 
 import {formatSummaryUSD} from './renderstate.js';
+import {expiryNotice} from './syncexpiry.js';
 
 // Push about every 150 s with ±20 s jitter (protocol §8.1).
 export const SYNC_PUSH_SECS = 150;
@@ -155,10 +156,22 @@ function staleBanner(payload, now, fetchError) {
     return null;
 }
 
-// Rows for the Machines tab, or {hidden: true} when this Machine isn't paired.
+// The Sync Group's expiry for a notification, or null while the data is too
+// old to trust: a group renewed while this computer was off would be
+// announced as ending from the cache, before the first read.
+export function freshExpiresAt(payload, now = Date.now()) {
+    const refreshedAt = payload?.paired ? Date.parse(payload.refreshedAt ?? '') : NaN;
+    if (!Number.isFinite(refreshedAt) || (now - refreshedAt) / 1000 >= SYNC_STALE_SECS)
+        return null;
+    return payload.status?.expiresAt ?? null;
+}
+
+// Rows for the Machines tab, or `hidden` when this Machine isn't paired.
+// `expiry` says the Sync Group ends soon or has ended. It is not a `banner`,
+// which also marks the data stale and greys it.
 export function machinesView(payload, {now = Date.now(), fetchError = null, colors = {}} = {}) {
     if (!payload?.paired)
-        return {hidden: true};
+        return {hidden: true, expiry: null};
     const status = payload.status ?? null;
     const banner = staleBanner(payload, now, fetchError);
     if (!status) {
@@ -167,6 +180,7 @@ export function machinesView(payload, {now = Date.now(), fetchError = null, colo
             loading: !banner,
             stale: !!banner,
             banner,
+            expiry: null,
             machines: [],
             total: null,
         };
@@ -210,6 +224,7 @@ export function machinesView(payload, {now = Date.now(), fetchError = null, colo
         loading: false,
         stale: !!banner,
         banner,
+        expiry: expiryNotice(status.expiresAt, now),
         machines,
         activeCount: machines.filter(machine => machine.active).length,
         total: {

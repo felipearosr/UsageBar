@@ -10,6 +10,7 @@ import {
     coverageShortfall,
     coverageText,
     MACHINE_PALETTE,
+    freshExpiresAt,
     machineDetailView,
     machinesView,
     shareText,
@@ -116,8 +117,8 @@ test('hidden tab reads only once the data is older than 5 minutes', () => {
 });
 
 test('the tab is hidden entirely when not paired', () => {
-    assert.deepEqual(machinesView(null), {hidden: true});
-    assert.deepEqual(machinesView({paired: false}), {hidden: true});
+    assert.deepEqual(machinesView(null), {hidden: true, expiry: null});
+    assert.deepEqual(machinesView({paired: false}), {hidden: true, expiry: null});
 });
 
 test('paired but never read shows a loading state', () => {
@@ -783,4 +784,39 @@ test('spendScopeDetails is empty while unpaired', () => {
     const {details, warn} = spendScopeDetails({paired: false});
     assert.equal(details.size, 0);
     assert.equal(warn, false);
+});
+
+test('an expiring Sync Group sets expiry without marking the data stale', () => {
+    const p = payload();
+    // The day depends on the time zone; exact dates are covered in syncexpiry.test.mjs.
+    p.status.expiresAt = '2026-09-26T12:30:00Z';
+    const view = machinesView(p, {now: NOW});
+    assert.match(view.expiry, /^Sync ends in 2 days \(Sep 2[67]\)$/);
+    assert.equal(view.banner, null);
+    assert.equal(view.stale, false);
+    // A group of one Machine, without a machine picker, says it too.
+    p.status.machines = p.status.machines.slice(0, 1);
+    assert.equal(machinesView(p, {now: NOW}).expiry, view.expiry);
+});
+
+test('only fresh data is trusted for an expiry notification', () => {
+    const p = payload();
+    p.status.expiresAt = '2026-09-26T12:30:00Z';
+    p.refreshedAt = new Date(NOW - 299 * 1000).toISOString();
+    assert.equal(freshExpiresAt(p, NOW), p.status.expiresAt);
+    p.refreshedAt = new Date(NOW - 300 * 1000).toISOString();
+    assert.equal(freshExpiresAt(p, NOW), null);
+    p.refreshedAt = undefined;
+    assert.equal(freshExpiresAt(p, NOW), null);
+    for (const other of [null, {paired: false}, payload()])
+        assert.equal(freshExpiresAt(other, NOW), null);
+});
+
+test('expiry is null when there is nothing to say about it', () => {
+    const far = payload();
+    far.status.expiresAt = '2027-09-24T12:30:00Z';
+    const never = payload();
+    never.status.expiresAt = null;
+    for (const p of [null, {paired: false}, {paired: true}, payload(), never, far])
+        assert.equal(machinesView(p, {now: NOW}).expiry, null);
 });

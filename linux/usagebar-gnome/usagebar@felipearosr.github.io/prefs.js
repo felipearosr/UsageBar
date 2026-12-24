@@ -892,7 +892,8 @@ export default class UsageBarPreferences extends ExtensionPreferences {
         const quota = new Adw.PreferencesGroup({
             title: 'Quota warnings',
             description: 'Notify when a rate window crosses a threshold, ' +
-                'once per threshold per reset cycle.',
+                'once per threshold per reset cycle. Also notifies 3 days and 1 day before ' +
+                'Machine Sync ends, if your Sync Group expires.',
         });
         const enabledRow = new Adw.SwitchRow({title: 'Notify on high usage'});
         settings.bind('notify-enabled', enabledRow, 'active', Gio.SettingsBindFlags.DEFAULT);

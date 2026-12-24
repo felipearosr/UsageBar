@@ -124,6 +124,7 @@ extension CodexBarCLI {
           status  Shows every Machine: display name, active (Last Seen under 5 minutes), today's and 30-day
                   Spend, the split by provider and model, and Coverage. Days follow the Reporting Day: the
                   system timezone and midnight unless sync.json sets "reportingDay" or the flags override it.
+                  Also shows when the Sync Group ends, if the Sync Server set an expiry.
           install-timer
                   For Machines without a desktop surface (VPS, SSH devbox): installs a systemd user timer
                   (Linux) or launchd agent (macOS) that runs `codexbar sync push` about every 150 s, with

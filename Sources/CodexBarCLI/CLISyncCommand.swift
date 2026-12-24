@@ -307,11 +307,31 @@ extension CodexBarCLI {
         return lines.joined(separator: "\n")
     }
 
+    /// When the Sync Group's writes stop, or how long its data stays readable once they have. Dates are in the
+    /// Reporting Day's time zone.
+    static func syncExpiryText(_ expiresAt: Date, status: MachineSyncStatus) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: status.reportingDay.timeZone) ?? .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        let left = expiresAt.timeIntervalSince(status.generatedAt)
+        if left > 0 {
+            let days = Int((left / 86400).rounded(.up))
+            return "Sync ends in \(days) \(days == 1 ? "day" : "days") (\(formatter.string(from: expiresAt)))."
+        }
+        guard -left < MachineSyncStatus.readOnlyWindow else { return "Sync has ended." }
+        let readOnlyUntil = expiresAt.addingTimeInterval(MachineSyncStatus.readOnlyWindow)
+        return "Sync has ended, data is read-only until \(formatter.string(from: readOnlyUntil))."
+    }
+
     static func syncStatusText(_ status: MachineSyncStatus) -> String {
         let boundary = String(format: "%02d:00", status.reportingDay.startHour)
         var lines = [
             "Today is \(status.today) (Reporting Day: \(status.reportingDay.timeZone), days start at \(boundary)).",
         ]
+        if let expiresAt = status.expiresAt {
+            lines.append(Self.syncExpiryText(expiresAt, status: status))
+        }
         if status.machines.isEmpty {
             lines.append("")
             lines.append("No Machine has pushed Spend yet.")
