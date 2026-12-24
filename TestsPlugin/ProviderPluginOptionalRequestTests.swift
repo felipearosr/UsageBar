@@ -70,9 +70,10 @@ struct ProviderPluginOptionalRequestTests {
         #expect(try await runtime.fetchUsage().identity?.loginMethod == "ready")
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func `slow primary does not receive a fresh collection budget`() async throws {
-        // Scale the shared host budget and both delays together, keeping a full second between events.
+        let (budgets, budgetExpired) = AsyncStream<Duration>.makeStream()
+        defer { budgetExpired.finish() }
         let manifest = try Self.runtime(engine: .quickJS) { request in
             try Self.response(request, body: "unused")
         }.manifest
@@ -87,7 +88,13 @@ struct ProviderPluginOptionalRequestTests {
         let payload = try await ProviderPluginHTTPResponse.fetch(
             request,
             transport: ProviderHTTPTransportHandler { request in
-                try await Task.sleep(for: request.url?.path == "/primary" ? .seconds(3) : .seconds(4))
+                if request.url?.path == "/primary" {
+                    // Respond only once the budget has run out, while the optional request is still pending.
+                    var iterator = budgets.makeAsyncIterator()
+                    #expect(await iterator.next() == .seconds(2))
+                } else {
+                    try await ProviderPluginContextOptions.holdUntilCancelled()
+                }
                 return try Self.response(request, body: "late")
             },
             wantsJSON: false,
@@ -96,8 +103,13 @@ struct ProviderPluginOptionalRequestTests {
             rejectsNonSuccessResponses: false,
             contextOptions: ProviderPluginContextOptions(
                 optionalRequestTimeoutSeconds: nil,
-                optionalCollectionBudget: .seconds(2)))
+                optionalCollectionBudget: .seconds(2),
+                waitForOptionalDeadline: { _, budget in budgetExpired.yield(budget) }))
         #expect(payload.value["optional"] is NSNull)
+        budgetExpired.finish()
+        for await budget in budgets {
+            Issue.record("Collection received a fresh budget of \(budget)")
+        }
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: BundledPluginTestSupport.engines, [false, true])

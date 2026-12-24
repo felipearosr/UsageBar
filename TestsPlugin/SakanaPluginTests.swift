@@ -83,10 +83,7 @@ struct SakanaPluginTests {
                 waitForOptionalDeadline: { _, budget in
                     budgetReceived.yield(budget)
                     // A loaded runner can spend a real budget on scheduling, so only cancellation ends this one.
-                    let (pending, release) = AsyncStream<Void>.makeStream()
-                    defer { release.finish() }
-                    for await _ in pending {}
-                    try Task.checkCancellation()
+                    try await ProviderPluginContextOptions.holdUntilCancelled()
                 },
                 beforeHTTPAttempt: { request in
                     guard request.url?.query == "tab=payAsYouGo" else { return }
@@ -293,10 +290,8 @@ struct SakanaPluginTests {
         engine: ProviderPluginEngineKind,
         optional: Bool = true,
         now: Date = Date(),
-        // Parser fixtures must not race loaded CI runners against the production 200 ms budget.
-        contextOptions: ProviderPluginContextOptions = ProviderPluginContextOptions(
-            optionalRequestTimeoutSeconds: nil,
-            optionalCollectionBudget: .seconds(3))) async throws -> UsageSnapshot
+        // Parser fixtures must not race loaded CI runners against a real collection budget.
+        contextOptions: ProviderPluginContextOptions = .withoutCollectionDeadline) async throws -> UsageSnapshot
     {
         let runtime = try BundledPluginTestSupport.runtime(
             "sakana",

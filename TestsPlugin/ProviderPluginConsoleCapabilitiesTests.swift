@@ -158,7 +158,8 @@ struct ProviderPluginConsoleCapabilitiesTests {
             throw URLError(.unsupportedURL)
         },
         userPolicy: Bool = false,
-        responseLimit: Int = 1024) throws -> ProviderPluginRuntime
+        responseLimit: Int = 1024,
+        contextOptions: ProviderPluginContextOptions = .production) throws -> ProviderPluginRuntime
     {
         try ProviderPluginRuntime(
             source: """
@@ -166,9 +167,11 @@ struct ProviderPluginConsoleCapabilitiesTests {
               async fetchUsage(ctx) { \(body) }
             });
             """,
+            resourceBundle: CodexBarCoreResources.bundle,
             transport: transport,
             responseSizeLimit: responseLimit,
             enforcesUserResponsePolicy: userPolicy,
+            contextOptions: contextOptions,
             engine: engine)
     }
 
