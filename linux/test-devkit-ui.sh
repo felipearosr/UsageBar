@@ -63,6 +63,9 @@ mkdir -p "$XDG_DATA_HOME/gnome-shell/extensions"
 ln -sfn "$extension_dir" "$XDG_DATA_HOME/gnome-shell/extensions/usagebar@felipearosr.github.io"
 # A config directory of its own too: dconf keeps the database named below in
 # it, so smokes running at the same time don't change each other's settings.
+# The CLI's config.json moves with it; CODEXBAR_CONFIG would point back at the
+# real one.
+unset CODEXBAR_CONFIG
 export XDG_CONFIG_HOME=$artifact_dir/config
 rm -rf "$XDG_CONFIG_HOME"
 mkdir -p "$XDG_CONFIG_HOME"
@@ -91,6 +94,9 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
 
     export DCONF_PROFILE=$dconf_profile
     export USAGEBAR_UI_SMOKE_RESULT=$result_path
+    # Fresh settings look like a first run, which turns on Claude and Codex
+    # when their logins exist.
+    gsettings set org.gnome.shell.extensions.usagebar providers-bootstrapped true
     gsettings set org.gnome.shell.extensions.usagebar app-theme "${USAGEBAR_UI_SMOKE_APP_THEME:-system}"
     # The shell style the system theme inherits: prefer-light or prefer-dark.
     if [[ -n ${USAGEBAR_UI_SMOKE_COLOR_SCHEME:-} ]]; then
