@@ -156,4 +156,99 @@ struct MachineSyncCreateTests {
         #expect(result.link.link.hasPrefix("codexbar-sync+http://127.0.0.1:8787#"))
         #expect(!result.link.cleartextWarning)
     }
+
+    // MARK: Replace
+
+    /// A Machine in a Sync Group with everything a push and a read leave behind.
+    private func pairedMachine() async throws -> MachineSyncTestContext {
+        let context = MachineSyncTestContext(now: Self.now)
+        try await context.create()
+        var settings = try #require(try context.store.loadSettings())
+        settings.displayName = "desk"
+        settings.reportingDay = MachineSyncReportingDay(timeZone: "Europe/Berlin", startHour: 4)
+        try context.store.saveSettings(settings)
+        _ = try await context.push()
+        _ = try await context.refresh()
+        return context
+    }
+
+    private func replace(_ context: MachineSyncTestContext, token: String? = nil) async throws
+        -> MachineSyncCreateResult
+    {
+        try await MachineSyncGroupCreator.create(
+            serverURL: "https://new.example.com",
+            enrollmentToken: token,
+            displayName: nil,
+            allowCleartext: false,
+            replacingExisting: true,
+            environment: context.environment)
+    }
+
+    private func savedFiles(_ context: MachineSyncTestContext) throws -> [Data] {
+        try [context.store.settingsURL, context.store.stateURL, context.store.cacheURL].map {
+            try Data(contentsOf: $0)
+        }
+    }
+
+    @Test
+    func `replace moves a paired Machine to the new group`() async throws {
+        let context = try await self.pairedMachine()
+        defer { context.cleanup() }
+        let before = try #require(try context.store.loadSettings())
+        #expect(FileManager.default.fileExists(atPath: context.store.cacheURL.path))
+
+        let result = try await self.replace(context)
+
+        let after = try #require(try context.store.loadSettings())
+        #expect(after.pairingLink == result.link.link)
+        #expect(after.pairingLink != before.pairingLink)
+        #expect(after.machineID == before.machineID)
+        #expect(after.displayName == "desk")
+        #expect(after.reportingDay == before.reportingDay)
+        #expect(!FileManager.default.fileExists(atPath: context.store.cacheURL.path))
+        let state = try #require(try context.store.loadState())
+        #expect(state == MachineSyncPushState(groupID: result.link.keys.groupIDBase64URL, retentionDays: 400))
+
+        // The lock is free again, so the caller's first push goes through.
+        #expect(try await context.push() == .pushed(uploaded: ["profile"], unchanged: 0))
+    }
+
+    @Test
+    func `a refused replace leaves the old group untouched`() async throws {
+        let context = try await self.pairedMachine()
+        defer { context.cleanup() }
+        let before = try self.savedFiles(context)
+        context.server.enrollment = "required"
+        context.server.failPost(with: .init(status: 403, code: "enrollment_used"))
+
+        await #expect(throws: MachineSyncError.self) { try await self.replace(context, token: "tok_used") }
+
+        #expect(context.server.requests.last?.httpMethod == "POST")
+        #expect(try self.savedFiles(context) == before)
+    }
+
+    @Test
+    func `replace refuses while a push holds the lock, before any request`() async throws {
+        let context = try await self.pairedMachine()
+        defer { context.cleanup() }
+        let before = try self.savedFiles(context)
+        let requests = context.server.requests.count
+        let lock = try #require(try MachineSyncPushLock.acquire(at: context.store.lockURL))
+
+        await #expect(throws: MachineSyncError.pushInProgress) { try await self.replace(context, token: "tok_123") }
+
+        #expect(context.server.requests.count == requests)
+        #expect(try self.savedFiles(context) == before)
+        withExtendedLifetime(lock) {}
+    }
+
+    @Test
+    func `replace on an unpaired Machine is a plain create`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+
+        let result = try await self.replace(context)
+
+        #expect(try context.store.loadSettings()?.pairingLink == result.link.link)
+    }
 }

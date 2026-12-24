@@ -40,6 +40,7 @@ extension CodexBarCLI {
             result = try await Self.syncCreate(
                 source,
                 displayName: values.options["name"]?.last,
+                replacingExisting: values.flags.contains("replace"),
                 confirmation: SyncConfirmation(values: values, output: output),
                 environment: Self.syncEnvironment())
         } catch {
@@ -200,6 +201,7 @@ extension CodexBarCLI {
     static func syncCreate(
         _ source: SyncCreateSource,
         displayName: String?,
+        replacingExisting: Bool = false,
         confirmation: SyncConfirmation,
         environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
     {
@@ -210,6 +212,7 @@ extension CodexBarCLI {
             enrollmentToken: source.enrollmentToken,
             displayName: displayName,
             allowCleartext: preview.map { self.confirmCleartext($0, confirmation: confirmation) } ?? false,
+            replacingExisting: replacingExisting,
             environment: environment)
     }
 
@@ -513,6 +516,9 @@ struct SyncCreateOptions: CommanderParsable {
 
     @Option(name: .long("name"), help: "Display name for this Machine (default: hostname)")
     var name: String?
+
+    @Flag(name: .long("replace"), help: "Move this Machine out of its current Sync Group into the new one")
+    var replace: Bool = false
 
     @Flag(names: [.short("y"), .long("yes")], help: "Use plain http:// to a non-loopback host without asking")
     var yes: Bool = false

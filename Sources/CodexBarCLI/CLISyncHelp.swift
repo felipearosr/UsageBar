@@ -90,10 +90,10 @@ extension CodexBarCLI {
         CodexBar \(version)
 
         Usage:
-          codexbar sync create <enrollment-link> [--name <display-name>] [--yes]
+          codexbar sync create <enrollment-link> [--name <display-name>] [--replace] [--yes]
                                [--format text|json] [--json] [--json-only] [--pretty]
-          codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>] [--yes]
-                               [--format text|json] [--json] [--json-only] [--pretty]
+          codexbar sync create --server <url> [--token <enrollment-token>] [--name <display-name>]
+                               [--replace] [--yes] [--format text|json] [--json] [--json-only] [--pretty]
           codexbar sync pair <pairing-link> [--name <display-name>] [--yes]
                              [--format text|json] [--json] [--json-only] [--pretty]
           codexbar sync push [--format text|json] [--json] [--json-only] [--pretty]
@@ -116,6 +116,9 @@ extension CodexBarCLI {
                   An Enrollment Link holds the server address and the token in one string. Pass - to read it
                   from stdin, which keeps the token out of the process list and shell history.
                   A plain http:// server that isn't loopback asks first; --yes skips the question.
+                  If this Machine is already in a Sync Group, --replace moves it to the new one, and it stays
+                  in the old group if the server refuses. The old Pairing Link is forgotten here: save it
+                  first (`sync link`) if you still need it. Spend already pushed stays on the old server.
           pair    Joins the Sync Group in a Pairing Link and backfills this Machine's Spend for every day the
                   server keeps. A codexbar-sync+http:// link to a host that isn't loopback asks first; --yes
                   skips the question.
