@@ -130,7 +130,7 @@ fork's hooks changed since the last UsageBar release, add that release's hash to
 ## 4. Format, lint, tests
 
 Without a local Swift toolchain, use containers: `localhost/codexbar-swift:6.3.3` (the image #26 used, Swift
-6.3.3 like CI), `ghcr.io/nicklockwood/swiftformat`, `ghcr.io/realm/swiftlint`. Upstream's
+6.3.3 like CI), `ghcr.io/realm/swiftlint`. Upstream's
 `ProcessOwnershipReaperTests` spawns `/usr/bin/python3`; a container without it fails that suite with "The file
 doesn't exist", which is the container, not the merge (GitHub's runners have python3).
 
@@ -140,8 +140,9 @@ build dies with permission errors partway through.
 
 ```sh
 # Format only the Swift files that differ from upstream, so upstream code isn't reformatted.
-git diff --name-only $TAG -- '*.swift' | xargs podman run --rm -v "$PWD:/src:z" -w /src \
-  ghcr.io/nicklockwood/swiftformat:latest
+# Use the pinned version: `lint-linux` below checks with it.
+./Scripts/install_lint_tools.sh swiftformat
+git diff --name-only --diff-filter=d $TAG -- '*.swift' | xargs .build/lint-tools/bin/swiftformat
 podman run --rm -v "$PWD:/src:z" -w /src ghcr.io/realm/swiftlint:latest swiftlint lint --strict
 ./Scripts/lint.sh lint-linux                     # what CI's lint job runs (installs its tools into .build)
 
@@ -257,7 +258,7 @@ Title: `Merge upstream CodexBar <tag>`. Body:
 - **Not verified**, always including:
   - the macOS app build and tests (`swift build`, `make test` on a Mac), and any macOS-only file where
     upstream's side was taken;
-  - `make check` / `lint-macos` (needs macOS tools such as `plutil` and SwiftFormat's macOS lint);
+  - `make check` / `lint-macos` (needs macOS tools such as `plutil`; `lint-linux` does run SwiftFormat);
   - live provider fetches and Keychain paths (not run, per AGENTS.md);
   - anything else you couldn't run, by name.
 - **Notes**: cache rebuilds users will see on first run (schema bumps), PRs this merge affects.
