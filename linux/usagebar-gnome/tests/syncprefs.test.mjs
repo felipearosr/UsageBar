@@ -30,6 +30,7 @@ import {
     runCreate,
     serverSummary,
     settingsArgs,
+    staleStatusNote,
     timeZoneChoices,
     tokenField,
 } from '../usagebar@felipearosr.github.io/syncprefs.js';
@@ -373,6 +374,16 @@ test('other Machines leave out this one and keep retired state', () => {
         {index: 1, machineId: 'B', label: 'workstation', retired: true, active: false},
     ]);
     assert.deepEqual(otherMachines(null), []);
+});
+
+test('a status from the last good read says why it is stale', () => {
+    assert.equal(staleStatusNote({machines: []}), null);
+    assert.equal(staleStatusNote(null), null);
+    assert.deepEqual(staleStatusNote({machines: [], error: 'HTTP 502', reason: 'network'}), {
+        title: 'Showing the last synced Machines',
+        subtitle: friendlyError({reason: 'network'}),
+    });
+    assert.equal(staleStatusNote({machines: [], error: 'Something odd'}).subtitle, 'Something odd');
 });
 
 test('machine colors list every Machine in status order with its color', () => {

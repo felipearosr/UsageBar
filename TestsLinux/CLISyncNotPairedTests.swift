@@ -1,3 +1,4 @@
+import Commander
 import Foundation
 import Testing
 @testable import CodexBarCLI
@@ -31,7 +32,11 @@ struct CLISyncNotPairedTests {
         case .push:
             await Self.expectNotPaired { _ = try await MachineSyncPusher.push(environment: environment) }
         case .status:
-            await Self.expectNotPaired { _ = try await MachineSyncReader.refresh(environment: environment) }
+            await Self.expectNotPaired {
+                _ = try await CodexBarCLI.readSyncStatus(
+                    ParsedValues(positional: [], options: [:], flags: []),
+                    environment: environment)
+            }
         case .link:
             await Self.expectNotPaired { _ = try MachineSyncManager.pairingLink(environment: environment) }
         case .retire:

@@ -196,6 +196,60 @@ struct CLIServeSyncTests {
     }
 
     @Test
+    func `the route hook answers a failed refresh with the last good data and its reason`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        try await context.create()
+        _ = try await context.push()
+        _ = try await context.refresh()
+
+        context.server.failNextWithNetworkError()
+        let response = try #require(try await CodexBarCLI.forkServeResponse(
+            Self.request("GET", "/sync/status?refresh=1"),
+            runtime: Self.runtime(),
+            syncEnvironment: context.environment))
+        #expect(response.status == .ok)
+        #expect(response.extraHeaders.contains { $0 == ("Cache-Control", "no-store") })
+        let object = try Self.object(response)
+        #expect(Set(object.keys) == ["paired", "status", "refreshedAt", "error", "reason"])
+        #expect(object["reason"] as? String == "network")
+    }
+
+    @Test
+    func `failed first refresh is paired with only the error`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        try await context.create()
+
+        context.server.failNextWithNetworkError()
+        let object = try await Self.status(context, refresh: true)
+        #expect(Set(object.keys) == ["paired", "error", "reason"])
+        #expect(object["paired"] as? Bool == true)
+        #expect(object["reason"] as? String == "network")
+    }
+
+    @Test
+    func `a broken Pairing Link is a server error with or without refresh`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        try await context.create()
+        var settings = try #require(try context.store.loadSettings())
+        settings.pairingLink = "not a link"
+        try context.store.saveSettings(settings)
+        let requests = context.server.requests.count
+
+        for refresh in [false, true] {
+            let response = await CodexBarCLI.serveSyncStatus(
+                refresh: refresh,
+                environment: context.environment,
+                coordinator: CLIServeSyncCoordinator())
+            #expect(response.status == .internalServerError)
+            #expect(try Self.object(response)["error"] is String)
+        }
+        #expect(context.server.requests.count == requests)
+    }
+
+    @Test
     func `status ignores a cache from another Sync Group`() async throws {
         let context = MachineSyncTestContext(now: Self.now)
         defer { context.cleanup() }

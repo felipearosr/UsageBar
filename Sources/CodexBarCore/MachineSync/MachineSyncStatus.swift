@@ -117,10 +117,17 @@ public struct MachineSyncRefreshResult: Sendable {
 public enum MachineSyncReader {
     static let pageLimit = 500
 
+    /// Opens this Machine's session and refreshes with it. Throws `notPaired` on an unpaired Machine.
+    public static func refresh(environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult {
+        try await self.refresh(session: MachineSyncSession.open(environment: environment), environment: environment)
+    }
+
     /// Pulls every blob written since the cached cursor (§6.5), decrypts it into the local cache, and saves it.
     /// A blob that fails to decrypt or parse is dropped from the cache and recorded in `errors`.
-    public static func refresh(environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult {
-        let session = try MachineSyncSession.open(environment: environment)
+    public static func refresh(
+        session: MachineSyncSession,
+        environment: MachineSyncEnvironment) async throws -> MachineSyncRefreshResult
+    {
         let keys = session.keys
 
         // A missing, unreadable, or other-group cache is rebuilt from scratch.
@@ -269,7 +276,8 @@ extension MachineSyncDay {
 
 // MARK: - Status
 
-/// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `--json` payload.
+/// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `status` of `GET /sync/status` and to the
+/// main fields of `sync status --json`.
 public struct MachineSyncStatus: Encodable, Sendable, Equatable {
     public struct Spend: Encodable, Sendable, Equatable {
         public var costUSD: Double = 0
