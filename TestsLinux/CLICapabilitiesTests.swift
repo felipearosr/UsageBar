@@ -102,6 +102,53 @@ struct CLICapabilitiesTests {
     }
 
     @Test
+    func `health holds everything upstream's response does`() async throws {
+        for version in [Self.releaseVersion, nil] {
+            let upstream = CodexBarCLI.serveHealthResponse(version: version)
+            let response = try await Self.health(Self.runtime(healthVersion: version))
+            #expect(response.status == upstream.status)
+            #expect(response.contentType == upstream.contentType)
+            #expect(response.extraHeaders.map(\.0) == upstream.extraHeaders.map(\.0))
+            #expect(response.extraHeaders.map(\.1) == upstream.extraHeaders.map(\.1))
+
+            var object = try Self.object(response.body)
+            #expect(object.removeValue(forKey: "capabilities") as? [String] == Self.wireCapabilities)
+            #expect(object.removeValue(forKey: "usagebarVersion") as? String == version.map { _ in "1.1.0-rc.2" })
+            #expect(object.removeValue(forKey: "upstreamBase") as? String == version.map { _ in "0.73.0" })
+            #expect(try NSDictionary(dictionary: object).isEqual(to: Self.object(upstream.body)))
+        }
+    }
+
+    @Test
+    func `a field upstream adds to health survives the merge`() throws {
+        let upstream = CLILocalHTTPResponse(
+            status: .internalServerError,
+            body: Data(#"{"status":"ok","madeUpField":{"nested":[1,2]}}"#.utf8),
+            contentType: "application/fake+json",
+            extraHeaders: [("X-Fake", "1")])
+        let response = CodexBarCLI.addingForkHealthFields(
+            CLICapabilitiesPayload(version: Self.releaseVersion),
+            to: upstream)
+        #expect(response.status == .internalServerError)
+        #expect(response.contentType == "application/fake+json")
+        #expect(response.extraHeaders.contains { $0 == ("X-Fake", "1") })
+        let object = try Self.object(response.body)
+        #expect(Set(object.keys) == ["status", "madeUpField", "usagebarVersion", "upstreamBase", "capabilities"])
+        #expect(object["status"] as? String == "ok")
+        #expect((object["madeUpField"] as? [String: Any])?["nested"] as? [Int] == [1, 2])
+    }
+
+    @Test
+    func `a health body that isn't an object is left alone`() {
+        for body in ["[1]", "ok"] {
+            let response = CodexBarCLI.addingForkHealthFields(
+                CLICapabilitiesPayload(version: Self.releaseVersion),
+                to: CLILocalHTTPResponse(status: .ok, body: Data(body.utf8)))
+            #expect(response.body == Data(body.utf8))
+        }
+    }
+
+    @Test
     func `health without a version keeps upstream's shape plus capabilities`() async throws {
         let response = try await Self.health(Self.runtime(healthVersion: nil))
         let object = try Self.object(response.body)

@@ -23,7 +23,11 @@ struct CLIServeSyncTests {
         return try self.object(response)
     }
 
-    private static func runtime(bindHost: String = "127.0.0.1", token: String? = nil) -> ServeRuntime {
+    private static func runtime(
+        bindHost: String = "127.0.0.1",
+        token: String? = nil,
+        requestTimeout: TimeInterval = 30) -> ServeRuntime
+    {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CLIServeSyncTests-\(UUID().uuidString)", isDirectory: true)
         return ServeRuntime(
@@ -32,7 +36,7 @@ struct CLIServeSyncTests {
             providerOperations: CLIServeOperationCoordinator(),
             costOperations: CLIServeOperationCoordinator(),
             refreshInterval: 60,
-            requestTimeout: 30,
+            requestTimeout: requestTimeout,
             healthVersion: nil,
             dashboardAuth: CLIServeDashboardAuth(bearer: token),
             bindHost: bindHost)
@@ -299,5 +303,68 @@ struct CLIServeSyncTests {
         // Without sharing, the overlapping request would lose the push lock and report `skippedLocked`.
         #expect(!outcomes.contains(.skippedLocked))
         #expect(context.server.putNames.count(where: { $0 == "profile" }) == 1)
+    }
+
+    @Test
+    func `a push past the request timeout answers 504 and still completes`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        context.spend.buckets = [MachineSyncTestContext.bucket(MachineSyncTestContext.utc(2026, 9, 24, 9), cost: 2)]
+        try await context.create()
+        let coordinator = CLIServeSyncCoordinator()
+
+        context.spend.holdNextScan()
+        let response = try #require(try await CodexBarCLI.forkServeResponse(
+            Self.request("POST", "/sync/push"),
+            runtime: Self.runtime(requestTimeout: 0.05),
+            syncEnvironment: context.environment,
+            syncCoordinator: coordinator))
+        #expect(response.status == .gatewayTimeout)
+        #expect(response.extraHeaders.contains { $0 == ("Cache-Control", "no-store") })
+        #expect(!context.server.putNames.contains("profile"))
+
+        // The 504 may come before the push reaches its scan, and only a scan that is waiting can be released.
+        await context.spend.waitUntilScanning()
+        context.spend.release()
+        // Joins the held push, or runs after it and finds nothing new to upload: one `profile` PUT either way.
+        let outcome = try await coordinator.push(environment: context.environment).get()
+        guard case .pushed = outcome else {
+            Issue.record("expected a finished push, got \(outcome)")
+            return
+        }
+        #expect(context.server.putNames.count(where: { $0 == "profile" }) == 1)
+    }
+
+    @Test
+    func `request timeout 0 never cuts a push off`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        context.spend.buckets = [MachineSyncTestContext.bucket(MachineSyncTestContext.utc(2026, 9, 24, 9), cost: 2)]
+        try await context.create()
+        let coordinator = CLIServeSyncCoordinator()
+        let environment = context.environment
+        let request = try Self.request("POST", "/sync/push")
+
+        context.spend.holdNextScan()
+        let unlimited = Task {
+            await CodexBarCLI.forkServeResponse(
+                request,
+                runtime: Self.runtime(requestTimeout: 0),
+                syncEnvironment: environment,
+                syncCoordinator: coordinator)
+        }
+        await context.spend.waitUntilScanning()
+        // A limited request sharing the held push times out while the unlimited one goes on waiting.
+        let limited = await CodexBarCLI.forkServeResponse(
+            request,
+            runtime: Self.runtime(requestTimeout: 0.05),
+            syncEnvironment: environment,
+            syncCoordinator: coordinator)
+        #expect(limited?.status == .gatewayTimeout)
+        context.spend.release()
+
+        let response = try #require(await unlimited.value)
+        #expect(response.status == .ok)
+        #expect(try Self.object(response)["status"] as? String == "pushed")
     }
 }
