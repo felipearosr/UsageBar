@@ -168,7 +168,8 @@ extension CostUsageSpendBucket {
 
 extension CostUsageScanner {
     /// Buckets read the same rows, reconciliation and per-call pricing as the daily report: the report is
-    /// refreshed first, then its cached rows are priced again with a row observer attached.
+    /// refreshed first, then its cached rows are priced again with a row observer attached and read through
+    /// the Spend Ledger.
     static func loadCodexSpendBuckets(
         since: Date,
         until: Date,
@@ -194,7 +195,12 @@ extension CostUsageScanner {
             range: range,
             cacheRoot: options.cacheRoot,
             rowObserver: CostUsageRowObserver { rows.append($0) })
-        return CostUsageSpendBucket.merged(observed: rows, since: since, until: until)
+        // The pass visited every cached row of the window, so the ledger can drop what is no longer there.
+        let ledger = SpendLedger(cacheRoot: options.cacheRoot)
+        // Provider-specific by design: this loader only ever records Codex rows.
+        ledger.record(rows, provider: .codex, since: since, until: until)
+        // Provider-specific by design: this loader only ever reads Codex buckets back.
+        return ledger.buckets(provider: .codex, since: since, until: until)
     }
 
     static func loadClaudeSpendBuckets(

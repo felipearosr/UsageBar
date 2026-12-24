@@ -65,13 +65,42 @@ struct CodexSpendBucketLinuxTests {
         since: Date,
         until: Date) throws -> [CostUsageSpendBucket]
     {
-        try CostUsageScanner.loadSpendBuckets(
+        let options = self.options(env)
+        let buckets = try CostUsageScanner.loadSpendBuckets(
             provider: .codex,
             since: since,
             until: until,
             now: until,
-            options: self.options(env),
+            options: options,
             checkCancellation: nil)
+        try self.expectGolden(buckets, options: options, since: since, until: until)
+        return buckets
+    }
+
+    /// Every fixture doubles as a golden test: the loader answers from the Spend Ledger, and its buckets match
+    /// the observed rows merged directly, down to the bytes Machine Sync uploads.
+    private static func expectGolden(
+        _ buckets: [CostUsageSpendBucket],
+        options: CostUsageScanner.Options,
+        since: Date,
+        until: Date) throws
+    {
+        let range = CostUsageScanner.CostUsageDayRange(since: since, until: until, calendar: options.calendar)
+        var rows: [CostUsageObservedRow] = []
+        _ = CostUsageStore(cacheRoot: options.cacheRoot)
+            .syncLoadCodexReadView(calendar: range.calendar, purpose: .report)
+            .scoped(to: CostUsageScanner.codexSessionsRoots(options: options))
+            .dailyReport(
+                range: range,
+                cacheRoot: options.cacheRoot,
+                rowObserver: CostUsageRowObserver { rows.append($0) })
+        let merged = CostUsageSpendBucket.merged(observed: rows, since: since, until: until)
+        #expect(!merged.isEmpty)
+        #expect(buckets == merged)
+        #expect(try MachineSyncJSON.encode(MachineSyncDayBlob.days(from: buckets))
+            == MachineSyncJSON.encode(MachineSyncDayBlob.days(from: merged)))
+        let ledger = SpendLedger(cacheRoot: options.cacheRoot)
+        #expect(ledger.buckets(provider: .codex, since: since, until: until) == buckets)
     }
 
     @Test
