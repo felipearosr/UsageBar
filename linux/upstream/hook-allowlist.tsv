@@ -75,3 +75,6 @@ docs/claude-multi-account-and-status-items.md	claude-swap rows in serve	UsageBar
 Scripts/ci_macos_test_gate.sh	CI: macOS test gate	A case for fork-owned files that requires no macOS tests, a case that leaves shared Swift (Core, CLI, TestsLinux, TestsPlugin) to the runs on main when the event is a pull request, and their skip reasons
 
 Scripts/test_ci_path_gate.sh	CI: macOS test gate	Cases for those two rules and the skip reasons they expect; pins GITHUB_EVENT_NAME
+
+# CI: plugin test that raced two independent sleeps (upstream candidate: #222)
+TestsPlugin/ProviderPluginOptionalRequestTests.swift	CI: plugin test timing	The slow-primary test waits for the optional handler to finish before the primary's 1 s sleep, instead of racing two sleeps, and gains a one-minute time limit; upstream candidate; #222
