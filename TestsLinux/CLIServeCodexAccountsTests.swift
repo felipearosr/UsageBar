@@ -248,7 +248,8 @@ struct CLIServeCodexAccountsTests {
             // No rows to tag, so Codex stays untagged...
             #expect(CodexBarCLI.codexProviderAccounts(projection).isEmpty)
             // ...but the managed account is fetched on its own, through OAuth, never by upstream's .auto loop.
-            let fetches = CodexBarCLI.codexUntaggedFetches(projection, tokenContext: context, command: command)
+            let fetches = CodexBarCLI.codexUntaggedFetches(
+                projection, tokenContext: context, command: command, base: fixture.baseEnvironment)
             #expect(fetches.map(\.account?.selectionSource) == [.managedAccount(id: account.id)])
             #expect(fetches.map(\.command.sourceModeOverride) == [.oauth])
         }
@@ -260,7 +261,10 @@ struct CLIServeCodexAccountsTests {
         let plainContext = try plain.tokenContext()
         try plain.scoped {
             let fetches = CodexBarCLI.codexUntaggedFetches(
-                plainContext.visibleCodexAccounts(), tokenContext: plainContext, command: command)
+                plainContext.visibleCodexAccounts(),
+                tokenContext: plainContext,
+                command: command,
+                base: plain.baseEnvironment)
             #expect(fetches.count == 1)
             #expect(fetches.first?.account == nil)
             #expect(fetches.first?.command.sourceModeOverride == nil)
@@ -277,17 +281,23 @@ struct CLIServeCodexAccountsTests {
         let withoutPAT = try fixture.addProfileHome(
             "without-pat", email: "profile-oauth@example.com", accountID: "acct-oauth")
 
-        // Profile homes only: upstream's own loop, exactly as plain /usage runs it.
+        // Profile homes only: the fetches plain /usage runs, which keep the everyday PAT off the home without one.
         let profilesOnly = try fixture.tokenContext(profileHomes: [withPAT, withoutPAT])
         let command = Self.serveCommand(profilesOnly)
         try fixture.scoped {
             let projection = profilesOnly.visibleCodexAccounts()
             #expect(projection.visibleAccounts.count == 3)
             #expect(CodexBarCLI.codexProviderAccounts(projection).isEmpty)
-            let fetches = CodexBarCLI.codexUntaggedFetches(projection, tokenContext: profilesOnly, command: command)
-            #expect(fetches.count == 1)
-            #expect(fetches.first?.account == nil)
-            #expect(fetches.first?.command.sourceModeOverride == nil)
+            let fetches = CodexBarCLI.codexUntaggedFetches(
+                projection, tokenContext: profilesOnly, command: command, base: fixture.baseEnvironment)
+            let modes = Dictionary(uniqueKeysWithValues: fetches.map {
+                ($0.account?.email ?? "", $0.command.sourceModeOverride)
+            })
+            #expect(modes == [
+                "system@example.com": nil,
+                "profile-pat@example.com": nil,
+                "profile-oauth@example.com": .oauth,
+            ])
         }
 
         // Next to a managed account each home is fetched on its own: the profile with its own PAT keeps the
@@ -305,6 +315,172 @@ struct CLIServeCodexAccountsTests {
             let oauthCommand = try CodexBarCLI.codexProviderAccountCommand(
                 account: profile(withoutPAT), tokenContext: context, command: command, base: fixture.baseEnvironment)
             #expect(oauthCommand.sourceModeOverride == .oauth)
+        }
+    }
+
+    // MARK: - Plain /usage (#183)
+
+    @Test(arguments: [ProviderSourceMode.auto, .api])
+    func `plain usage never shows the everyday login's PAT on another account's row`(
+        configured: ProviderSourceMode) async throws
+    {
+        let fixture = try CodexFixture()
+        defer { fixture.tearDown() }
+        try fixture.writeLiveAuth(email: "system@example.com", accountID: "acct-system", pat: "synthetic-system-pat")
+        try fixture.addAccount(email: "other@example.com", accountID: "acct-other")
+        let withPAT = try fixture.addProfileHome(
+            "with-pat", email: "profile-pat@example.com", accountID: "acct-pat", pat: "synthetic-profile-pat")
+        let withoutPAT = try fixture.addProfileHome(
+            "without-pat", email: "profile-oauth@example.com", accountID: "acct-oauth")
+        let context = try fixture.tokenContext(source: configured, profileHomes: [withPAT, withoutPAT])
+        let command = Self.serveCommand(context)
+
+        // Each row's `source` is the PAT the fetch would read first, or "own-login" when its source runs no PAT.
+        // This is the call upstream's `serveUsageOutput` makes for each provider on plain /usage.
+        let output = await CodexCredentialFileAccess.withFixtureScope(fixture.scope) {
+            await CodexBarCLI.forkServeFetchUsageOutputs(
+                provider: .codex,
+                tokenContext: context,
+                command: command,
+                context: Self.serveContext(context),
+                environment: fixture.baseEnvironment,
+                codexFetcher: Self.patReportingFetcher(base: fixture.baseEnvironment, context: context))
+        }
+        let sources = Dictionary(uniqueKeysWithValues: output.payload.map { ($0.account ?? "", $0.source) })
+        #expect(sources == [
+            "system@example.com": "synthetic-system-pat",
+            "other@example.com": "own-login",
+            "profile-pat@example.com": "synthetic-profile-pat",
+            "profile-oauth@example.com": "own-login",
+        ])
+
+        // The leak this closes: with serve's own command, as upstream's loop runs it, the managed row reads that PAT.
+        try await CodexCredentialFileAccess.withFixtureScope(fixture.scope) {
+            let managed = try #require(context.visibleCodexAccounts().visibleAccounts.first {
+                $0.email == "other@example.com"
+            })
+            let leaked = await Self.patReportingFetcher(base: fixture.baseEnvironment, context: context)(
+                CodexBarCLI.CodexAccountFetch(account: managed, command: command))
+            #expect(leaked.payload.map(\.source) == ["synthetic-system-pat"])
+        }
+    }
+
+    @Test
+    func `plain usage keeps upstream's loop unless the everyday PAT can reach another account`() throws {
+        struct Case {
+            var pat: String? = "synthetic-system-pat"
+            var source = ProviderSourceMode.auto
+            var managed = true
+            var profile = true
+            /// Whether each account is fetched on its own.
+            var split = false
+        }
+        let cases = [
+            Case(profile: false, split: true),
+            Case(managed: false, split: true),
+            Case(managed: false, profile: false),
+            Case(source: .oauth),
+            Case(source: .cli),
+            Case(pat: nil),
+            Case(pat: nil, source: .api),
+        ]
+        for entry in cases {
+            let fixture = try CodexFixture()
+            defer { fixture.tearDown() }
+            try fixture.writeLiveAuth(email: "system@example.com", accountID: "acct-system", pat: entry.pat)
+            if entry.managed { try fixture.addAccount(email: "other@example.com", accountID: "acct-other") }
+            let homes = try entry.profile
+                ? [fixture.addProfileHome("home", email: "profile@example.com", accountID: "acct-profile")]
+                : []
+            let context = try fixture.tokenContext(source: entry.source, profileHomes: homes)
+            try fixture.scoped {
+                let projection = context.visibleCodexAccounts()
+                let fetches = CodexBarCLI.codexPlainFetches(
+                    projection,
+                    tokenContext: context,
+                    command: Self.serveCommand(context),
+                    base: fixture.baseEnvironment)
+                if entry.split {
+                    // Upstream's accounts in upstream's order.
+                    #expect(fetches.map(\.account?.id) == projection.visibleAccounts.map(\.id), "\(entry)")
+                } else {
+                    #expect(fetches.count == 1, "\(entry)")
+                    #expect(fetches.first?.account == nil, "\(entry)")
+                    #expect(fetches.first?.command.sourceModeOverride == nil, "\(entry)")
+                }
+            }
+        }
+    }
+
+    @Test
+    func `an unreadable everyday login counts as one that may hold a PAT`() throws {
+        let fixture = try CodexFixture()
+        defer { fixture.tearDown() }
+        // Half written, as while Codex replaces it: the PAT may be readable again when the account is fetched.
+        try Data(#"{"personal_access_token":"synth"#.utf8)
+            .write(to: fixture.liveHome.appendingPathComponent("auth.json"))
+        let account = try fixture.addAccount(email: "other@example.com", accountID: "acct-other")
+        let context = try fixture.tokenContext()
+        try fixture.scoped {
+            let fetches = CodexBarCLI.codexPlainFetches(
+                context.visibleCodexAccounts(),
+                tokenContext: context,
+                command: Self.serveCommand(context),
+                base: fixture.baseEnvironment)
+            let managed = try #require(fetches.first {
+                $0.account?.selectionSource == .managedAccount(id: account.id)
+            })
+            #expect(managed.command.sourceModeOverride == .oauth)
+        }
+    }
+
+    @Test
+    func `a profile home under managed-codex-homes never counts its PAT as readable in place`() throws {
+        let fixture = try CodexFixture()
+        defer { fixture.tearDown() }
+        try fixture.writeLiveAuth(email: "system@example.com", accountID: "acct-system", pat: "synthetic-system-pat")
+        // The PAT strategy goes by the path alone, so it reads $HOME/.codex for this home despite its own PAT.
+        let leftover = try fixture.addProfileHome(
+            "managed-codex-homes/leftover",
+            email: "leftover@example.com",
+            accountID: "acct-leftover",
+            pat: "synthetic-leftover-pat")
+        let context = try fixture.tokenContext(profileHomes: [leftover])
+        try fixture.scoped {
+            let profile = try #require(context.visibleCodexAccounts().visibleAccounts.first {
+                $0.selectionSource == .profileHome(path: leftover)
+            })
+            let command = CodexBarCLI.codexProviderAccountCommand(
+                account: profile,
+                tokenContext: context,
+                command: Self.serveCommand(context),
+                base: fixture.baseEnvironment)
+            #expect(command.sourceModeOverride == .oauth)
+        }
+    }
+
+    @Test
+    func `a profile home that is the default Codex home stays its own while CODEX_HOME points elsewhere`() throws {
+        let fixture = try CodexFixture()
+        defer { fixture.tearDown() }
+        try fixture.writeLiveAuth(email: "default@example.com", accountID: "acct-default", pat: "synthetic-default-pat")
+        let everyday = try fixture.addProfileHome("everyday", email: "system@example.com", accountID: "acct-system")
+        let base = ["HOME": fixture.root.path, "CODEX_HOME": everyday]
+        let context = try fixture.tokenContext(profileHomes: [fixture.liveHome.path], base: base)
+        try fixture.scoped {
+            let profile = try #require(context.visibleCodexAccounts().visibleAccounts.first {
+                $0.selectionSource == .profileHome(path: fixture.liveHome.path)
+            })
+            let env = context.environment(
+                base: base,
+                provider: .codex,
+                account: nil,
+                codexActiveSourceOverride: profile.selectionSource)
+            #expect(CodexBarCLI.codexAccountHomeIsOwn(profile, env: env, base: base))
+            // The PAT there is this account's own, so it keeps the configured source.
+            let command = CodexBarCLI.codexProviderAccountCommand(
+                account: profile, tokenContext: context, command: Self.serveCommand(context), base: base)
+            #expect(command.sourceModeOverride == nil)
         }
     }
 
@@ -345,13 +521,59 @@ struct CLIServeCodexAccountsTests {
     // MARK: - Helpers
 
     private static func serveCommand(_ context: TokenAccountCLIContext) -> UsageCommandContext {
-        CodexBarCLI.serveUsageCommand(context: ServeUsageContext(
+        CodexBarCLI.serveUsageCommand(context: self.serveContext(context))
+    }
+
+    private static func serveContext(_ context: TokenAccountCLIContext) -> ServeUsageContext {
+        ServeUsageContext(
             config: context.config,
             configFingerprint: "codex-accounts-test",
             refreshInterval: 60,
             providerTimeout: nil,
             providerDeadline: nil,
-            providerOperations: CLIServeOperationCoordinator()))
+            providerOperations: CLIServeOperationCoordinator())
+    }
+
+    /// One row per fetched account whose `source` is the PAT upstream's strategies would read, or "own-login" when the
+    /// fetch's source mode has no PAT strategy available. A whole-selection fetch runs each account, as upstream does.
+    private static func patReportingFetcher(
+        base: [String: String],
+        context: TokenAccountCLIContext) -> CodexBarCLI.CodexAccountFetcher
+    {
+        { fetch in
+            let accounts = fetch.account.map { [$0] } ?? context.visibleCodexAccounts().visibleAccounts
+            let mode = fetch.command.sourceModeOverride ?? context.preferredSourceMode(for: .codex)
+            let pipeline = ProviderDescriptorRegistry.descriptor(for: .codex).fetchPlan.pipeline
+            var output = UsageCommandOutput()
+            for account in accounts {
+                let env = context.environment(
+                    base: base,
+                    provider: .codex,
+                    account: nil,
+                    codexActiveSourceOverride: account.selectionSource)
+                let fetchContext = Self.fetchContext(env: env, sourceMode: mode)
+                var source = "own-login"
+                for strategy in await pipeline.resolveStrategies(fetchContext) where strategy.id == "codex.pat" {
+                    if await strategy.isAvailable(fetchContext) {
+                        source = (try? CodexOAuthCredentialsStore.loadPATResolvingScopedHome(env: env))?.token
+                            ?? "unreadable"
+                    }
+                }
+                output.payload.append(ProviderPayload(
+                    provider: .codex,
+                    account: account.email,
+                    cacheAccountKey: nil,
+                    version: nil,
+                    source: source,
+                    status: nil,
+                    usage: nil,
+                    credits: nil,
+                    antigravityPlanInfo: nil,
+                    openaiDashboard: nil,
+                    error: nil))
+            }
+            return output
+        }
     }
 
     private static func serve(
@@ -509,7 +731,8 @@ private final class CodexFixture {
 
     func tokenContext(
         source: ProviderSourceMode? = nil,
-        profileHomes: [String] = []) throws -> TokenAccountCLIContext
+        profileHomes: [String] = [],
+        base: [String: String]? = nil) throws -> TokenAccountCLIContext
     {
         var provider = ProviderConfig(id: UsageProvider.codex.instanceID, enabled: true, source: source)
         if !profileHomes.isEmpty { provider.codexProfileHomePaths = profileHomes }
@@ -517,7 +740,7 @@ private final class CodexFixture {
             selection: TokenAccountCLISelection(label: nil, index: nil, allAccounts: false),
             config: CodexBarConfig(providers: [provider]),
             verbose: false,
-            baseEnvironment: self.baseEnvironment,
+            baseEnvironment: base ?? self.baseEnvironment,
             managedCodexAccountStoreURL: self.storeURL)
     }
 

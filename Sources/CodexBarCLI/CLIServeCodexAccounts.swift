@@ -12,9 +12,9 @@ import Foundation
 /// (the one `codex-accounts list` uses for its system marker), so such an account is listed once.
 ///
 /// Codex gets rows only once it has a managed account shown on its own next to another account; otherwise it keeps
-/// upstream's untagged rows (see `codexUntaggedFetches`). The everyday login is the active account. An everyday login
-/// that is only a PAT or API key has no email, so reconciliation doesn't list it: it gets no row of its own and, with
-/// two or more managed accounts, no row is marked active.
+/// upstream's untagged rows (see `codexUntaggedFetches`; plain `/usage` has `codexPlainFetches`). The everyday login
+/// is the active account. An everyday login that is only a PAT or API key has no email, so reconciliation doesn't list
+/// it: it gets no row of its own and, with two or more managed accounts, no row is marked active.
 extension CodexBarCLI {
     static func codexProviderAccounts(_ projection: CodexVisibleAccountProjection) -> [ProviderAccount] {
         let accounts = projection.visibleAccounts
@@ -93,8 +93,9 @@ extension CodexBarCLI {
             for: .codex,
             account: nil,
             codexActiveSourceOverride: account.selectionSource)?.codex?.managedWorkspaceAccountID != nil
-        // A profile home's own PAT is what upstream's PAT strategy reads there (it never swaps a profile home that
-        // has one for $HOME/.codex); `loadPAT` reads only the scoped home.
+        // A profile home's own PAT is what upstream's PAT strategy reads there, unless the path looks like a managed
+        // home, which it always swaps for $HOME/.codex. `loadPAT` reads only the scoped home; the other call resolves
+        // the home as the strategy does.
         var homeHasOwnPAT = false
         if case .profileHome = account.selectionSource {
             let env = tokenContext.environment(
@@ -102,8 +103,10 @@ extension CodexBarCLI {
                 provider: .codex,
                 account: nil,
                 codexActiveSourceOverride: account.selectionSource)
-            homeHasOwnPAT = Self.codexAccountHomeIsOwn(account, env: env, base: base)
-                && (try? CodexOAuthCredentialsStore.loadPAT(env: env)) != nil
+            let own = try? CodexOAuthCredentialsStore.loadPAT(env: env)
+            homeHasOwnPAT = own != nil
+                && Self.codexAccountHomeIsOwn(account, env: env, base: base)
+                && own == (try? CodexOAuthCredentialsStore.loadPATResolvingScopedHome(env: env))
         }
         if let forced = Self.codexProviderAccountSourceMode(
             account,
@@ -123,56 +126,144 @@ extension CodexBarCLI {
         let command: UsageCommandContext
     }
 
-    /// Codex's fetches when it has no Provider Account rows. Upstream's loop when no account is managed (the everyday
-    /// login, profile homes, or none), so those rows are exactly today's. Otherwise, for example a managed account
-    /// next to an everyday login that is only a PAT or API key (which reconciliation doesn't list), each account is
-    /// fetched on its own with `codexProviderAccountCommand`, so no managed home ever reads the everyday login's PAT.
+    /// Codex's fetches on `/usage?accounts=all` when it has no Provider Account rows. Without a managed account they
+    /// are plain `/usage`'s (`codexPlainFetches`), so the rows are too. Otherwise, for example a managed account next
+    /// to an everyday login that is only a PAT or API key (which reconciliation doesn't list), each account is fetched
+    /// on its own with `codexProviderAccountCommand`, so no managed home ever reads the everyday login's PAT.
     /// Rows stay untagged and otherwise identical to upstream's: it is upstream's per-account fetch either way.
     static func codexUntaggedFetches(
         _ projection: CodexVisibleAccountProjection,
         tokenContext: TokenAccountCLIContext,
-        command: UsageCommandContext) -> [CodexAccountFetch]
+        command: UsageCommandContext,
+        base: [String: String] = ProcessInfo.processInfo.environment) -> [CodexAccountFetch]
     {
-        let accounts = projection.visibleAccounts
         guard command.includeAllCodexAccounts,
-              accounts.contains(where: { $0.providerAccountSource == .codexManaged })
+              projection.visibleAccounts.contains(where: { $0.providerAccountSource == .codexManaged })
+        else {
+            return self.codexPlainFetches(projection, tokenContext: tokenContext, command: command, base: base)
+        }
+        return self.codexFetchPerAccount(projection, tokenContext: tokenContext, command: command, base: base)
+    }
+
+    /// Codex's fetches on plain `/usage` (#183): upstream's loop over every reconciled account, unchanged, unless that
+    /// loop could show the everyday login's PAT on another account's row. That takes an account other than the everyday
+    /// login, a source mode that runs the PAT strategy, and a PAT in `$HOME/.codex`. Only then is each account fetched
+    /// on its own with `codexProviderAccountCommand`; everyone else keeps `.auto`'s fallbacks as they are.
+    static func codexPlainFetches(
+        _ projection: CodexVisibleAccountProjection,
+        tokenContext: TokenAccountCLIContext,
+        command: UsageCommandContext,
+        base: [String: String] = ProcessInfo.processInfo.environment) -> [CodexAccountFetch]
+    {
+        // Provider-specific by design: only Codex's .auto and .api sources run its PAT strategy.
+        let configured = command.sourceModeOverride ?? tokenContext.preferredSourceMode(for: .codex)
+        guard command.includeAllCodexAccounts,
+              configured == .auto || configured == .api,
+              projection.visibleAccounts.contains(where: { $0.selectionSource != .liveSystem }),
+              Self.codexEverydayHomeMayHavePAT(base: base)
         else { return [CodexAccountFetch(account: nil, command: command)] }
-        return accounts.map { account in
+        return Self.codexFetchPerAccount(projection, tokenContext: tokenContext, command: command, base: base)
+    }
+
+    private static func codexFetchPerAccount(
+        _ projection: CodexVisibleAccountProjection,
+        tokenContext: TokenAccountCLIContext,
+        command: UsageCommandContext,
+        base: [String: String]) -> [CodexAccountFetch]
+    {
+        projection.visibleAccounts.map { account in
             CodexAccountFetch(
                 account: account,
                 command: Self.codexProviderAccountCommand(
                     account: account,
                     tokenContext: tokenContext,
-                    command: command))
+                    command: command,
+                    base: base))
         }
     }
+
+    /// Whether the home upstream's PAT strategy swaps in for another account's (`$HOME/.codex`, whatever `CODEX_HOME`
+    /// is; see `CodexPATFetchStrategy.credentialEnvironment`) may hold a PAT. A file that can't be read or parsed, for
+    /// example while Codex rewrites it, counts as one: it may be readable again by the time an account is fetched.
+    private static func codexEverydayHomeMayHavePAT(base: [String: String]) -> Bool {
+        var env = base
+        env["CODEX_HOME"] = Self.codexDefaultHomePath(base: base)
+        do {
+            _ = try CodexOAuthCredentialsStore.loadPAT(env: env)
+            return true
+        } catch CodexOAuthCredentialsError.notFound, CodexOAuthCredentialsError.missingTokens {
+            return false
+        } catch {
+            return true
+        }
+    }
+
+    /// `$HOME/.codex`, or nil without a `HOME`.
+    private static func codexDefaultHomePath(base: [String: String]) -> String? {
+        guard let home = base["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !home.isEmpty
+        else { return nil }
+        // Provider-specific by design: without CODEX_HOME, Codex reads the everyday login from $HOME/.codex.
+        return URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent(".codex", isDirectory: true)
+            .standardizedFileURL.path
+    }
+
+    /// Runs one `CodexAccountFetch`. Tests pass their own, so none reaches a real provider.
+    typealias CodexAccountFetcher = @Sendable (CodexAccountFetch) async -> UsageCommandOutput
 
     /// Serve's Codex fetch for `/usage?accounts=all` when Codex has no Provider Account rows.
     static func fetchCodexUntagged(
         tokenContext: TokenAccountCLIContext,
         command: UsageCommandContext) async -> UsageCommandOutput
     {
-        let fetches = Self.codexUntaggedFetches(
-            tokenContext.visibleCodexAccounts(),
-            tokenContext: tokenContext,
-            command: command)
+        await self.runCodexFetches(
+            self.codexUntaggedFetches(
+                tokenContext.visibleCodexAccounts(),
+                tokenContext: tokenContext,
+                command: command),
+            fetcher: self.liveCodexAccountFetcher(tokenContext: tokenContext))
+    }
+
+    /// Serve's Codex fetch for plain `/usage`. Only tests pass `base`, together with `fetcher`: the live fetcher runs
+    /// in the process environment.
+    static func fetchCodexPlain(
+        tokenContext: TokenAccountCLIContext,
+        command: UsageCommandContext,
+        base: [String: String] = ProcessInfo.processInfo.environment,
+        fetcher: CodexAccountFetcher? = nil) async -> UsageCommandOutput
+    {
+        await self.runCodexFetches(
+            self.codexPlainFetches(
+                tokenContext.visibleCodexAccounts(),
+                tokenContext: tokenContext,
+                command: command,
+                base: base),
+            fetcher: fetcher ?? self.liveCodexAccountFetcher(tokenContext: tokenContext))
+    }
+
+    private static func runCodexFetches(
+        _ fetches: [CodexAccountFetch],
+        fetcher: CodexAccountFetcher) async -> UsageCommandOutput
+    {
         var output = UsageCommandOutput()
         for fetch in fetches {
-            if let account = fetch.account {
-                await output.merge(Self.runCodexAccountFetch(
-                    account,
-                    tokenContext: tokenContext,
-                    command: fetch.command))
-            } else {
-                // Provider-specific by design: upstream's reconciled Codex selection, unchanged.
-                await output.merge(Self.fetchUsageOutputs(
-                    provider: .codex,
-                    status: nil,
-                    tokenContext: tokenContext,
-                    command: fetch.command))
-            }
+            await output.merge(fetcher(fetch))
         }
         return output
+    }
+
+    private static func liveCodexAccountFetcher(tokenContext: TokenAccountCLIContext) -> CodexAccountFetcher {
+        { fetch in
+            if let account = fetch.account {
+                return await self.runCodexAccountFetch(account, tokenContext: tokenContext, command: fetch.command)
+            }
+            // Provider-specific by design: upstream's reconciled Codex selection, unchanged.
+            return await self.fetchUsageOutputs(
+                provider: .codex,
+                status: nil,
+                tokenContext: tokenContext,
+                command: fetch.command)
+        }
     }
 
     /// One Codex Provider Account's fetch: upstream's per-account Codex fetch (the one plain `/usage` runs for each
@@ -198,12 +289,11 @@ extension CodexBarCLI {
     {
         guard account.selectionSource != .liveSystem else { return true }
         guard let home = CodexHomeScope.normalizedHomePath(env["CODEX_HOME"]) else { return false }
-        var ambient = [base["CODEX_HOME"]]
-        // Provider-specific by design: without CODEX_HOME, Codex reads the everyday login from $HOME/.codex.
-        if let userHome = base["HOME"] {
-            ambient.append(URL(fileURLWithPath: userHome, isDirectory: true)
-                .appendingPathComponent(".codex", isDirectory: true).path)
+        // A configured profile home can be $HOME/.codex itself while CODEX_HOME points the everyday login elsewhere.
+        if case let .profileHome(path) = account.selectionSource, CodexHomeScope.normalizedHomePath(path) == home {
+            return true
         }
+        let ambient = [base["CODEX_HOME"], Self.codexDefaultHomePath(base: base)]
         return !ambient.compactMap { CodexHomeScope.normalizedHomePath($0) }.contains(home)
     }
 
