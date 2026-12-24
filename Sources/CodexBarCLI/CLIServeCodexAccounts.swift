@@ -93,8 +93,9 @@ extension CodexBarCLI {
             for: .codex,
             account: nil,
             codexActiveSourceOverride: account.selectionSource)?.codex?.managedWorkspaceAccountID != nil
-        // A profile home's own PAT is what upstream's PAT strategy reads there (it never swaps a profile home that
-        // has one for $HOME/.codex); `loadPAT` reads only the scoped home.
+        // A profile home's own PAT is what upstream's PAT strategy reads there, unless the path looks like a managed
+        // home, which it always swaps for $HOME/.codex. `loadPAT` reads only the scoped home; the other call resolves
+        // the home as the strategy does.
         var homeHasOwnPAT = false
         if case .profileHome = account.selectionSource {
             let env = tokenContext.environment(
@@ -102,8 +103,10 @@ extension CodexBarCLI {
                 provider: .codex,
                 account: nil,
                 codexActiveSourceOverride: account.selectionSource)
-            homeHasOwnPAT = Self.codexAccountHomeIsOwn(account, env: env, base: base)
-                && (try? CodexOAuthCredentialsStore.loadPAT(env: env)) != nil
+            let own = try? CodexOAuthCredentialsStore.loadPAT(env: env)
+            homeHasOwnPAT = own != nil
+                && Self.codexAccountHomeIsOwn(account, env: env, base: base)
+                && own == (try? CodexOAuthCredentialsStore.loadPATResolvingScopedHome(env: env))
         }
         if let forced = Self.codexProviderAccountSourceMode(
             account,
@@ -157,7 +160,7 @@ extension CodexBarCLI {
         guard command.includeAllCodexAccounts,
               configured == .auto || configured == .api,
               projection.visibleAccounts.contains(where: { $0.selectionSource != .liveSystem }),
-              Self.codexEverydayHomeHasPAT(base: base)
+              Self.codexEverydayHomeMayHavePAT(base: base)
         else { return [CodexAccountFetch(account: nil, command: command)] }
         return Self.codexFetchPerAccount(projection, tokenContext: tokenContext, command: command, base: base)
     }
@@ -180,11 +183,19 @@ extension CodexBarCLI {
     }
 
     /// Whether the home upstream's PAT strategy swaps in for another account's (`$HOME/.codex`, whatever `CODEX_HOME`
-    /// is; see `CodexPATFetchStrategy.credentialEnvironment`) holds a PAT.
-    private static func codexEverydayHomeHasPAT(base: [String: String]) -> Bool {
+    /// is; see `CodexPATFetchStrategy.credentialEnvironment`) may hold a PAT. A file that can't be read or parsed, for
+    /// example while Codex rewrites it, counts as one: it may be readable again by the time an account is fetched.
+    private static func codexEverydayHomeMayHavePAT(base: [String: String]) -> Bool {
         var env = base
         env["CODEX_HOME"] = Self.codexDefaultHomePath(base: base)
-        return (try? CodexOAuthCredentialsStore.loadPAT(env: env)) != nil
+        do {
+            _ = try CodexOAuthCredentialsStore.loadPAT(env: env)
+            return true
+        } catch CodexOAuthCredentialsError.notFound, CodexOAuthCredentialsError.missingTokens {
+            return false
+        } catch {
+            return true
+        }
     }
 
     /// `$HOME/.codex`, or nil without a `HOME`.
@@ -213,7 +224,8 @@ extension CodexBarCLI {
             fetcher: self.liveCodexAccountFetcher(tokenContext: tokenContext))
     }
 
-    /// Serve's Codex fetch for plain `/usage`.
+    /// Serve's Codex fetch for plain `/usage`. Only tests pass `base`, together with `fetcher`: the live fetcher runs
+    /// in the process environment.
     static func fetchCodexPlain(
         tokenContext: TokenAccountCLIContext,
         command: UsageCommandContext,

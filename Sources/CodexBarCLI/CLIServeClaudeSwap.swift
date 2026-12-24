@@ -420,7 +420,7 @@ extension CodexBarCLI {
     }
 
     /// The plain `/usage` hook in upstream's `serveUsageOutput`. claude-swap answers only when the route asked for it
-    /// (`context.claudeSwapRows`); the dashboard snapshot keeps upstream's fetch. Codex goes through `fetchCodexPlain`,
+    /// (`context.claudeSwapRows`); the dashboard snapshot keeps upstream's Claude fetch. Codex uses `fetchCodexPlain`,
     /// which keeps the everyday login's PAT off other accounts' rows (CLIServeCodexAccounts.swift, #183). `ambient`
     /// and `codexFetcher` stand in for upstream's fetches in tests, so none reaches a real provider.
     static func forkServeFetchUsageOutputs(

@@ -413,6 +413,53 @@ struct CLIServeCodexAccountsTests {
     }
 
     @Test
+    func `an unreadable everyday login counts as one that may hold a PAT`() throws {
+        let fixture = try CodexFixture()
+        defer { fixture.tearDown() }
+        // Half written, as while Codex replaces it: the PAT may be readable again when the account is fetched.
+        try Data(#"{"personal_access_token":"synth"#.utf8)
+            .write(to: fixture.liveHome.appendingPathComponent("auth.json"))
+        let account = try fixture.addAccount(email: "other@example.com", accountID: "acct-other")
+        let context = try fixture.tokenContext()
+        try fixture.scoped {
+            let fetches = CodexBarCLI.codexPlainFetches(
+                context.visibleCodexAccounts(),
+                tokenContext: context,
+                command: Self.serveCommand(context),
+                base: fixture.baseEnvironment)
+            let managed = try #require(fetches.first {
+                $0.account?.selectionSource == .managedAccount(id: account.id)
+            })
+            #expect(managed.command.sourceModeOverride == .oauth)
+        }
+    }
+
+    @Test
+    func `a profile home under managed-codex-homes never counts its PAT as readable in place`() throws {
+        let fixture = try CodexFixture()
+        defer { fixture.tearDown() }
+        try fixture.writeLiveAuth(email: "system@example.com", accountID: "acct-system", pat: "synthetic-system-pat")
+        // The PAT strategy goes by the path alone, so it reads $HOME/.codex for this home despite its own PAT.
+        let leftover = try fixture.addProfileHome(
+            "managed-codex-homes/leftover",
+            email: "leftover@example.com",
+            accountID: "acct-leftover",
+            pat: "synthetic-leftover-pat")
+        let context = try fixture.tokenContext(profileHomes: [leftover])
+        try fixture.scoped {
+            let profile = try #require(context.visibleCodexAccounts().visibleAccounts.first {
+                $0.selectionSource == .profileHome(path: leftover)
+            })
+            let command = CodexBarCLI.codexProviderAccountCommand(
+                account: profile,
+                tokenContext: context,
+                command: Self.serveCommand(context),
+                base: fixture.baseEnvironment)
+            #expect(command.sourceModeOverride == .oauth)
+        }
+    }
+
+    @Test
     func `a profile home that is the default Codex home stays its own while CODEX_HOME points elsewhere`() throws {
         let fixture = try CodexFixture()
         defer { fixture.tearDown() }
