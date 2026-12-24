@@ -257,7 +257,7 @@ Title: `Merge upstream CodexBar <tag>`. Body:
 - **Not verified**, always including:
   - the macOS app build and tests (`swift build`, `make test` on a Mac), and any macOS-only file where
     upstream's side was taken;
-  - `make check` / `lint-macos` (needs macOS tools such as `plutil` and SwiftFormat's macOS lint);
+  - `make check` / `lint-macos` (needs macOS tools such as `plutil`; `lint-linux` does run SwiftFormat);
   - live provider fetches and Keychain paths (not run, per AGENTS.md);
   - anything else you couldn't run, by name.
 - **Notes**: cache rebuilds users will see on first run (schema bumps), PRs this merge affects.
