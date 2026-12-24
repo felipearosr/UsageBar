@@ -194,9 +194,11 @@ struct ClaudeSwapServeRow: Sendable {
             active: snapshot.isActive,
             labelIsDefault: label.isEmpty || Self.isFallbackLabel(baseLabel, row: row),
             disabled: row.isDisabled)
-        // Only an inactive slot is a switch target (the projection's `canActivate` also covers the active slot's
-        // re-authentication, which serve doesn't offer). Expired, missing and unknown credentials never are.
+        // An inactive slot claude-swap can activate is a switch target. The projection's `canActivate` holds for the
+        // active slot only when its live credential belongs to another account (`foreign_credential`), which the same
+        // command repairs. Expired, missing and unknown credentials are neither.
         fields.canSwitch = !snapshot.isActive && snapshot.canActivate
+        fields.canReauthenticate = snapshot.isActive && snapshot.canActivate
         let email = CLIClaudeSwapText.sanitizeLabel(row.email)
         let organization = CLIClaudeSwapText.sanitizeLabel(row.organizationName)
         // The projection's `loginMethod` names the adapter, not a plan. The plan comes from Claude Code's own account
@@ -266,6 +268,7 @@ struct ClaudeSwapServeRow: Sendable {
         fields.stale = true
         // A failed read can't vouch for the slot; the switch route reads the list again anyway.
         fields.canSwitch = false
+        fields.canReauthenticate = false
         let feedStale = ClaudeStatusLineFeed.staleFeedSourceLabel(for: self.payload.source)
         return Self(
             account: ProviderAccount(fields: fields, selector: self.account.selector),

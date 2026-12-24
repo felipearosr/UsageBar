@@ -13,7 +13,10 @@ import Foundation
 ///   away or times out doesn't stop it, and claude-swap reaches its natural exit.
 /// - Inside the transaction serve reads the config (claude-swap on, and which executable) and the account list again.
 ///   The slot must be in that list, with `canSwitch` (an inactive slot whose credential claude-swap can activate).
-///   Anything else is refused before any command runs.
+///   With `"reauthenticate": true` in the body it must have `canReauthenticate` instead (#187): the active slot, when
+///   its live credential belongs to another account. The two never stand in for each other, so a click on an
+///   out-of-date row can't switch accounts when it meant to repair one. Anything else is refused before any command
+///   runs.
 /// - The only command is the reader's fixed argument array `cswap --switch-to <slot> --json`, never a shell, with the
 ///   slot taken from that list. Its result must be schema v1 and name the requested slot; anything else is an error,
 ///   and no row ever comes from switch output.
@@ -31,6 +34,8 @@ enum ClaudeSwapSwitchRoute {
 struct ClaudeSwapSwitchBody: Decodable {
     let provider: String
     let accountId: String
+    /// Repair the active slot's login (**Re-authenticate**) rather than switch to an inactive one.
+    let reauthenticate: Bool?
 }
 
 /// What the switch route answers on success, right after the command exits. Never an email, label or credential.
@@ -39,7 +44,7 @@ struct ClaudeSwapSwitchPayload: Encodable, Equatable {
     let provider: String
     /// The account the switch targeted.
     let accountId: String
-    /// claude-swap's own `switched` flag (false when the slot was already active by the time it ran).
+    /// claude-swap's own `switched` flag (false when the slot was already active).
     let switched: Bool
 }
 
@@ -50,6 +55,7 @@ enum ClaudeSwapSwitchError: Error, Equatable {
     case notEnabled
     case unknownAccount
     case notSwitchable
+    case notReauthenticatable
     case listUnavailable(String)
     case switchFailed(String)
     case configUnreadable
@@ -58,7 +64,7 @@ enum ClaudeSwapSwitchError: Error, Equatable {
         switch self {
         case .invalidBody, .unknownProvider: .badRequest
         case .unknownAccount: .notFound
-        case .notEnabled, .notSwitchable: .conflict
+        case .notEnabled, .notSwitchable, .notReauthenticatable: .conflict
         case .listUnavailable, .switchFailed: .badGateway
         case .configUnreadable: .internalServerError
         }
@@ -71,6 +77,7 @@ enum ClaudeSwapSwitchError: Error, Equatable {
         case .notEnabled: "claude-swap isn't enabled."
         case .unknownAccount: "No such account."
         case .notSwitchable: "This account can't be switched to."
+        case .notReauthenticatable: "This account doesn't need re-authenticating."
         case let .listUnavailable(detail): "Couldn't read claude-swap's accounts: \(detail)"
         case let .switchFailed(detail): ClaudeSwapAccountProjection.displayError(
                 accountError: nil,
@@ -139,10 +146,12 @@ final class ClaudeSwapSwitchGeneration: @unchecked Sendable {
     }
 }
 
-/// One queued switch: the slot, how to resolve claude-swap from the config as it is now, the command, the generation
-/// to move on and how to drop Claude's cached responses.
+/// One queued switch: the slot, whether it repairs the active slot instead of activating another, how to resolve
+/// claude-swap from the config as it is now, the command, the generation to move on and how to drop Claude's cached
+/// responses.
 struct ClaudeSwapSwitchJob: Sendable {
     let slot: Int
+    let reauthenticate: Bool
     let currentSource: CodexBarCLI.ClaudeSwapCurrentSource
     let switcher: CodexBarCLI.ClaudeSwapSwitcher
     let generation: ClaudeSwapSwitchGeneration
@@ -182,7 +191,7 @@ extension CodexBarCLI {
         switch self.claudeSwapSwitchTarget(request) {
         case let .failure(error):
             result = .failure(error)
-        case let .success(slot):
+        case let .success((slot, reauthenticate)):
             let resolve = resolveSource ?? { snapshot in
                 await self.liveClaudeSwapSource(snapshot: snapshot, runtime: runtime)
             }
@@ -198,6 +207,7 @@ extension CodexBarCLI {
             result = await self.runClaudeSwapSwitch(
                 ClaudeSwapSwitchJob(
                     slot: slot,
+                    reauthenticate: reauthenticate,
                     currentSource: currentSource,
                     switcher: switcher,
                     generation: generation,
@@ -212,8 +222,10 @@ extension CodexBarCLI {
         }
     }
 
-    /// The slot the body names, checked before anything is queued.
-    private static func claudeSwapSwitchTarget(_ request: CLILocalHTTPRequest) -> Result<Int, ClaudeSwapSwitchError> {
+    /// The slot the body names and whether to repair it, checked before anything is queued.
+    private static func claudeSwapSwitchTarget(_ request: CLILocalHTTPRequest)
+        -> Result<(slot: Int, reauthenticate: Bool), ClaudeSwapSwitchError>
+    {
         let mediaType = request.forkFields.contentType?
             .split(separator: ";").first?
             .trimmingCharacters(in: .whitespaces)
@@ -228,7 +240,7 @@ extension CodexBarCLI {
         guard let slot = self.claudeSwapSlot(fromAccountID: body.accountId) else {
             return .failure(.unknownAccount)
         }
-        return .success(slot)
+        return .success((slot, body.reauthenticate ?? false))
     }
 
     /// Queues one switch and returns its answer as soon as the command has exited; the refresh after it keeps running
@@ -269,10 +281,10 @@ extension CodexBarCLI {
             return (.failure(.unknownAccount), nil)
         }
         // The slot handed to cswap is the one this list read issued, never the request's text.
-        guard row.account.fields.canSwitch,
+        guard job.reauthenticate ? row.account.fields.canReauthenticate : row.account.fields.canSwitch,
               case let .claudeSwapSlot(target) = row.account.selector,
               target == slot
-        else { return (.failure(.notSwitchable), nil) }
+        else { return (.failure(job.reauthenticate ? .notReauthenticatable : .notSwitchable), nil) }
 
         let answer: Result<ClaudeSwapSwitchPayload, ClaudeSwapSwitchError>
         do {

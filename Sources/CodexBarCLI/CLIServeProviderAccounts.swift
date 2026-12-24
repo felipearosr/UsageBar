@@ -482,6 +482,9 @@ struct ProviderAccountRowFields: Equatable, Sendable {
     /// CLIServeClaudeSwapSwitch.swift):
     /// an inactive claude-swap slot whose credential claude-swap can activate. Sent as `canSwitch: true`.
     var canSwitch = false
+    /// The active claude-swap slot's live credential belongs to another account, and the same route with
+    /// `reauthenticate: true` lets claude-swap repair it. Sent as `canReauthenticate: true`.
+    var canReauthenticate = false
 
     /// `<source>:<opaque id>`, stable across refreshes, renames and reorders. Serve also makes it the row's cache
     /// key, so the per-account last-good merge restores each account on its own.
@@ -519,6 +522,7 @@ struct ProviderAccountRowPayload: Encodable {
         case stale
         case disabled
         case canSwitch
+        case canReauthenticate
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -541,6 +545,9 @@ struct ProviderAccountRowPayload: Encodable {
         }
         if account.canSwitch {
             try container.encode(true, forKey: .canSwitch)
+        }
+        if account.canReauthenticate {
+            try container.encode(true, forKey: .canReauthenticate)
         }
     }
 }
