@@ -14,4 +14,10 @@ struct CodexUIErrorMapperRPCExitTests {
         #expect(
             CodexUIErrorMapper.userFacingMessage(closed) == "Codex usage is temporarily unavailable. Try refreshing.")
     }
+
+    @Test(arguments: CodexAppServerExitDiagnostics.messagePrefixes)
+    func `every app-server exit message prefix maps to the transient transport message`(prefix: String) {
+        #expect(
+            CodexUIErrorMapper.userFacingMessage(prefix) == "Codex usage is temporarily unavailable. Try refreshing.")
+    }
 }
