@@ -16,6 +16,7 @@ import {
     infoArgs,
     leaveArgs,
     colorMachines,
+    openedEnrollmentLink,
     otherMachines,
     pairArgs,
     pairedText,
@@ -26,6 +27,7 @@ import {
     redactPairingLinks,
     refusedLinkArgument,
     renameArgs,
+    replaceWarning,
     reportingDaySummary,
     runCreate,
     serverSummary,
@@ -88,8 +90,10 @@ test('the Machine Sync page names, suggests, and preselects no server', () => {
         assert.doesNotMatch(source, /placeholder/i);
     }
     // The server field starts empty, and the page fills it in only from the
-    // Enrollment Link the user pasted there.
-    assert.deepEqual(page.match(/serverRow\.text\s*=[^=].*/g), ['serverRow.text = link.server;']);
+    // Enrollment Link the user pasted there or opened from a browser.
+    assert.deepEqual(page.match(/serverRow\.text\s*=[^=].*/g),
+        ['serverRow.text = link.server;', 'serverRow.text = text;']);
+    assert.deepEqual(page.match(/_fillCreateForm\(.*/g), ['_fillCreateForm(text);', '_fillCreateForm(text);']);
     assert.match(page, /const link = parseEnrollmentLink\(serverRow\.text\);/);
     assert.doesNotMatch(page, /serverRow\.set_text|serverRow\.set_property/);
     assert.match(page, /title: 'Sync Server URL or Enrollment Link',/);
@@ -173,6 +177,58 @@ test('only an older CLI refusing the argument gets a second try with the flags',
     }
 });
 
+test('replacing the Sync Group adds --replace', () => {
+    assert.deepEqual(createArgs({server: 'https://s.test', name: 'desk', replace: true, allowCleartext: true}),
+        ['sync', 'create', '--server', 'https://s.test', '--name', 'desk', '--replace', '--yes', '--json-only']);
+    assert.deepEqual(createLinkArgs({name: 'desk', replace: true, allowCleartext: true}),
+        ['sync', 'create', '-', '--name', 'desk', '--replace', '--yes', '--json-only']);
+});
+
+test('a CLI too old to replace gets no second try and never the token in argv', async () => {
+    const options = {server: 'https://s.test', token: TOKEN, replace: true};
+    for (const message of ['Unexpected argument: -', 'Unknown option --replace']) {
+        const refused = parseResult({success: false, stdout: cliError(undefined, message)});
+        const {calls, result} = await creating(options, refused);
+        assert.deepEqual(calls, [{
+            args: ['sync', 'create', '-', '--replace', '--json-only'],
+            stdin: `codexbar-sync-enroll://s.test#${TOKEN}\n`,
+        }]);
+        assert.deepEqual(result, {ok: false, reason: 'replace_unsupported', message: ''});
+        const plain = await creating({...options, token: ''}, refused);
+        assert.equal(plain.calls.length, 1);
+        assert.equal(plain.result.reason, 'replace_unsupported');
+    }
+    const text = friendlyError({reason: 'replace_unsupported', message: ''});
+    assert.match(text, /Update the UsageBar CLI/);
+    assert.match(text, /leave the current Sync Group first/);
+});
+
+test('replacing passes other answers through and still takes a token no link can carry', async () => {
+    const ok = {ok: true, data: {}};
+    const odd = await creating({server: 'https://s.test', token: 'a%b', replace: true}, ok);
+    assert.equal(odd.result, ok);
+    assert.deepEqual(odd.calls, [{
+        args: ['sync', 'create', '--server', 'https://s.test', '--token', 'a%b', '--replace', '--json-only'],
+        stdin: null,
+    }]);
+    for (const answer of [
+        ok,
+        {ok: false, reason: 'enrollment_used', message: 'unexpected argument'},
+        {ok: false, reason: null, message: 'Something else'},
+    ]) {
+        const {calls, result} = await creating({server: 'https://s.test', token: TOKEN, replace: true}, answer);
+        assert.equal(calls.length, 1);
+        assert.equal(result, answer);
+    }
+});
+
+test('the replace warning names both servers and the way back', () => {
+    const text = replaceWarning('https://old.test', 'https://new.test');
+    assert.match(text, /already belongs to a Sync Group on https:\/\/old\.test\./);
+    assert.match(text, /new Sync Group on https:\/\/new\.test\./);
+    assert.match(text, /Pairing Link first/);
+});
+
 test('destructive actions carry --yes because the page asked first', () => {
     assert.deepEqual(forgetArgs('AAAAAAAAAAAAAAAAAAAAAA'),
         ['sync', 'forget', 'AAAAAAAAAAAAAAAAAAAAAA', '--yes', '--json-only']);
@@ -232,6 +288,14 @@ test('anything with a Machine Sync scheme is never taken for a server URL', () =
         assert.deepEqual(parseEnrollmentLink(text), {reason: 'is_pairing_link'}, text);
     for (const text of ['', null, 'https://s.test', 'codexbar-sync', 'codexbar-sync.example.com/base'])
         assert.equal(parseEnrollmentLink(text), null, String(text));
+});
+
+test('an opened link is an Enrollment Link or gets a reason', () => {
+    assert.deepEqual(openedEnrollmentLink(` ${ENROLL_LINK}\n`),
+        {server: 'https://sync.example.com/base', token: TOKEN});
+    assert.deepEqual(openedEnrollmentLink(LINK), {reason: 'is_pairing_link'});
+    for (const text of ['', null, 'https://s.test', 'codexbar-sync-enroll://s.test'])
+        assert.deepEqual(openedEnrollmentLink(text), {reason: 'invalid_enrollment_link'}, String(text));
 });
 
 test('an Enrollment Link is built only when it parses back to the same token', () => {
