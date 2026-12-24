@@ -367,4 +367,52 @@ struct CLIServeSyncTests {
         #expect(response.status == .ok)
         #expect(try Self.object(response)["status"] as? String == "pushed")
     }
+
+    @Test
+    func `a refresh past the request timeout answers with the last good data`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        try await context.create()
+        _ = try await context.push()
+
+        // Without a cache there is nothing to fall back to: the 504 stays.
+        #expect(try await Self.timedOutRefresh(context).status == .gatewayTimeout)
+
+        _ = try await context.refresh()
+        let response = try await Self.timedOutRefresh(context)
+        #expect(response.status == .ok)
+        #expect(response.extraHeaders.contains { $0 == ("Cache-Control", "no-store") })
+        let object = try Self.object(response)
+        #expect(Set(object.keys) == ["paired", "status", "refreshedAt", "error", "reason"])
+        #expect(object["reason"] as? String == "network")
+
+        let unauthorized = try await CodexBarCLI.serveSyncTimeoutResponse(
+            .syncStatus(refresh: true),
+            request: Self.request("GET", "/sync/status?refresh=1"),
+            runtime: Self.runtime(bindHost: "0.0.0.0", token: "secret"),
+            environment: context.environment)
+        #expect(unauthorized == nil)
+    }
+
+    /// A refresh the Sync Server fails to answer until after the 504 or fallback went out.
+    private static func timedOutRefresh(_ context: MachineSyncTestContext) async throws -> CLILocalHTTPResponse {
+        let answered = DispatchSemaphore(value: 0)
+        context.server.onRequest = {
+            _ = answered.wait(timeout: .now() + 10)
+            throw URLError(.timedOut)
+        }
+        let coordinator = CLIServeSyncCoordinator()
+        let response = try await CodexBarCLI.forkServeResponse(
+            self.request("GET", "/sync/status?refresh=1"),
+            runtime: self.runtime(requestTimeout: 0.05),
+            syncEnvironment: context.environment,
+            syncCoordinator: coordinator)
+        // Enough for every retry; then wait for the held refresh to end before the server is used again.
+        for _ in 0..<10 {
+            answered.signal()
+        }
+        _ = await coordinator.refresh(environment: context.environment)
+        context.server.onRequest = nil
+        return try #require(response)
+    }
 }

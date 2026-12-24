@@ -124,6 +124,31 @@ extension CodexBarCLI {
         }
     }
 
+    /// What a `/sync/*` request that passed `--request-timeout` gets instead of a 504, or `nil` for the 504: a
+    /// refresh falls back to the last good data and says why, as after any other failed refresh.
+    static func serveSyncTimeoutResponse(
+        _ route: CLIServeSyncRoute,
+        request: CLILocalHTTPRequest,
+        runtime: ServeRuntime,
+        environment: MachineSyncEnvironment) async -> CLILocalHTTPResponse?
+    {
+        guard route == .syncStatus(refresh: true),
+              !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request),
+              let session = try? MachineSyncSession.open(environment: environment),
+              let snapshot = try? await MachineSyncSnapshot.read(
+                  session: session,
+                  refresh: false,
+                  environment: environment),
+              let status = snapshot.status
+        else { return nil }
+        return self.addingNoStore(self.forkServeJSON(ServeSyncStatusPayload(
+            paired: true,
+            status: status,
+            refreshedAt: snapshot.refreshedAt,
+            error: "The Sync Server didn't answer in time.",
+            reason: "network")))
+    }
+
     static func serveSyncEnvironment() -> MachineSyncEnvironment {
         MachineSyncEnvironment(clientVersion: currentVersion() ?? "unknown")
     }

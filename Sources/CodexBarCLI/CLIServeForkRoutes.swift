@@ -9,8 +9,8 @@ import Foundation
 ///   405 for a fork path with the wrong method) or returns `nil`, and upstream's router handles the request as if
 ///   the fork weren't there. `GET /health` is answered here too, with upstream's own response plus the fork's
 ///   fields, and so is `GET /usage?accounts=all` (one row per Provider Account).
-/// - Fork routes keep to `--request-timeout` as upstream's do (`answerWithinRequestTimeout`), except the two that say
-///   why not below.
+/// - Fork routes keep to `--request-timeout` as upstream's do: `/usage?accounts=all` through the response cache, the
+///   rest through `answerWithinRequestTimeout`. Only `/accounts/switch` has no limit.
 extension CodexBarCLI {
     /// `syncEnvironment` and `syncCoordinator` are for tests; a `nil` environment means this user's own Machine Sync
     /// files.
@@ -72,13 +72,16 @@ extension CodexBarCLI {
             return self.forkServeError(status: .methodNotAllowed, message: "method not allowed")
         }
         guard let route else { return nil }
+        let environment = syncEnvironment ?? self.serveSyncEnvironment()
         return await self.answerWithinRequestTimeout(runtime) {
             await self.serveSyncRoute(
                 route,
                 request: request,
                 runtime: runtime,
-                environment: syncEnvironment ?? self.serveSyncEnvironment(),
+                environment: environment,
                 coordinator: syncCoordinator)
+        } onTimeout: {
+            await self.serveSyncTimeoutResponse(route, request: request, runtime: runtime, environment: environment)
         }
     }
 
@@ -105,12 +108,13 @@ extension CodexBarCLI {
             usageCacheKeys: upstream.usageCacheKeys)
     }
 
-    /// `answer`, or upstream's 504 once `--request-timeout` passes (0 means no limit). The work isn't cancelled then:
-    /// it finishes in the background, as upstream's slow builds do. That rules out a task group, which waits for
-    /// its children.
+    /// `answer`, or `onTimeout` (nil: upstream's 504) once `--request-timeout` passes (0 means no limit). The work
+    /// isn't cancelled then: it finishes in the background, as upstream's slow builds do. That rules out a task
+    /// group, which waits for its children, and `BoundedTaskJoin`, which cancels its source.
     private static func answerWithinRequestTimeout(
         _ runtime: ServeRuntime,
-        answer: @escaping @Sendable () async -> CLILocalHTTPResponse) async -> CLILocalHTTPResponse
+        answer: @escaping @Sendable () async -> CLILocalHTTPResponse,
+        onTimeout: (@Sendable () async -> CLILocalHTTPResponse?)? = nil) async -> CLILocalHTTPResponse
     {
         guard let deadline = self.serveRequestDeadline(
             startedAt: ContinuousClock().now,
@@ -133,7 +137,7 @@ extension CodexBarCLI {
             } catch {
                 return
             }
-            continuation.yield(timeoutResponse)
+            await continuation.yield(onTimeout?() ?? timeoutResponse)
         }
         defer { timer.cancel() }
         for await response in responses {
