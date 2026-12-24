@@ -19,6 +19,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Fix:** https://github.com/felipearosr/UsageBar/issues/227
 - **Change:** in `linux/test-devkit-ui.sh`, export an `XDG_CONFIG_HOME` inside the run's own artifact directory, as it already does for `XDG_DATA_HOME`.
 - **Verify:** two `linux/test-devkit-ui.sh` runs started together both pass, and `~/.config/dconf/codexbar_ui_smoke` is not modified by either.
+- **Seen again:** 2026-12-24
 
 
 
