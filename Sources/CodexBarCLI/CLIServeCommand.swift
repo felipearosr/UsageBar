@@ -48,8 +48,7 @@ enum CLIServeRoute: Equatable {
     case providerIcon(name: String)
     case health
     case usage(provider: String?)
-    /// `days` overrides the app's Cost reporting period with a rolling window of that many days.
-    case cost(provider: String?, days: Int?)
+    case cost(provider: String?)
     case dashboardSnapshot(provider: String?, detail: String?)
 }
 
@@ -66,7 +65,6 @@ enum CLIServeRouter {
 
         let provider = queryItems["provider"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedProvider = provider?.isEmpty == false ? provider : nil
-        let days = queryItems["days"].flatMap(Int.init).map { max(1, min(365, $0)) }
 
         switch path {
         case "/":
@@ -80,7 +78,7 @@ enum CLIServeRouter {
         case "/usage":
             return .usage(provider: normalizedProvider)
         case "/cost":
-            return .cost(provider: normalizedProvider, days: days)
+            return .cost(provider: normalizedProvider)
         case "/dashboard/v1/snapshot":
             let detail = queryItems["detail"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             return .dashboardSnapshot(
@@ -944,12 +942,12 @@ extension CodexBarCLI {
                             providerTimeout: providerTimeout,
                             providerDeadline: providerDeadline))
                 }))
-        case let .cost(provider, days):
+        case let .cost(provider):
             guard !runtime.dataRoutesRequireAuth || runtime.dashboardAuth.authorize(request) else {
                 return Self.serveUnauthorizedResponse()
             }
             let now = Date()
-            let period = days.map { CostReportingPeriod.rolling(days: $0) } ?? Self.costReportingPeriodFromDefaults()
+            let (period, operationKind) = Self.forkServeCostPeriod(request)
             let calendar = CostUsageBucketTimeZone.calendar(
                 identifier: Self.stringFromAppDefaults("tokenCostUsageBucketTimeZone"))
             let periodIdentity = period.identity(now: now, calendar: calendar)
@@ -957,7 +955,7 @@ extension CodexBarCLI {
             let operationKey: String
             do {
                 snapshot = try Self.loadServeConfigSnapshot(configStore: runtime.configStore)
-                operationKey = try Self.serveCostOperationKey(period: period, provider: provider)
+                operationKey = try Self.serveOperationKey(kind: operationKind, provider: provider)
             } catch {
                 let status: CLIHTTPStatus = error is CLIServeArgumentError ? .badRequest : .internalServerError
                 return Self.addingNoStore(Self.serveError(status: status, message: error.localizedDescription))
@@ -1137,13 +1135,6 @@ extension CodexBarCLI {
             throw CLIServeArgumentError.invalidProvider(provider)
         }
         return "\(kind):\(selection.asList.map(\.rawValue).joined(separator: ","))"
-    }
-
-    /// Keeps each reporting period in its own in-flight slot, so concurrent `/cost` requests for
-    /// different windows neither share a result nor evict each other's pending refresh. The `cost:`
-    /// prefix is preserved for the per-provider last-good merge in ``CLIServeResponseCache``.
-    static func serveCostOperationKey(period: CostReportingPeriod, provider: String?) throws -> String {
-        try "\(self.serveOperationKey(kind: "cost", provider: provider)):\(period.rawValue)"
     }
 
     static func serveCacheKey(operationKey: String, configToken: String) -> String {

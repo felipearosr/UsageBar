@@ -4,7 +4,7 @@ import Foundation
 
 /// Features this `codexbar` build has, for clients that check before they use one: the GNOME extension's
 /// Settings runs `codexbar --version --json`, and anything talking to `codexbar serve` reads `GET /health`.
-/// Both come from `CLICapabilitiesPayload`, which lists every case here, so the two can't disagree.
+/// Both take them from `CLICapabilitiesPayload`, so the two can't disagree.
 ///
 /// The extension's feature table, the list in `docs/cli.md` and the one in the tests are generated from this enum.
 /// Each case's comment ends with two fields: `Label` is the name Settings shows, and `Since` is the first UsageBar
@@ -66,33 +66,27 @@ enum CLICapability: String, CaseIterable, Encodable, Sendable {
     ]
 }
 
-/// The version and capability fields shared by `codexbar --version --json` and serve's `GET /health`.
+/// What `codexbar --version --json` prints. serve's `GET /health` is upstream's own response plus this payload's
+/// `usagebarVersion`, `upstreamBase` and `capabilities` (`addingForkHealthFields`, CLIServeForkRoutes.swift).
 ///
 /// `version` is what `codexbar --version` prints (the VERSION file next to the binary). A UsageBar release
 /// writes it as `<upstream base>+usagebar.<UsageBar version>` (linux/release/resolve-version.sh), and the two
 /// halves are reported on their own. A build whose version isn't in that form (a dev build, upstream's own
-/// CLI) reports neither half. Absent values are left out of the JSON, as `/health` always did for `version`.
+/// CLI) reports neither half. Absent values are left out of the JSON, as upstream's `/health` does for `version`.
 struct CLICapabilitiesPayload: Encodable, Equatable, Sendable {
-    /// Only `/health` sets it, to keep its existing `"status": "ok"`.
-    let status: String?
     let version: String?
     let usagebarVersion: String?
     let upstreamBase: String?
     let capabilities: [CLICapability]
 
-    init(version: String?, status: String? = nil, accountActions: Bool = true) {
-        self.status = status
+    /// `accountActions`: false for a serve without an action token, which can't run the account actions.
+    init(version: String?, accountActions: Bool = true) {
         self.version = version
         let parts = version.flatMap(Self.releaseParts(of:))
         self.upstreamBase = parts?.upstreamBase
         self.usagebarVersion = parts?.usagebarVersion
         self.capabilities = CLICapability.allCases
             .filter { accountActions || !CLICapability.accountActions.contains($0) }
-    }
-
-    /// `accountActions`: whether this serve has an action token and so can run the account actions.
-    static func health(version: String?, accountActions: Bool) -> Self {
-        Self(version: version, status: "ok", accountActions: accountActions)
     }
 
     /// Splits `<upstream base>+usagebar.<UsageBar version>`; nil when `version` isn't in that form.
@@ -105,7 +99,6 @@ struct CLICapabilitiesPayload: Encodable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case status
         case version
         case usagebarVersion
         case upstreamBase
@@ -114,7 +107,6 @@ struct CLICapabilitiesPayload: Encodable, Equatable, Sendable {
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(self.status, forKey: .status)
         try container.encodeIfPresent(self.version, forKey: .version)
         try container.encodeIfPresent(self.usagebarVersion, forKey: .usagebarVersion)
         try container.encodeIfPresent(self.upstreamBase, forKey: .upstreamBase)
