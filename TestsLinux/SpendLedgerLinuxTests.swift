@@ -63,15 +63,6 @@ struct SpendLedgerLinuxTests {
 
     private typealias CodexEvent = SpendBucketTestEnvironment.CodexEvent
 
-    private static func options(_ env: SpendBucketTestEnvironment, cacheRoot: URL? = nil) -> CostUsageScanner.Options {
-        var options = CostUsageScanner.Options(
-            codexSessionsRoot: env.codexSessionsRoot,
-            claudeProjectsRoots: nil,
-            cacheRoot: cacheRoot ?? env.cacheRoot)
-        options.refreshMinIntervalSeconds = 0
-        return options
-    }
-
     private static func loadBuckets(
         _ env: SpendBucketTestEnvironment,
         since: Date? = nil,
@@ -86,7 +77,7 @@ struct SpendLedgerLinuxTests {
 
     /// Refreshes the Codex store, then prices its rows once with an observer attached.
     private static func observeRows(_ env: SpendBucketTestEnvironment) throws -> [CostUsageObservedRow] {
-        let options = self.options(env)
+        let options = env.scannerOptions()
         let since = try SpendBucketTestEnvironment.utc(2025, 12, 19, 0)
         let until = try SpendBucketTestEnvironment.utc(2025, 12, 23, 0)
         _ = CostUsageScanner.loadDailyReport(

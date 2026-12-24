@@ -92,7 +92,8 @@ extension CostUsageScanner {
             : self.cachedClaudeSpendRows(range: range, now: now, options: options)
     }
 
-    /// Changes whenever a Claude row's Spend could: with the log files, the prices, or the options that pick rows.
+    /// Changes whenever a Claude row's Spend could: with the log files, the prices, the options that pick rows, or
+    /// the program that reads them.
     fileprivate static func claudeSpendFingerprint(
         now: Date,
         options: Options,
@@ -108,16 +109,21 @@ extension CostUsageScanner {
         }
         // The Pi scanner's key covers Claude's prices too: built in, from models.dev and custom.
         add(PiSessionCostScanner.pricingContext(now: now, cacheRoot: options.cacheRoot).pricingKey)
-        add("\(CostUsageClaudeReportMemo.reportSemanticsVersion)")
+        // Any new build reads the logs' rows once more, so a fix to how they are parsed or observed reaches the
+        // ledger without a version number that someone has to remember to raise.
+        let program = Bundle.main.executableURL.flatMap { CostUsageClaudeFileStamp.read(at: $0) }
+        add(program.map(self.fingerprintPart) ?? "")
         add("\(options.claudeLogProviderFilter)")
         add(options.calendar.timeZone.identifier)
         for (path, stamp) in inventory.stamps.sorted(by: { $0.key < $1.key }) {
             add(path)
-            add(stamp.fileID)
-            add("\(stamp.size)")
-            add("\(stamp.modifiedSeconds).\(stamp.modifiedNanoseconds)")
+            add(self.fingerprintPart(stamp))
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func fingerprintPart(_ stamp: CostUsageClaudeFileStamp) -> String {
+        "\(stamp.fileID) \(stamp.size) \(stamp.modifiedSeconds).\(stamp.modifiedNanoseconds)"
     }
 
     /// Prices the cached Codex rows of `range` again, by the same rules as the daily report.

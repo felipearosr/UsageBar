@@ -117,13 +117,15 @@ struct MachineSyncLedgerPushTests {
 
     private static let fixtureDays = ["day-2026-09-19", "day-2026-09-22", "day-2026-09-23", "day-2026-09-24"]
 
-    /// What each day of `writeLogs` adds up to, by hand and without costs.
+    /// What each day of `writeLogs` adds up to, by hand. A push from before the ledger was read
+    /// uploaded the same.
     private static let expectedDays: [String: [MachineSyncDayBlob.Bucket]] = [
         "day-2026-09-19": [
             .init(
                 hour: 8,
                 provider: "claude",
                 model: Self.claudeModel,
+                costUSD: 645e-6,
                 inputTokens: 100,
                 outputTokens: 10,
                 cacheReadTokens: 25,
@@ -134,6 +136,7 @@ struct MachineSyncLedgerPushTests {
                 hour: 9,
                 provider: "codex",
                 model: Self.codexModel,
+                costUSD: 2800e-6,
                 inputTokens: 800,
                 outputTokens: 50,
                 cacheReadTokens: 200,
@@ -146,6 +149,7 @@ struct MachineSyncLedgerPushTests {
                 hour: 14,
                 provider: "claude",
                 model: Self.claudeModel,
+                costUSD: 1268.25e-6,
                 inputTokens: 50,
                 outputTokens: 62,
                 cacheReadTokens: 315,
@@ -158,6 +162,7 @@ struct MachineSyncLedgerPushTests {
                 hour: 16,
                 provider: "claude",
                 model: Self.piClaudeModel,
+                costUSD: 563.7e-6,
                 inputTokens: 80,
                 outputTokens: 20,
                 cacheReadTokens: 4,
@@ -171,6 +176,7 @@ struct MachineSyncLedgerPushTests {
                 hour: 9,
                 provider: "codex",
                 model: Self.codexModel,
+                costUSD: 6777.5e-6,
                 inputTokens: 1720,
                 outputTokens: 150,
                 cacheReadTokens: 910,
@@ -181,6 +187,7 @@ struct MachineSyncLedgerPushTests {
                 hour: 11,
                 provider: "claude",
                 model: Self.piClaudeModel,
+                costUSD: 563.7e-6,
                 inputTokens: 80,
                 outputTokens: 20,
                 cacheReadTokens: 4,
@@ -201,11 +208,15 @@ struct MachineSyncLedgerPushTests {
         #expect(machine.context.server.putNames == Self.fixtureDays + ["profile"])
         for name in Self.fixtureDays {
             var buckets = try machine.dayBlob(name).buckets
-            #expect(buckets.allSatisfy { ($0.costUSD ?? 0) > 0 }, "\(name)")
+            let expected = try #require(Self.expectedDays[name])
+            try #require(buckets.count == expected.count, "\(name)")
             for index in buckets.indices {
-                buckets[index].costUSD = nil
+                let cost = try #require(buckets[index].costUSD)
+                let expectedCost = try #require(expected[index].costUSD)
+                #expect(abs(cost - expectedCost) < 1e-12, "\(name): \(cost)")
+                buckets[index].costUSD = expectedCost
             }
-            #expect(buckets == Self.expectedDays[name], "\(name)")
+            #expect(buckets == expected, "\(name)")
         }
     }
 
@@ -228,6 +239,26 @@ struct MachineSyncLedgerPushTests {
     }
 
     @Test
+    func `a backfill from kept caches gives the same day blobs`() async throws {
+        let machine = try await Self.pairedMachine()
+        defer { machine.cleanup() }
+        _ = try await machine.push()
+        for provider in MachineSyncSpend.providers {
+            try FileManager.default.removeItem(
+                at: SpendLedger.cacheFileURL(provider: provider, cacheRoot: machine.env.cacheRoot))
+        }
+        var state = try #require(try machine.context.store.loadState())
+        state.backfilledAt = nil
+        try machine.context.store.saveState(state)
+
+        let backfill = try await machine.push()
+
+        // Every day and the profile hash the same as what was uploaded before.
+        #expect(backfill.outcome == .pushed(uploaded: [], unchanged: Self.fixtureDays.count + 1))
+        #expect(backfill.work.transcriptParses == 0)
+    }
+
+    @Test
     func `a push with no new rows prices no claude row and uploads no day`() async throws {
         let machine = try await Self.pairedMachine()
         defer { machine.cleanup() }
@@ -235,9 +266,21 @@ struct MachineSyncLedgerPushTests {
         // The recorder does see the spend source's work.
         #expect(first.work.repricedRows > 0)
 
+        // The first push of the smaller window shrinks the ledger; from then on nothing is written either.
         let second = try await machine.push()
-
         #expect(second.work.repricedRows == 0)
         #expect(second.outcome == .pushed(uploaded: [], unchanged: 3))
+        func ledgerFiles() throws -> [CostUsageClaudeFileStamp] {
+            try MachineSyncSpend.providers.map {
+                try #require(CostUsageClaudeFileStamp.read(
+                    at: SpendLedger.cacheFileURL(provider: $0, cacheRoot: machine.env.cacheRoot)))
+            }
+        }
+        let written = try ledgerFiles()
+
+        let third = try await machine.push()
+
+        #expect(third.work.repricedRows == 0)
+        #expect(try ledgerFiles() == written)
     }
 }

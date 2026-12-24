@@ -499,6 +499,7 @@ private final class ProviderSpend {
         for (key, bucket) in totals {
             self.cells[key]?.totals = bucket
         }
+        self.hasUnsavedChanges = false
     }
 
     func file() -> SpendLedgerFile {
