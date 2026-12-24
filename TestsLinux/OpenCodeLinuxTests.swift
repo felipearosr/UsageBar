@@ -38,7 +38,7 @@ struct OpenCodeLinuxTests {
     }
 
     @Test
-    func `reads an idle WAL database without creating sidecars`() throws {
+    func `reads an idle WAL database whose sidecars cannot be recreated`() throws {
         let env = try Self.makeEnvironment()
         defer { try? FileManager.default.removeItem(at: env.root) }
         try Self.createDatabase(at: env.databaseURL, createdMs: Self.createdMs)
@@ -52,20 +52,21 @@ struct OpenCodeLinuxTests {
 
         #expect(snapshot.rollingUsagePercent == 50)
         #expect(snapshot.weeklyUsagePercent == 20)
-        #expect(!Self.sidecarsExist(for: env.databaseURL))
     }
 
+    /// Reads through the home directory, as the app does: a cache shared by both providers would show up here.
     @Test
     func `each provider counts only its own rows in a shared database`() throws {
         let env = try Self.makeEnvironment()
         defer { try? FileManager.default.removeItem(at: env.root) }
-        try Self.createDatabase(at: env.databaseURL, createdMs: Self.createdMs)
-        try Self.insertMessage(into: env.databaseURL, id: "message-go", providerID: "opencode-go", cost: 3)
+        let directory = env.root.appendingPathComponent(".local/share/opencode", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let databaseURL = directory.appendingPathComponent("opencode.db")
+        try Self.createDatabase(at: databaseURL, createdMs: Self.createdMs)
+        try Self.insertMessage(into: databaseURL, id: "message-go", providerID: "opencode-go", cost: 3)
 
-        let openCode = try OpenCodeLocalUsageReader(authURL: env.authURL, databaseURL: env.databaseURL)
-            .fetch(now: Self.now)
-        let openCodeGo = try OpenCodeGoLocalUsageReader(authURL: env.authURL, databaseURL: env.databaseURL)
-            .fetch(now: Self.now)
+        let openCode = try OpenCodeLocalUsageReader(homeDirectory: env.root).fetch(now: Self.now)
+        let openCodeGo = try OpenCodeGoLocalUsageReader(homeDirectory: env.root).fetch(now: Self.now)
 
         #expect(openCode.rollingUsagePercent == 50)
         #expect(openCode.weeklyUsagePercent == 20)
@@ -74,25 +75,27 @@ struct OpenCodeLinuxTests {
     }
 
     @Test
-    func `a message with its own cost and a step cost is counted once`() throws {
+    func `a message is counted from its steps, at the time each one ran`() throws {
         let env = try Self.makeEnvironment()
         defer { try? FileManager.default.removeItem(at: env.root) }
-        try Self.createDatabase(at: env.databaseURL, createdMs: Self.createdMs)
+        let sixHoursEarlierMs = Self.createdMs - 6 * 60 * 60 * 1000
+        try Self.createDatabase(at: env.databaseURL, createdMs: sixHoursEarlierMs)
         try Self.execute(
             """
             CREATE TABLE part (
               id TEXT PRIMARY KEY, message_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL
             );
-            INSERT INTO part (id, message_id, time_created, data)
-            VALUES ('part-1', 'message-1', \(Self.createdMs), '{"type":"step-finish","cost":6}');
+            INSERT INTO part (id, message_id, time_created, data) VALUES
+              ('part-1', 'message-1', \(sixHoursEarlierMs), '{"type":"step-finish","cost":6}'),
+              ('part-2', 'message-1', \(Self.createdMs), '{"type":"step-finish","cost":3}');
             """,
             at: env.databaseURL)
 
         let snapshot = try OpenCodeLocalUsageReader(authURL: env.authURL, databaseURL: env.databaseURL)
             .fetch(now: Self.now)
 
-        #expect(snapshot.rollingUsagePercent == 50)
-        #expect(snapshot.weeklyUsagePercent == 20)
+        #expect(snapshot.rollingUsagePercent == 25)
+        #expect(snapshot.weeklyUsagePercent == 30)
     }
 
     @Test

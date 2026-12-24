@@ -50,7 +50,8 @@ public struct OpenCodeLocalUsageReader: Sendable {
 
     public func fetch(now: Date = Date()) throws -> OpenCodeUsageSnapshot {
         do {
-            return try OpenCodeUsageSnapshot(quota: self.reader.fetch(now: now))
+            // OpenCode shows no daily history, so ask for the smallest one.
+            return try OpenCodeUsageSnapshot(quota: self.reader.fetch(now: now, historyDays: 1))
         } catch let error as OpenCodeGoLocalUsageError {
             throw OpenCodeLocalUsageError(error)
         }
