@@ -33,11 +33,9 @@ struct CLISyncSettingsTests {
 
     @Test
     func `JSON errors include the reason only when there is one`() throws {
-        let withReason = try #require(CodexBarCLI.makeCLIErrorPayload(
-            message: "This Sync Group has reached its Machine limit.",
-            code: .failure,
-            kind: .runtime,
-            reason: "machine_limit",
+        let limit = MachineSyncError.server(status: 403, code: "machine_limit", message: nil, retryAfter: nil)
+        let withReason = try #require(CodexBarCLI.encodeJSON(
+            [CodexBarCLI.syncFailurePayload(MachineSyncFailure(limit))],
             pretty: false))
         #expect(withReason.contains(#""reason":"machine_limit""#))
 

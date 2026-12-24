@@ -16,7 +16,7 @@ Sources/CodexBarCLI/CLIServeCommand.swift	Machine Sync: serve /sync routes	41	Ro
 Sources/CodexBarCLI/CLILocalHTTPServer.swift	Machine Sync: serve /sync routes	16	409 and 502 CLIHTTPStatus cases (POST /sync/push: not paired, push failed); a closed enum can't gain cases from fork code; #58; also CLILocalHTTPRequest.forkFields and two hooks (parse, readRequest) that read a Content-Length body for the /accounts/* POST routes (CLILocalHTTPServer+UsageBar.swift, #164)
 
 # Machine-readable `reason` on CLI error payloads (upstream candidate: #55)
-Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	15	ProviderErrorPayload.reason and exit(reason:); #55
+Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	1	ProviderErrorPayload.reason, set only by the fork-owned sync failure payload (CLISyncErrorText.swift, #151); #55
 
 # Spend Buckets: per-row cost-scanner observer (#59; upstream candidate: #60). Bucket logic is fork-owned in
 # CostUsageRowObserver.swift, CostUsageSpendBucket.swift, SpendLedger*.swift and PiSessionCostScanner+SpendRows.swift.

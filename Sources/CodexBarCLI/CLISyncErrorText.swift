@@ -26,28 +26,48 @@ extension CodexBarCLI {
         return "\(failure.message) \(hint)"
     }
 
-    /// What `syncFail` prints: the hint is left out when `output` is JSON.
-    static func syncFailMessage(_ error: Error, output: CLIOutputPreferences) -> String {
-        output.usesJSONOutput ? self.syncErrorMessage(error) : self.syncErrorText(error)
+    /// The JSON output for `failure`, without a hint.
+    ///
+    /// `error.reason` is a stable name for the failure (`machine_limit`, `enrollment_expired`, ...), so callers can
+    /// explain it without matching on `message`. It is left out for errors that have none.
+    static func syncFailurePayload(_ failure: MachineSyncFailure) -> ProviderPayload {
+        ProviderPayload(
+            providerID: "cli",
+            account: nil,
+            version: nil,
+            source: "cli",
+            status: nil,
+            usage: nil,
+            credits: nil,
+            antigravityPlanInfo: nil,
+            openaiDashboard: nil,
+            error: ProviderErrorPayload(
+                code: ExitCode.failure.rawValue,
+                message: failure.message,
+                kind: .runtime,
+                reason: failure.reason))
     }
 
     /// Exits with `error`, adding its `reason` to JSON output.
     static func syncFail(_ error: Error, output: CLIOutputPreferences) -> Never {
-        self.exit(
-            code: .failure,
-            message: self.syncFailMessage(error, output: output),
-            output: output,
-            kind: .runtime,
-            reason: self.syncErrorReason(error))
+        self.exitSyncFailure(MachineSyncFailure(error), text: self.syncErrorText(error), output: output)
     }
 
     static func syncFail(_ failure: MachineSyncFailure, output: CLIOutputPreferences) -> Never {
-        self.exit(
-            code: .failure,
-            message: output.usesJSONOutput ? failure.message : self.syncFailureText(failure),
-            output: output,
-            kind: .runtime,
-            reason: failure.reason)
+        self.exitSyncFailure(failure, text: self.syncFailureText(failure), output: output)
+    }
+
+    /// - Parameter text: what text output shows; JSON output shows `syncFailurePayload` instead.
+    private static func exitSyncFailure(
+        _ failure: MachineSyncFailure,
+        text: String,
+        output: CLIOutputPreferences) -> Never
+    {
+        if output.usesJSONOutput {
+            self.printProviderPayloads([self.syncFailurePayload(failure)], output: output)
+            self.exit(code: .failure)
+        }
+        self.exit(code: .failure, message: text, output: output, kind: .runtime)
     }
 
     private static func syncRefusedCommand(_ error: Error) -> String? {
