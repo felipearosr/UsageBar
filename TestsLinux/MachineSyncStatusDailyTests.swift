@@ -180,6 +180,51 @@ struct MachineSyncStatusDailyTests {
     }
 
     @Test
+    func `unpriced Spend has no cost in the totals or the daily breakdown`() throws {
+        var cache = MachineSyncCache(groupID: "g")
+        for id in [Self.laptopID, Self.deskID] {
+            var machine = MachineSyncCache.Machine(lastSeen: Self.now)
+            machine.days = ["2026-09-24": MachineSyncDayBlob(buckets: [
+                Self.bucket(9, "codex", "gpt-5", cost: nil),
+                Self.bucket(10, "codex", "gpt-5", cost: nil),
+            ])]
+            cache.machines[id] = machine
+        }
+        let status = Self.status(cache)
+        let machine = try #require(status.machines.first)
+        let day = try #require(machine.daily.first)
+        for spend in try [
+            status.total.today, status.total.last30Days, machine.today, machine.last30Days, day.spend,
+            #require(machine.models.first).spend, #require(machine.days.first).spend,
+        ] {
+            #expect(spend.costUSD == nil)
+            #expect(spend.costIncomplete)
+        }
+        let total = #"{"costIncomplete":true,"costUSD":null,"requests":12,"totalTokens":540}"#
+        #expect(try Self.json(status.total.today) == total)
+        #expect(try Self.json(day).contains(#""costIncomplete":true"#))
+        #expect(try Self.json(day).contains(#""totalCost":null"#))
+    }
+
+    @Test
+    func `a free bucket is priced at zero and an empty Machine has no cost`() {
+        var cache = MachineSyncCache(groupID: "g")
+        cache.machines[Self.laptopID] = MachineSyncCache.Machine(lastSeen: Self.now)
+        #expect(Self.status(cache).total.today == MachineSyncStatus.Spend())
+        #expect(Self.status(cache).total.today.costUSD == nil)
+
+        cache.machines[Self.laptopID]?.days["2026-09-24"] = MachineSyncDayBlob(buckets: [
+            Self.bucket(9, "codex", "gpt-5", cost: nil),
+            Self.bucket(9, "codex", "free-model", cost: 0),
+        ])
+        let status = Self.status(cache)
+        #expect(status.total.today.costUSD == 0)
+        #expect(status.total.today.costIncomplete)
+        // Priced at zero sorts before unpriced.
+        #expect(status.machines.first?.models.map(\.model) == ["free-model", "gpt-5"])
+    }
+
+    @Test
     func `daily leaves out days outside retention`() throws {
         // 30 days of retention: the oldest kept UTC date is 2026-08-25.
         let status = Self.status(Self.cache(retentionDays: 30))
@@ -199,15 +244,15 @@ struct MachineSyncStatusDailyTests {
         #expect(desk.daily.map(\.date) == ["2026-09-24"])
         let laptop = try #require(status.machines.first { $0.machineId == Self.laptopID })
         // 10:00 UTC on the 23rd is 19:00 on the 23rd; 03:00 UTC on the 24th is 12:00 on the 24th.
-        #expect(laptop.daily.first { $0.date == "2026-09-23" }?.spend.totalCost == nil)
-        #expect(laptop.daily.first { $0.date == "2026-09-24" }?.spend.totalCost == 8.25)
+        #expect(laptop.daily.first { $0.date == "2026-09-23" }?.spend.costUSD == nil)
+        #expect(laptop.daily.first { $0.date == "2026-09-24" }?.spend.costUSD == 8.25)
     }
 
-    /// The `--json` payload of every field but `daily`, captured before `daily` was added.
+    /// The `--json` payload of every field but `daily`. `costUSD` is `null` when nothing was priced.
     private static let existingFields = """
     {"errors":[],"generatedAt":"2026-09-24T12:30:00Z","machines":[{"active":true,"clientVersion":"0.24.0",\
     "coverage":{"from":"2026-06-01","to":"2026-09-24"},"days":[{"date":"2026-09-20","spend":{"costIncomplete":true,\
-    "costUSD":0,"requests":3,"totalTokens":135}},{"date":"2026-09-23","spend":{"costIncomplete":true,"costUSD":1,\
+    "costUSD":null,"requests":3,"totalTokens":135}},{"date":"2026-09-23","spend":{"costIncomplete":true,"costUSD":1,\
     "requests":6,"totalTokens":270}},{"date":"2026-09-24","spend":{"costIncomplete":false,"costUSD":7.25,\
     "requests":9,"totalTokens":405}}],"displayName":"laptop","isThisMachine":true,"lastSeen":\
     "2026-09-24T12:29:00Z","last30Days":{"costIncomplete":true,"costUSD":8.25,"requests":18,"totalTokens":810},\
@@ -222,7 +267,7 @@ struct MachineSyncStatusDailyTests {
     "last30Days":{"costIncomplete":true,"costUSD":0.5,"requests":6,"totalTokens":270},"machineId":\
     "AAAAAAAAAAAAAAAAAAAAAA","models":[{"model":"claude-sonnet-4-5","provider":"claude","spend":\
     {"costIncomplete":false,"costUSD":0.5,"requests":3,"totalTokens":135}},{"model":"gemini-2.5-pro",\
-    "provider":"gemini","spend":{"costIncomplete":true,"costUSD":0,"requests":3,"totalTokens":135}}],\
+    "provider":"gemini","spend":{"costIncomplete":true,"costUSD":null,"requests":3,"totalTokens":135}}],\
     "platform":"macos","retired":false,"today":{"costIncomplete":true,"costUSD":0.5,"requests":6,\
     "totalTokens":270}}],"reportingDay":{"startHour":4,"timeZone":"UTC"},"today":"2026-09-24","total":\
     {"last30Days":{"costIncomplete":true,"costUSD":8.75,"requests":24,"totalTokens":1080},"today":\

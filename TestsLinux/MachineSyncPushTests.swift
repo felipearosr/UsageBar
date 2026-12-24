@@ -142,6 +142,48 @@ struct MachineSyncPushTests {
     }
 
     @Test
+    func `without a server retention, push and status agree on the oldest day`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+        context.server.retentionDays = nil
+        // 400 days before 2026-09-24 is 2025-08-20.
+        context.spend.buckets = [
+            MachineSyncTestContext.bucket(MachineSyncTestContext.utc(2025, 8, 19, 23)),
+            MachineSyncTestContext.bucket(MachineSyncTestContext.utc(2025, 8, 20, 0)),
+            MachineSyncTestContext.bucket(MachineSyncTestContext.utc(2026, 9, 24, 9)),
+        ]
+        try await context.create()
+
+        let outcome = try await context.push()
+
+        #expect(outcome == .pushed(uploaded: ["day-2025-08-20", "day-2026-09-24", "profile"], unchanged: 0))
+        #expect(try await context.status().machines.first?.coverage?.from == "2025-08-20")
+
+        // Another client's older Coverage is cut at the same day, by the reader and by the next push.
+        var state = try #require(try context.store.loadState())
+        #expect(state.retentionDays == nil)
+        state.coverageStart = "2025-01-01"
+        var cache = try #require(try context.store.loadCache())
+        #expect(cache.retentionDays == nil)
+        cache.machines = cache.machines.mapValues { machine in
+            var machine = machine
+            machine.profile?.coverageStart = "2025-01-01"
+            return machine
+        }
+        let status = MachineSyncStatus(
+            cache: cache,
+            thisMachineID: nil,
+            reportingDay: MachineSyncReportingDay(timeZone: "UTC"),
+            now: Self.now)
+        #expect(status.machines.first?.coverage?.from == "2025-08-20")
+        try context.store.saveState(state)
+        var later = context
+        later.now = Self.now.addingTimeInterval(150)
+        _ = try await later.push()
+        #expect(try context.store.loadState()?.coverageStart == "2025-08-20")
+    }
+
+    @Test
     func `coverageStart is clamped to the oldest day still inside retention`() async throws {
         var context = MachineSyncTestContext(now: Self.now)
         defer { context.cleanup() }

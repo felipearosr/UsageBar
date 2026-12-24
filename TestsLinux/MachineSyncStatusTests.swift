@@ -61,7 +61,10 @@ struct MachineSyncStatusTests {
         #expect(laptopRow.active)
         #expect(laptopRow.lastSeen == Self.now)
         #expect(laptopRow.platform == MachineSyncProfile.currentPlatform)
-        #expect(laptopRow.today == MachineSyncStatus.Spend(costUSD: 2, totalTokens: 120, requests: 3))
+        #expect(laptopRow.today.costUSD == 2)
+        #expect(!laptopRow.today.costIncomplete)
+        #expect(laptopRow.today.totalTokens == 120)
+        #expect(laptopRow.today.requests == 3)
         #expect(laptopRow.last30Days.costUSD == 3)
         #expect(laptopRow.models.map(\.model) == ["claude-sonnet-4-5", "gpt-5"])
         #expect(laptopRow.days.map(\.date) == ["2026-09-10", "2026-09-24"])
@@ -278,7 +281,7 @@ struct MachineSyncReportingDayTests {
             reportingDay: reportingDay,
             now: MachineSyncTestContext.utc(2026, 9, 24, 20))
         let machine = try #require(status.machines.first)
-        return Dictionary(uniqueKeysWithValues: machine.days.map { ($0.date, $0.spend.costUSD) })
+        return Dictionary(uniqueKeysWithValues: machine.days.map { ($0.date, $0.spend.costUSD ?? -1) })
     }
 
     @Test

@@ -243,7 +243,7 @@ extension CodexBarCLI {
 
     private static func uploadedDays(_ outcome: MachineSyncPushOutcome?) -> Int {
         guard case let .pushed(uploaded, _) = outcome else { return 0 }
-        return uploaded.count(where: { $0.hasPrefix("day-") })
+        return uploaded.count(where: { MachineSyncDay.utcDate(fromBlobName: $0) != nil })
     }
 
     static func syncEnvironment() -> MachineSyncEnvironment {
@@ -375,7 +375,8 @@ extension CodexBarCLI {
     }
 
     private static func syncCostText(_ spend: MachineSyncStatus.Spend) -> String {
-        let cost = UsageFormatter.currencyString(spend.costUSD, currencyCode: "USD")
+        if spend.costUSD == nil, spend.costIncomplete { return "unpriced" }
+        let cost = UsageFormatter.currencyString(spend.costUSD ?? 0, currencyCode: "USD")
         return spend.costIncomplete ? "\(cost) + unpriced" : cost
     }
 

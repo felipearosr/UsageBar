@@ -174,6 +174,39 @@ struct MachineSyncProtocolVectorTests {
         #expect(String(decoding: opened, as: UTF8.self) == vector.plaintext)
     }
 
+    @Test(arguments: Self.vectors.envelopes.filter { $0.name == MachineSyncBlobName.retired }.map(\.description))
+    func `the retired blob round-trips through its type`(description: String) throws {
+        let vector = try #require(Self.vectors.envelopes.first { $0.description == description })
+        let plaintext = Data(vector.plaintext.utf8)
+        let blob = try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: plaintext)
+        #expect(blob.v == 1)
+        #expect(blob.machines["sLGys7S1tre4ubq7vL2-vw"]?.retiredAt == "2026-09-01T10:00:00Z")
+
+        // The vector's key order is the reference writer's; ours is sorted, so compare both in sorted order.
+        let sorted = try JSONSerialization.data(
+            withJSONObject: JSONSerialization.jsonObject(with: plaintext),
+            options: [.sortedKeys, .withoutEscapingSlashes])
+        let encoded = try MachineSyncJSON.encode(blob)
+        #expect(String(bytes: encoded, encoding: .utf8) == String(bytes: sorted, encoding: .utf8))
+        #expect(try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: encoded) == blob)
+    }
+
+    @Test
+    func `the retired blob keeps large unknown integers exact`() throws {
+        let json = #"{"machines":{},"past53":9007199254740993,"pastInt64":18446744073709551615,"v":1}"#
+        let blob = try JSONDecoder().decode(MachineSyncRetiredBlob.self, from: Data(json.utf8))
+        #expect(try String(bytes: MachineSyncJSON.encode(blob), encoding: .utf8) == json)
+    }
+
+    @Test
+    func `the day name parser inverts the blob name`() {
+        let date = MachineSyncTestContext.utc(2026, 9, 3, 23)
+        #expect(MachineSyncDay.utcDate(fromBlobName: MachineSyncDay.blobName(for: date)) == "2026-09-03")
+        for name in ["profile", "retired", "day-", "day-2026-9-3", "day-2026-09-03x", "2026-09-03", "day-2026/09/03"] {
+            #expect(MachineSyncDay.utcDate(fromBlobName: name) == nil, "\(name)")
+        }
+    }
+
     @Test(arguments: Self.vectors.tamperedEnvelopes.map(\.description))
     func `tampered envelopes fail to open`(description: String) throws {
         let vector = try #require(Self.vectors.tamperedEnvelopes.first { $0.description == description })
