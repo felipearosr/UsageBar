@@ -53,16 +53,16 @@ extension CodexBarCLI {
         print("Your everyday Codex login is not changed.")
         print("")
         // Closing the terminal hangs up the whole foreground group. Survive it until the new home is cleaned up;
-        // `codex login` still gets the default action (a handled signal resets on exec), and writes to the gone
-        // terminal just fail.
-        let restore = CodexAccountAddSignals.surviveHangup()
+        // `codex login` still gets the default action (a handled signal resets on exec). The handlers stay until
+        // this process exits: its own copy of the hangup can still be pending once the login has ended, and the
+        // default action would then replace the exit status below.
+        CodexAccountAddSignals.surviveHangupUntilExit()
         let result: Result<ManagedCodexAccount, Error>
         do {
             result = try await .success(adder.add())
         } catch {
             result = .failure(error)
         }
-        restore()
         switch result {
         case let .success(account):
             print("")
@@ -70,14 +70,27 @@ extension CodexBarCLI {
         case let .failure(error as CodexAccountAddError):
             if case let .loginInterrupted(signal) = error {
                 // 128 + signal, like a shell, so the terminal wrapper reports Ctrl-C as 130 (cancelled).
-                Self.writeStderr("\nFailed: \(error.step)\n")
+                Self.reportAddFailure(error.step)
                 Self.platformExit(128 + signal)
             }
-            Self.exit(code: .failure, message: "\nFailed: \(error.step)", output: output, kind: .runtime)
+            Self.exitAddFailed(error.step, output: output)
         case .failure:
-            Self.exit(code: .failure, message: "\nFailed: couldn't add the account.", output: output, kind: .runtime)
+            Self.exitAddFailed("couldn't add the account.", output: output)
         }
         return true
+    }
+
+    private static func exitAddFailed(_ step: String, output: CLIOutputPreferences) -> Never {
+        if output.usesJSONOutput {
+            Self.exit(code: .failure, message: "\nFailed: \(step)", output: output, kind: .runtime)
+        }
+        Self.reportAddFailure(step)
+        Self.platformExit(ExitCode.failure.rawValue)
+    }
+
+    /// Unlike `writeStderr`, survives a closed terminal: `FileHandle.write(_:)` traps when the write fails (EIO).
+    private static func reportAddFailure(_ step: String) {
+        try? FileHandle.standardError.write(contentsOf: Data("\nFailed: \(step)\n".utf8))
     }
 }
 
@@ -294,20 +307,16 @@ enum CodexLoginProcess {
     }
 }
 
-/// SIGHUP and SIGTERM while `codex-accounts add` runs: a no-op handler (not `SIG_IGN`, which `codex login` would
-/// inherit), so the helper outlives a closed terminal long enough to remove the new home, while `codex login`
-/// gets the default action back on exec and stops. The shared runner (CLIForegroundProcess.swift) handles
-/// SIGINT and SIGQUIT itself.
+/// SIGHUP and SIGTERM from the login until `codex-accounts add` exits: a no-op handler (not `SIG_IGN`, which
+/// `codex login` would inherit), so the helper outlives a closed terminal long enough to remove the new home and
+/// report how it ended, while `codex login` gets the default action back on exec and stops. The shared runner
+/// (CLIForegroundProcess.swift) handles SIGINT and SIGQUIT itself.
 enum CodexAccountAddSignals {
     private static let hangups: [Int32] = [SIGHUP, SIGTERM]
 
-    /// Installs the handlers and returns what restores the previous ones.
-    static func surviveHangup() -> () -> Void {
-        let previous = self.hangups.map { number in (number, signal(number) { _ in }) }
-        return {
-            for (number, handler) in previous {
-                signal(number, handler)
-            }
+    static func surviveHangupUntilExit() {
+        for number in self.hangups {
+            signal(number) { _ in }
         }
     }
 }

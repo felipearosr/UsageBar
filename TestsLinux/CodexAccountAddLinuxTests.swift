@@ -279,14 +279,22 @@ struct CodexAccountAddLinuxTests {
         let codex = try fixture.installCodex(.signInThenWait(email: "hangup@example.com"))
         var environment = try fixture.childEnvironment(dataHome: dataHome)
         environment["CODEX_CLI_PATH"] = codex.path
+        // A real terminal, since writing to a closed one fails and writing to /dev/null never does.
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        try #require(openpty(&primary, &secondary, nil, nil, nil) == 0)
+        // The helper must not hold the terminal's own end open.
+        let window = FileHandle(fileDescriptor: primary, closeOnDealloc: true)
+        let terminal = FileHandle(fileDescriptor: secondary, closeOnDealloc: true)
+        #expect(fcntl(primary, F_SETFD, FD_CLOEXEC) == 0)
 
         let process = Process()
         process.executableURL = binary
         process.arguments = ["codex-accounts", "add"]
         process.environment = environment
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        process.standardInput = terminal
+        process.standardOutput = terminal
+        process.standardError = terminal
         try process.run()
         defer { if process.isRunning { process.terminate() } }
         // Wait until the fake has written auth.json into the new home and is still "signing in".
@@ -299,7 +307,9 @@ struct CodexAccountAddLinuxTests {
         let group = getpgid(process.processIdentifier)
         // Foundation starts the helper in a group of its own; never signal the test runner's.
         try #require(group > 0 && group != getpgrp())
-        // A closed terminal hangs up its whole foreground group: the helper and codex alike.
+        // A closed terminal hangs up its whole foreground group: the helper and codex alike. This one isn't their
+        // controlling terminal, so the signal is sent here.
+        try window.close()
         #expect(kill(-group, SIGHUP) == 0)
         process.waitUntilExit()
 
