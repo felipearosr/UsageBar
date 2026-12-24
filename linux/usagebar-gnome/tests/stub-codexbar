@@ -33,6 +33,11 @@ providerAccountSwitch, and answers POST /accounts/switch in memory after a
 short delay (STUB_CODEXBAR_SWITCH_DELAY seconds, default 1.5); the next
 /usage after a switch takes as long, so both progress phases show. Switching
 back to work fails like a switch result naming the wrong slot.
+STUB_CODEXBAR_CLAUDE_REAUTH=1 (with CLAUDE_SWITCH) starts the active slot, work,
+with another account's login: no usage, claude-swap's error and
+canReauthenticate. POST /accounts/switch with `reauthenticate: true` repairs it
+after the same delay, and is refused (409) for any slot not marked so.
+STUB_CODEXBAR_CLAUDE_REAUTH=sole does the same with work as the only slot.
 STUB_CODEXBAR_CODEX_ACCOUNTS=1 advertises providerAccountRows and answers
 /usage?accounts=all with three Codex Provider Accounts: the everyday login
 (active) and two managed accounts, one of them failing; plain /usage gets the
@@ -92,6 +97,7 @@ SHOWCASE = os.environ.get("STUB_CODEXBAR_SHOWCASE") == "1"
 if SHOWCASE:
     PAIRED = SYNC
     ACCOUNTS = SPARE = CLAUDE_SWAP = CLAUDE_SWITCH = CODEX_ACCOUNTS = True
+CLAUDE_REAUTH = os.environ.get("STUB_CODEXBAR_CLAUDE_REAUTH") if CLAUDE_SWITCH else None
 HEALTH_FAIL_SECS = float(os.environ.get("STUB_CODEXBAR_HEALTH_FAIL_SECS") or 0)
 STARTED = time.monotonic()
 UPSTREAM_BASE = "0.73.0"
@@ -174,9 +180,10 @@ if SPARE:
     OPENROUTER.append({"id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "label": "Spare", "failing": False,
                        "percent": 12})
 ACTIVE = {"id": "0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70"}
-# claude-swap's active slot (STUB_CODEXBAR_CLAUDE_SWITCH), and whether the
+# claude-swap's active slot (STUB_CODEXBAR_CLAUDE_SWITCH), whether that slot
+# holds another account's login (STUB_CODEXBAR_CLAUDE_REAUTH), and whether the
 # next /usage comes after a switch (it then takes SWITCH_DELAY too).
-CLAUDE = {"active": 2, "slow_usage": False}
+CLAUDE = {"active": 2, "foreign": CLAUDE_REAUTH in ("1", "sole"), "slow_usage": False}
 LOCK = threading.Lock()
 
 
@@ -300,8 +307,11 @@ def claude_switch_rows(all_accounts, window):
     # Slot 1's token expired, so it never offers Switch; 2 and 3 do while inactive.
     with LOCK:
         active_slot = CLAUDE["active"]
+        foreign_slot = active_slot if CLAUDE["foreign"] else None
     slots = [(1, "personal@example.com", 88, False), (2, "work@example.com", 31, True),
              (3, "spare@example.com", 9, True)]
+    if CLAUDE_REAUTH == "sole":
+        slots = [slot for slot in slots if slot[0] == 2]
     rows = []
     for slot, email, percent, healthy in slots:
         row = {"provider": "claude", "source": "claude-swap" if healthy else "claude-swap-stale",
@@ -311,13 +321,22 @@ def claude_switch_rows(all_accounts, window):
         if not healthy:
             row["error"] = {"code": 1, "kind": "provider",
                             "message": "Token expired. Switch to this account in claude-swap to refresh it."}
+        if slot == foreign_slot:
+            del row["usage"]
+            row["error"] = {"code": 1, "kind": "provider",
+                            "message": "claude-swap reports the live credential belongs to a different account. "
+                                       "Re-authenticate this account in claude-swap to restore its saved login."}
         if not all_accounts:
             if slot == active_slot:
                 row.pop("account")
                 return [row]
             continue
         row.update({"accountId": f"claude-swap:{slot}", "accountSource": "claude-swap", "accountLabel": email,
-                    "active": slot == active_slot, "updatedAt": row["usage"]["updatedAt"]})
+                    "active": slot == active_slot})
+        if "usage" in row:
+            row["updatedAt"] = row["usage"]["updatedAt"]
+        if slot == foreign_slot:
+            row["canReauthenticate"] = True
         if not healthy:
             row["stale"] = True
         if healthy and slot != active_slot:
@@ -335,6 +354,13 @@ def claude_switch(body):
     target = next((row for row in claude_switch_rows(True, lambda *_: {}) if row["accountId"] == account_id), None)
     if target is None:
         return 404, {"error": "No such account."}
+    if body.get("reauthenticate") is True:
+        if not target.get("canReauthenticate"):
+            return 409, {"error": "This account doesn't need re-authenticating."}
+        time.sleep(SWITCH_DELAY)
+        with LOCK:
+            CLAUDE.update(foreign=False, slow_usage=True)
+        return 200, {"provider": "claude", "accountId": account_id, "switched": False}
     if not target.get("canSwitch"):
         return 409, {"error": "This account can't be switched to."}
     time.sleep(SWITCH_DELAY)
@@ -343,7 +369,8 @@ def claude_switch(body):
         if account_id == "claude-swap:2":
             return 502, {"error": "Account switch failed: claude-swap reported account slot 3 after "
                                   "CodexBar requested slot 2."}
-        CLAUDE["active"] = int(account_id.split(":")[1])
+        # Switching puts the target's own login in place.
+        CLAUDE.update(active=int(account_id.split(":")[1]), foreign=False)
     return 200, {"provider": "claude", "accountId": account_id, "switched": True,
                  "activeAccountId": account_id, "refreshError": None}
 

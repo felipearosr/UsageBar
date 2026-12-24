@@ -194,9 +194,11 @@ struct ClaudeSwapServeRow: Sendable {
             active: snapshot.isActive,
             labelIsDefault: label.isEmpty || Self.isFallbackLabel(baseLabel, row: row),
             disabled: row.isDisabled)
-        // Only an inactive slot is a switch target (the projection's `canActivate` also covers the active slot's
-        // re-authentication, which serve doesn't offer). Expired, missing and unknown credentials never are.
+        // An inactive slot claude-swap can activate is a switch target. The projection's `canActivate` holds for the
+        // active slot only when its live credential belongs to another account (`foreign_credential`), which the same
+        // command repairs. Expired, missing and unknown credentials are neither.
         fields.canSwitch = !snapshot.isActive && snapshot.canActivate
+        fields.canReauthenticate = snapshot.isActive && snapshot.canActivate
         let email = CLIClaudeSwapText.sanitizeLabel(row.email)
         let organization = CLIClaudeSwapText.sanitizeLabel(row.organizationName)
         // The projection's `loginMethod` names the adapter, not a plan. The plan comes from Claude Code's own account
@@ -266,6 +268,7 @@ struct ClaudeSwapServeRow: Sendable {
         fields.stale = true
         // A failed read can't vouch for the slot; the switch route reads the list again anyway.
         fields.canSwitch = false
+        fields.canReauthenticate = false
         let feedStale = ClaudeStatusLineFeed.staleFeedSourceLabel(for: self.payload.source)
         return Self(
             account: ProviderAccount(fields: fields, selector: self.account.selector),
@@ -314,9 +317,15 @@ actor ClaudeSwapServeState {
         return self.rows
     }
 
-    /// The Provider Accounts of the last good read, when a fetch didn't hand serve its own (a timeout).
+    /// The Provider Accounts of the last good read, when a fetch didn't hand serve its own (a timeout). Like the
+    /// stale rows of a failed read, they offer neither a switch nor a re-authentication.
     func accounts(for path: String, now: Date, maxAge: TimeInterval) -> [ProviderAccount] {
-        self.lastGoodRows(for: path, now: now, maxAge: maxAge).map(\.account)
+        self.lastGoodRows(for: path, now: now, maxAge: maxAge).map { row in
+            var fields = row.account.fields
+            fields.canSwitch = false
+            fields.canReauthenticate = false
+            return ProviderAccount(fields: fields, selector: row.account.selector)
+        }
     }
 
     func record(path: String, snapshots: [ProviderAccountUsageSnapshot], rows: [ClaudeSwapServeRow], at now: Date) {

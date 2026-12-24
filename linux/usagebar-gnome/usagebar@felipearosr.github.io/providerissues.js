@@ -35,6 +35,15 @@ export const ISSUE_STATES = {
         tone: 'error',
         summary: name => `${name} has no valid credentials. Sign in to start tracking.`,
     },
+    // claude-swap's active slot: signing in is the wrong fix (authlogin.js),
+    // the account row's Re-authenticate or Switch is the right one.
+    wrong_account: {
+        label: 'Wrong account',
+        group: 'action',
+        tone: 'error',
+        summary: name => `${name} is signed in to a different account. ` +
+            "Restore this one's saved login to resume tracking.",
+    },
     rate_limited: {
         label: 'Rate limited',
         group: 'retrying',
@@ -69,6 +78,8 @@ const EXPIRED_PATTERNS = [
     /\blog ?in again\b/,
     /\bre-?authenticate\b/,
 ];
+
+const WRONG_ACCOUNT_PATTERN = /\bbelongs to a different account\b/;
 
 const RATE_LIMIT_PATTERNS = [
     /\brate[- ]?limit(ed)?\b/,
@@ -112,6 +123,8 @@ export function classifyError(error) {
     // Rate limits first: some rate-limit texts suggest logging in again.
     if (RATE_LIMIT_PATTERNS.some(re => re.test(lower)))
         return 'rate_limited';
+    if (WRONG_ACCOUNT_PATTERN.test(lower))
+        return 'wrong_account';
     if (isAuthError(error))
         return EXPIRED_PATTERNS.some(re => re.test(lower)) ? 'auth_expired' : 'auth_invalid';
     if ((typeof error === 'object' && error?.code === EXIT_TIMEOUT) ||
@@ -211,9 +224,11 @@ export function summarizeIssues(rows, nameOf = id => id) {
     const action = groups.action;
     let headline = null;
     if (action.length === 1) {
-        headline = action[0].state === 'auth_expired'
-            ? `${action[0].name} needs you to sign in again`
-            : `${action[0].name} needs you to sign in`;
+        const {name, state} = action[0];
+        if (state === 'wrong_account')
+            headline = `${name} is signed in to a different account`;
+        else
+            headline = state === 'auth_expired' ? `${name} needs you to sign in again` : `${name} needs you to sign in`;
     } else if (action.length > 1) {
         headline = `${action.length} providers need you to act`;
     } else if (issues.length === 1) {

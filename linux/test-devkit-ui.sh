@@ -15,7 +15,9 @@
 # to then add a Claude account through the install offer and the add helper.
 # Add USAGEBAR_UI_SMOKE_CLAUDE_SWITCH=1 and STUB_CODEXBAR_CLAUDE_SWITCH=1 (with
 # the claude-swap ones) to switch the active Claude account through its
-# progress phases.
+# progress phases, or USAGEBAR_UI_SMOKE_CLAUDE_REAUTH and
+# STUB_CODEXBAR_CLAUDE_REAUTH (both 1 or both sole, with
+# STUB_CODEXBAR_CLAUDE_SWITCH=1) to re-authenticate it instead.
 # USAGEBAR_UI_SMOKE_ICON_SOURCE=1 with STUB_CODEXBAR_ACCOUNTS=3 checks the
 # panel icon source and per-account notifications.
 # USAGEBAR_UI_SMOKE_CODEX_ACCOUNTS=1 with STUB_CODEXBAR_CODEX_ACCOUNTS=1 checks
@@ -252,6 +254,21 @@ if [[ -z ${USAGEBAR_UI_SMOKE_NESTED:-} ]]; then
         USAGEBAR_UI_SMOKE_ACCOUNTS=1 USAGEBAR_UI_SMOKE_CLAUDE_SWAP=1 USAGEBAR_UI_SMOKE_CLAUDE_SWITCH=1 \
         USAGEBAR_HIDE_PROVIDER_ICONS=1 USAGEBAR_UI_SMOKE_NESTED=1 \
         "$0" "$artifact_dir/claude-switch"
+fi
+
+# Re-authenticating the active Claude account (#187): it holds another
+# account's login, and Re-authenticate repairs it without a switch. Once among
+# three claude-swap slots and once as the only one, which has a plain card.
+if [[ -z ${USAGEBAR_UI_SMOKE_NESTED:-} ]]; then
+    for reauth in 1 sole; do
+        printf '\nRe-running the UI smoke to re-authenticate the active Claude account (%s)\n' "$reauth"
+        CODEXBAR_BIN="$repo_dir/linux/usagebar-gnome/tests/stub-codexbar" \
+            STUB_CODEXBAR_ACCOUNTS=1 STUB_CODEXBAR_CLAUDE_SWAP=1 STUB_CODEXBAR_CLAUDE_SWITCH=1 \
+            STUB_CODEXBAR_CLAUDE_REAUTH=$reauth \
+            USAGEBAR_UI_SMOKE_ACCOUNTS=1 USAGEBAR_UI_SMOKE_CLAUDE_SWAP=1 USAGEBAR_UI_SMOKE_CLAUDE_REAUTH=$reauth \
+            USAGEBAR_HIDE_PROVIDER_ICONS=1 USAGEBAR_UI_SMOKE_NESTED=1 \
+            "$0" "$artifact_dir/claude-reauth-$reauth"
+    done
 fi
 
 # A third account with the most headroom: the panel chip follows the icon

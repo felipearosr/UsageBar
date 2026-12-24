@@ -39,6 +39,9 @@ const NON_AUTH_MARKERS = [
     'timed out',
     'not installed',
     'cannot read them back',   // Claude keychain consent, not a login problem
+    // claude-swap's active slot holds another account's login. It has the right one saved, so the row's own
+    // Re-authenticate (accountswitch.js) repairs it; `claude auth login` would not.
+    'belongs to a different account',
 ];
 
 const AUTH_PATTERNS = [

@@ -168,9 +168,12 @@ struct CLIServeClaudeSwapSwitchTests {
         accountId: String,
         provider: String = "claude",
         method: String = "POST",
-        token: String? = actionToken) throws -> CLILocalHTTPRequest
+        token: String? = actionToken,
+        reauthenticate: Bool? = nil) throws -> CLILocalHTTPRequest
     {
-        let json = try JSONSerialization.data(withJSONObject: ["provider": provider, "accountId": accountId])
+        var fields: [String: Any] = ["provider": provider, "accountId": accountId]
+        if let reauthenticate { fields["reauthenticate"] = reauthenticate }
+        let json = try JSONSerialization.data(withJSONObject: fields)
         let body = try #require(String(bytes: json, encoding: .utf8))
         var head = "\(method) /accounts/switch HTTP/1.1\r\nHost: 127.0.0.1\r\n"
         head += "Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n"
@@ -530,6 +533,7 @@ struct CLIServeClaudeSwapSwitchTests {
         let result = await CodexBarCLI.runClaudeSwapSwitch(
             ClaudeSwapSwitchJob(
                 slot: 1,
+                reauthenticate: false,
                 currentSource: {
                     enabled.value ? .success(source) : .failure(.notEnabled)
                 },
@@ -633,6 +637,130 @@ struct CLIServeClaudeSwapSwitchTests {
             return (id, row["canSwitch"] as? Bool ?? false)
         })
         #expect(flags == ["claude-swap:1": true, "claude-swap:2": false, "claude-swap:3": false, "claude-swap:4": true])
+    }
+
+    // MARK: Re-authenticate (#187)
+
+    /// `list(activeSlot:)` with slot `foreign`'s live credential belonging to another account.
+    private static func list(activeSlot: Int, foreign: Int, supportsSwitching: Bool = true) -> String {
+        let capability = supportsSwitching ? "" : "\"supportsAccountSwitching\":false,"
+        return self.list(activeSlot: activeSlot, unavailable: [foreign])
+            .replacingOccurrences(of: "\"unavailable\"", with: "\"foreign_credential\"")
+            .replacingOccurrences(of: "\"accounts\":[", with: "\(capability)\"accounts\":[")
+    }
+
+    private static func reauthenticateFlags(_ rows: [[String: Any]]) -> [String] {
+        rows.filter { $0["canReauthenticate"] as? Bool == true }.compactMap { $0["accountId"] as? String }
+    }
+
+    @Test
+    func `re-authenticate runs exactly the slot command and the rows show the repaired account`() async throws {
+        let cswap = try FakeCSwap()
+        // The repair leaves slot 2 active, now `ok` with its own Quota ("list.2").
+        try cswap.write(Self.list(activeSlot: 2, foreign: 2), "list")
+        let source = Self.source(cswap)
+        let runtime = try Self.runtime()
+        let generation = ClaudeSwapSwitchGeneration()
+
+        let before = try await Self.accountRows(runtime: runtime, source: source, generation: generation)
+        #expect(Self.reauthenticateFlags(before) == ["claude-swap:2"])
+        #expect(before.first { $0["accountId"] as? String == "claude-swap:2" }?["canSwitch"] == nil)
+        #expect(before.first { $0["accountId"] as? String == "claude-swap:2" }?["error"] != nil)
+        let reads = cswap.invocations.count
+
+        let response = try await Self.send(
+            Self.request(accountId: "claude-swap:2", reauthenticate: true),
+            runtime: runtime,
+            source: source,
+            generation: generation)
+        #expect(response.status == .ok)
+        try #expect(Self.object(response)["accountId"] as? String == "claude-swap:2")
+        #expect(Array(cswap.invocations.dropFirst(reads)) ==
+            ["--list --json", "--switch-to 2 --json", "--list --json"])
+
+        let after = try await Self.accountRows(runtime: runtime, source: source, generation: generation)
+        let repaired = try #require(after.first { $0["accountId"] as? String == "claude-swap:2" })
+        #expect(repaired["active"] as? Bool == true)
+        #expect(repaired["error"] == nil)
+        #expect(repaired["usage"] != nil)
+        #expect(Self.reauthenticateFlags(after).isEmpty)
+    }
+
+    @Test
+    func `a slot whose login goes wrong after a good fetch offers Re-authenticate at once`() async throws {
+        let cswap = try FakeCSwap()
+        let source = Self.source(cswap)
+        let later = Flag(false)
+        let runtime = try Self.runtime(cache: CLIServeResponseCache(wallClock: {
+            later.value ? Self.now.addingTimeInterval(120) : Self.now
+        }))
+        let generation = ClaudeSwapSwitchGeneration()
+        let healthy = try await Self.accountRows(runtime: runtime, source: source, generation: generation)
+        #expect(Self.reauthenticateFlags(healthy).isEmpty)
+
+        try cswap.write(Self.list(activeSlot: 2, foreign: 2), "list")
+        // Past the fresh TTL but within the stale one: the healthy row is still serve's last good copy of the slot.
+        // The first answer is the old one while serve fetches again behind it.
+        later.value = true
+        var rows = healthy
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while Self.reauthenticateFlags(rows).isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            rows = try await Self.accountRows(runtime: runtime, source: source, generation: generation)
+        }
+        let active = try #require(rows.first { $0["accountId"] as? String == "claude-swap:2" })
+        #expect(active["canReauthenticate"] as? Bool == true)
+        #expect(active["error"] != nil)
+    }
+
+    @Test
+    func `re-authenticate and switch never stand in for each other`() async throws {
+        let cswap = try FakeCSwap()
+        let runtime = try Self.runtime()
+        func status(_ list: String, _ slot: Int, reauthenticate: Bool, token: String? = Self.actionToken) async throws
+            -> CLIHTTPStatus
+        {
+            try cswap.write(list, "list")
+            return try await Self.send(
+                Self.request(accountId: "claude-swap:\(slot)", token: token, reauthenticate: reauthenticate),
+                runtime: runtime,
+                source: Self.source(cswap)).status
+        }
+        let foreignActive = Self.list(activeSlot: 2, foreign: 2)
+        // A plain switch to the active slot stays refused, whatever its credential.
+        try await #expect(status(foreignActive, 2, reauthenticate: false) == .conflict)
+        // Re-authenticate only takes the active slot, and only with another account's credential.
+        try await #expect(status(foreignActive, 1, reauthenticate: true) == .conflict)
+        try await #expect(status(foreignActive, 9, reauthenticate: true) == .notFound)
+        try await #expect(status(Self.list(activeSlot: 2), 2, reauthenticate: true) == .conflict)
+        // The slot went inactive since the card was drawn: a repair must not switch back to it.
+        let foreignInactive = Self.list(activeSlot: 1, foreign: 2)
+        try await #expect(status(foreignInactive, 2, reauthenticate: true) == .conflict)
+        let unsupported = Self.list(activeSlot: 2, foreign: 2, supportsSwitching: false)
+        try await #expect(status(unsupported, 2, reauthenticate: true) == .conflict)
+        try await #expect(status(foreignActive, 2, reauthenticate: true, token: nil) == .forbidden)
+        #expect(cswap.switchInvocations.isEmpty)
+        // An inactive slot with another account's credential stays an ordinary switch target.
+        try await #expect(status(foreignInactive, 2, reauthenticate: false) == .ok)
+        #expect(cswap.switchInvocations == ["--switch-to 2 --json"])
+    }
+
+    @Test
+    func `rows from a failed read never carry canReauthenticate`() async throws {
+        let cswap = try FakeCSwap()
+        try cswap.write(Self.list(activeSlot: 2, foreign: 2), "list")
+        let source = Self.source(cswap)
+        #expect(await source.fetch().rows.filter(\.account.fields.canReauthenticate).count == 1)
+        try cswap.write("not json", "list")
+        let stale = await source.fetch()
+        #expect(stale.rows.count == 4)
+        let offered = stale.rows.contains(where: \.account.fields.canReauthenticate)
+        #expect(!offered)
+        // A read that timed out tags its error row from the last good accounts instead: no action there either.
+        let accounts = await source.state.accounts(for: source.executablePath, now: Self.now, maxAge: 3600)
+        #expect(accounts.count == 4)
+        let actionable = accounts.contains { $0.fields.canReauthenticate || $0.fields.canSwitch }
+        #expect(!actionable)
     }
 
     @Test

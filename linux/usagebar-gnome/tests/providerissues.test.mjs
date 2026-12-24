@@ -94,3 +94,15 @@ test('formatAge buckets elapsed time', () => {
     assert.equal(formatAge(now - 2 * 3_600_000, now), '2h ago');
     assert.equal(formatAge(now - 3 * 86_400_000, now), '3d ago');
 });
+
+test('another account\'s login in a claude-swap slot needs action, but not a sign-in', () => {
+    const row = {provider: 'claude', error: {code: 1, kind: 'provider',
+        message: 'claude-swap reports the live credential belongs to a different account. ' +
+            'Re-authenticate this account in claude-swap to restore its saved login.'}};
+    const summary = summarizeIssues([row], () => 'Claude');
+    assert.equal(summary.issues[0].state, 'wrong_account');
+    assert.equal(summary.issues[0].login, null);
+    assert.equal(summary.urgent, true);
+    assert.equal(summary.headline, 'Claude is signed in to a different account');
+    assert.equal(summary.fix, null);
+});

@@ -11,6 +11,7 @@ import {
     isBusy,
     isSwitchableId,
     rowSwitchView,
+    soleSwitchAccount,
     startSwitch,
     switchAnswered,
     switchRefreshed,
@@ -49,7 +50,8 @@ const byId = (c, id) => c.accounts.find(account => account.id === id);
 test('only inactive rows serve marked canSwitch offer Switch', () => {
     const c = card();
     const view = id => rowSwitchView(byId(c, id), {provider: 'claude', state: idleSwitch(), capabilities: WITH_SWITCH});
-    assert.deepEqual(view('claude-swap:1'), {button: true, enabled: true, progress: null, error: null});
+    assert.deepEqual(view('claude-swap:1'),
+        {button: true, reauthenticate: false, enabled: true, progress: null, error: null});
     // Active, and an expired credential: no button.
     assert.equal(view('claude-swap:2').button, false);
     assert.equal(view('claude-swap:3').button, false);
@@ -87,9 +89,10 @@ test('a switch goes switching, then refreshing, then idle', () => {
         {provider: 'claude', state, capabilities: WITH_SWITCH});
     const other = () => rowSwitchView(byId(c, 'claude-swap:4'),
         {provider: 'claude', state, capabilities: WITH_SWITCH});
-    assert.deepEqual(target(), {button: true, enabled: false, progress: 'Switching account…', error: null});
+    assert.deepEqual(target(),
+        {button: true, reauthenticate: false, enabled: false, progress: 'Switching account…', error: null});
     // Every Switch on the card waits; the other row shows no progress.
-    assert.deepEqual(other(), {button: true, enabled: false, progress: null, error: null});
+    assert.deepEqual(other(), {button: true, reauthenticate: false, enabled: false, progress: null, error: null});
     // A second switch while one is out is refused.
     assert.equal(startSwitch(state, {provider: 'claude', accountId: 'claude-swap:4'}), null);
 
@@ -100,7 +103,7 @@ test('a switch goes switching, then refreshing, then idle', () => {
 
     state = switchRefreshed(state, seq);
     assert.equal(isBusy(state), false);
-    assert.deepEqual(target(), {button: true, enabled: true, progress: null, error: null});
+    assert.deepEqual(target(), {button: true, reauthenticate: false, enabled: true, progress: null, error: null});
     assert.deepEqual(PHASE_TEXT, {[PHASE_SWITCHING]: 'Switching account…',
         [PHASE_REFRESHING]: 'Refreshing account status…', [PHASE_STILL]: 'Still switching…'});
 });
@@ -113,7 +116,8 @@ test('a timed-out POST shows Still switching… with Switch disabled until a rel
     assert.equal(isBusy(state), true);
     const c = card();
     const view = id => rowSwitchView(byId(c, id), {provider: 'claude', state, capabilities: WITH_SWITCH});
-    assert.deepEqual(view('claude-swap:1'), {button: true, enabled: false, progress: 'Still switching…', error: null});
+    assert.deepEqual(view('claude-swap:1'),
+        {button: true, reauthenticate: false, enabled: false, progress: 'Still switching…', error: null});
     assert.equal(view('claude-swap:4').enabled, false);
     assert.equal(startSwitch(state, {provider: 'claude', accountId: 'claude-swap:4'}), null);
     // A late answer to the timed-out POST changes nothing; the reload ends it.
@@ -152,7 +156,7 @@ test('a configuration change clears the switch, and turning claude-swap back on 
     assert.equal(isBusy(state), false);
     assert.equal(state.error, null);
     const view = rowSwitchView(byId(card(), 'claude-swap:1'), {provider: 'claude', state, capabilities: WITH_SWITCH});
-    assert.deepEqual(view, {button: true, enabled: true, progress: null, error: null});
+    assert.deepEqual(view, {button: true, reauthenticate: false, enabled: true, progress: null, error: null});
 
     // A switch error shown after the switch ended goes too.
     let failed = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:1', config: on});
@@ -234,4 +238,112 @@ test('the render key changes with the phase, the error and the buttons', () => {
     assert.notEqual(switching, refreshing);
     assert.notEqual(idle, switchRenderKey(c, {state: idleSwitch(), capabilities: WITHOUT_SWITCH}));
     assert.equal(switchRenderKey(null), '');
+});
+
+// Slot 2 is active with another account's login; serve marks only that row.
+const FOREIGN = {active: true, canReauthenticate: true, error: {code: 1, kind: 'provider',
+    message: 'claude-swap reports the live credential belongs to a different account.'}};
+
+function foreignRows() {
+    return rows().map(row => row.accountId === 'claude-swap:2' ? {...row, ...FOREIGN} : row);
+}
+
+const foreignCard = () => buildCards(foreignRows(), {accountRows: true}).find(c => c.provider === 'claude');
+
+test('only the active row serve marked canReauthenticate offers Re-authenticate', () => {
+    const c = foreignCard();
+    const view = (account, capabilities = WITH_SWITCH) =>
+        rowSwitchView(account, {provider: 'claude', state: idleSwitch(), capabilities});
+    const active = byId(c, 'claude-swap:2');
+    assert.deepEqual(view(active), {button: true, reauthenticate: true, enabled: true, progress: null, error: null});
+    // The inactive slot next to it still offers Switch.
+    assert.equal(view(byId(c, 'claude-swap:1')).button, true);
+    assert.equal(view(byId(c, 'claude-swap:1')).reauthenticate, false);
+    // An inactive row never offers it, even if serve sent the flag.
+    assert.equal(view({...active, active: false}).button, false);
+    assert.equal(view({...active, active: false}).reauthenticate, false);
+    // Nor does a healthy active row, or one marked canSwitch.
+    assert.equal(view(byId(card(), 'claude-swap:2')).button, false);
+    assert.equal(view({...active, row: {...active.row, canReauthenticate: undefined, canSwitch: true}}).button, false);
+    // Not without the capability, a provider, or a claude-swap id.
+    assert.equal(view(active, WITHOUT_SWITCH).button, false);
+    assert.equal(view(active, WITHOUT_SWITCH).reauthenticate, false);
+    assert.equal(view(active, null).button, false);
+    assert.equal(rowSwitchView(active, {capabilities: WITH_SWITCH}).button, false);
+    assert.equal(view({...active, id: 'token:1'}).button, false);
+});
+
+test('Re-authenticate shares the switch\'s progress and its one-at-a-time rule', () => {
+    const c = foreignCard();
+    const view = (id, state) => rowSwitchView(byId(c, id), {provider: 'claude', state, capabilities: WITH_SWITCH});
+    let state = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:2'});
+    assert.deepEqual(view('claude-swap:2', state),
+        {button: true, reauthenticate: true, enabled: false, progress: 'Switching account…', error: null});
+    assert.equal(view('claude-swap:1', state).enabled, false);
+    assert.equal(startSwitch(state, {provider: 'claude', accountId: 'claude-swap:1'}), null);
+    state = switchAnswered(state, state.seq, {error: 'Account switch failed: x'});
+    assert.equal(view('claude-swap:2', state).progress, 'Refreshing account status…');
+    assert.equal(view('claude-swap:2', state).error, 'Account switch failed: x');
+    // A switch to another slot disables it too, without progress on this row.
+    const other = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:1'});
+    assert.deepEqual(view('claude-swap:2', other),
+        {button: true, reauthenticate: true, enabled: false, progress: null, error: null});
+});
+
+test('a repair error goes once the account is healthy, and stays while it is not', () => {
+    const [row] = foreignRows();
+    let state = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:2', reauthenticate: true});
+    state = switchRefreshed(switchAnswered(state, state.seq, {error: 'Account switch failed: x'}), state.seq);
+    const error = r => rowSwitchView(soleSwitchAccount(r), {provider: 'claude', state, capabilities: WITH_SWITCH}).error;
+    assert.equal(error(row), 'Account switch failed: x');
+    // A failed list read drops the flag but not the row's error.
+    assert.equal(error({...row, canReauthenticate: undefined}), 'Account switch failed: x');
+    assert.equal(error({...row, canReauthenticate: undefined, error: undefined}), null);
+});
+
+test('the request says reauthenticate only when repairing', () => {
+    const target = {provider: 'claude', accountId: 'claude-swap:2'};
+    assert.deepEqual(switchRequest({...target, reauthenticate: true}),
+        {method: 'POST', path: '/accounts/switch', body: {...target, reauthenticate: true}});
+    assert.deepEqual(switchRequest({...target, reauthenticate: false}).body, target);
+    assert.deepEqual(switchRequest(target).body, target);
+});
+
+test('a lone claude-swap slot can offer Re-authenticate on its single-account card', () => {
+    const [row] = foreignRows();
+    const account = soleSwitchAccount(row);
+    assert.deepEqual(account, {id: 'claude-swap:2', active: true, label: 'slot2@example.com', row});
+    assert.equal(rowSwitchView(account, {provider: 'claude', capabilities: WITH_SWITCH}).reauthenticate, true);
+    // The only account is never something to switch to.
+    assert.equal(rowSwitchView(soleSwitchAccount({...row, canReauthenticate: undefined, canSwitch: true}),
+        {provider: 'claude', capabilities: WITH_SWITCH}).button, false);
+    for (const other of [null, undefined, {provider: 'claude'}, {provider: 'openrouter', accountId: 'token:1'}])
+        assert.equal(soleSwitchAccount(other), null);
+    // A stale copy kept after claude-swap went away is no longer active.
+    assert.equal(rowSwitchView(soleSwitchAccount({...row, active: false, stale: true}),
+        {provider: 'claude', capabilities: WITH_SWITCH}).button, false);
+    // Hide Personal Info: the card's row is scrubbed, so the label is too.
+    const [hidden] = buildCards([row], {accountRows: true, hidePersonalInfo: true});
+    assert.equal(hidden.multi, false);
+    assert.equal(soleSwitchAccount(hidden.row).label, hidden.accounts[0].label);
+    assert.notEqual(soleSwitchAccount(hidden.row).label, 'slot2@example.com');
+});
+
+test('the render key covers a lone claude-swap slot', () => {
+    const [row] = foreignRows();
+    const key = (r, state = idleSwitch(), capabilities = WITH_SWITCH) =>
+        switchRenderKey({provider: 'claude', row: r}, {state, capabilities});
+    const idle = key(row);
+    const started = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:2'});
+    const answered = switchAnswered(started, started.seq, {error: 'Account switch failed: x'});
+    const keys = [idle, key(row, started), key(row, answered), key(row, switchRefreshed(answered, started.seq)),
+        key({...row, canReauthenticate: undefined})];
+    assert.equal(new Set(keys).size, keys.length);
+    assert.notEqual(idle, key(row, idleSwitch(), WITHOUT_SWITCH));
+    // The card buildCards makes for it gives the same key.
+    const [single] = buildCards([row], {accountRows: true});
+    assert.equal(switchRenderKey(single, {state: idleSwitch(), capabilities: WITH_SWITCH}), idle);
+    // Any other single-account card has none.
+    assert.equal(key({provider: 'claude'}), '');
+    assert.equal(key({provider: 'claude', accountId: 'token:1'}), '');
 });

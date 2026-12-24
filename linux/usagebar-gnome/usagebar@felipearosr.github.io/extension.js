@@ -148,6 +148,7 @@ import {
     claudeSwapConfigKey,
     idleSwitch,
     rowSwitchView,
+    soleSwitchAccount,
     startSwitch,
     switchAnswered,
     switchConfigChanged,
@@ -4585,6 +4586,7 @@ export default class UsageBarExtension extends Extension {
         // after the OpenRouter card: the Claude card shows the two claude-swap
         // slots, the active one first and the other stale with its error.
         const claudeSwapSmoke = assertions => {
+            const reauth = GLib.getenv('USAGEBAR_UI_SMOKE_CLAUDE_REAUTH');
             try {
                 this._selectedProvider = 'claude';
                 this._render();
@@ -4599,11 +4601,15 @@ export default class UsageBarExtension extends Extension {
                         .filter(actor => actor.style_class === 'usagebar-account-head');
                     const labels = heads.map(head => descendants(head)
                         .filter(actor => actor instanceof St.Label).map(actor => actor.text));
-                    const slots = GLib.getenv('USAGEBAR_UI_SMOKE_CLAUDE_SWITCH') === '1' ? 3 : 2;
+                    // A lone slot is a plain card, without account blocks.
+                    const slots = reauth === 'sole' ? 0
+                        : reauth === '1' || GLib.getenv('USAGEBAR_UI_SMOKE_CLAUDE_SWITCH') === '1' ? 3 : 2;
                     assertions.push(assertion('one block per claude-swap slot', heads.length === slots, {labels}));
-                    assertions.push(assertion('the active slot is marked active, the other stale',
-                        labels[0]?.includes('Active') && !labels[0]?.includes('Stale') &&
-                        labels[1]?.includes('Stale') && !labels[1]?.includes('Active'), {labels}));
+                    if (slots) {
+                        assertions.push(assertion('the active slot is marked active, the other stale',
+                            labels[0]?.includes('Active') && !labels[0]?.includes('Stale') &&
+                            labels[1]?.includes('Stale') && !labels[1]?.includes('Active'), {labels}));
+                    }
                     assertions.push(assertion('one overview row for Claude',
                         this._rows.filter(row => row.provider === 'claude').length === 1,
                         {actual: this._rows.map(row => row.provider)}));
@@ -4614,6 +4620,8 @@ export default class UsageBarExtension extends Extension {
                 capture('accounts-provider-claude.png', () => {
                     if (GLib.getenv('USAGEBAR_UI_SMOKE_CLAUDE_SWITCH') === '1')
                         claudeSwitchSmoke(assertions);
+                    else if (reauth === '1' || reauth === 'sole')
+                        claudeReauthSmoke(assertions);
                     else if (GLib.getenv('USAGEBAR_UI_SMOKE_CLAUDE_SWAP_ADD') === '1')
                         claudeSwapAddSmoke(assertions);
                     else
@@ -4865,6 +4873,78 @@ export default class UsageBarExtension extends Extension {
                             assertions.push(assertion('a failed switch leaves the active account alone',
                                 activeId() === 'claude-swap:3', {actual: activeId()}));
                         }, () => finish(assertions)))))))));
+        };
+
+        // With USAGEBAR_UI_SMOKE_CLAUDE_REAUTH and STUB_CODEXBAR_CLAUDE_REAUTH
+        // both 1 (three slots) or both sole (one, on a plain card), after the
+        // claude-swap card: the active slot holds another account's login, and
+        // Re-authenticate repairs it through both progress phases.
+        const claudeReauthSmoke = assertions => {
+            const hasClass = (actor, name) => String(actor.style_class ?? '').split(/\s+/).includes(name);
+            const box = () => this._indicator._detailBox;
+            // The active slot's own block; a lone slot has the whole card. The
+            // expired slot next to it keeps its error and its Sign in.
+            const slot = () => descendants(box())
+                .find(actor => hasClass(actor, 'usagebar-account-block-active')) ?? box();
+            const buttons = (root, label) => descendants(root)
+                .filter(actor => actor instanceof St.Button && actor.label === label);
+            const names = list => list.map(button => button.accessible_name);
+            const switchButtons = () => descendants(box()).filter(actor => hasClass(actor, 'usagebar-account-switch'));
+            const texts = () => descendants(box()).filter(actor => actor instanceof St.Label).map(actor => actor.text);
+            const issues = () => descendants(slot()).filter(actor => hasClass(actor, 'usagebar-provider-issue'));
+            const switchErrors = () => descendants(box())
+                .filter(actor => hasClass(actor, 'usagebar-account-switch-error')).map(label => label.text);
+            // From serve's rows: a lone slot has no entry in _accountCards.
+            const activeId = () => (this._usageRows ?? [])
+                .find(row => row.provider === 'claude' && row.active)?.accountId ?? null;
+            const progressing = () => texts().some(text =>
+                text === 'Switching account…' || text === 'Refreshing account status…');
+            const idle = () => !this._accountSwitch?.phase && !progressing();
+            const step = (fileName, check, then) => {
+                try {
+                    check();
+                } catch (error) {
+                    finish(assertions, error);
+                    return;
+                }
+                capture(fileName, then);
+            };
+            try {
+                const offered = buttons(box(), 'Re-authenticate');
+                assertions.push(assertion('only the active slot offers Re-authenticate',
+                    offered.length === 1 && buttons(slot(), 'Re-authenticate').length === 1,
+                    {actual: names(offered)}));
+                assertions.push(assertion('the active slot shows its error', issues().length === 1,
+                    {actual: issues().length}));
+                assertions.push(assertion('the wrong login offers no Sign in',
+                    buttons(slot(), 'Sign in').length === 0));
+                offered[0].emit('clicked', 1);
+            } catch (error) {
+                finish(assertions, error);
+                return;
+            }
+            waitFor(() => texts().includes('Switching account…'), () => step('claude-reauth-switching.png', () => {
+                assertions.push(assertion('re-authenticating shows Switching account…',
+                    texts().includes('Switching account…'), {texts: texts()}));
+                assertions.push(assertion('every switch button is disabled meanwhile',
+                    switchButtons().length > 0 && switchButtons().every(button => !button.reactive),
+                    {actual: names(switchButtons())}));
+            }, () => waitFor(() => texts().includes('Refreshing account status…'), () => step(
+                'claude-reauth-refreshing.png', () => {
+                    assertions.push(assertion('re-authenticating then shows Refreshing account status…',
+                        texts().includes('Refreshing account status…'), {texts: texts()}));
+                }, () => waitFor(() => idle() && !buttons(box(), 'Re-authenticate').length, () => step(
+                    'claude-reauthenticated.png', () => {
+                        assertions.push(assertion('no progress is left once re-authenticated', idle(),
+                            {texts: texts()}));
+                        assertions.push(assertion('the same slot is still active',
+                            activeId() === 'claude-swap:2', {actual: activeId()}));
+                        assertions.push(assertion('the repaired slot no longer offers Re-authenticate',
+                            buttons(box(), 'Re-authenticate').length === 0));
+                        assertions.push(assertion('the repaired slot has no error',
+                            issues().length === 0 && switchErrors().length === 0,
+                            {issues: issues().length, switchErrors: switchErrors()}));
+                    }, () => finish(assertions)))))));
         };
 
         // Run with USAGEBAR_UI_SMOKE_LOGOS=1 against a logo pack served
@@ -5916,7 +5996,8 @@ export default class UsageBarExtension extends Extension {
             this._detailPayloadKey(row),
             accountsRenderKey(accountCard),
             this._accountActionsKey(row),
-            switchRenderKey(accountCard, this._switchViewOptions()),
+            // _accountCards has no single-account cards: the row stands in.
+            switchRenderKey(accountCard ?? {provider, row}, this._switchViewOptions()),
             (accountCard?.accounts ?? []).map(account => this._detailPayloadKey(account.row)).join(','),
             this._displayName(provider),
             DISPLAY.absoluteResets,
@@ -8108,6 +8189,10 @@ export default class UsageBarExtension extends Extension {
         if (sole)
             this._addAccountActionButtons(head, row.provider, sole);
         card.add_child(head);
+        // Likewise a lone claude-swap slot's Re-authenticate.
+        const soleSlot = flat && !accountCard?.multi ? soleSwitchAccount(row) : null;
+        if (soleSlot)
+            this._addAccountSwitch(head, card, row.provider, soleSlot);
         const incident = showCost ? this._buildIncidentBanner(row) : null;
         if (incident)
             card.add_child(incident);
@@ -8304,40 +8389,49 @@ export default class UsageBarExtension extends Extension {
             head.add_child(statusBox);
         if (actions && provider)
             this._addAccountActionButtons(head, provider, account);
-        const switching = actions && provider
-            ? rowSwitchView(account, {...this._switchViewOptions(), provider})
-            : {};
-        if (switching.button) {
-            const button = new St.Button({
-                label: 'Switch',
-                style_class: 'usagebar-issue-btn usagebar-account-switch',
-                can_focus: switching.enabled,
-                reactive: switching.enabled,
-                accessible_name: `Switch Claude Code to ${account.label ?? 'this account'}`,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            if (!switching.enabled)
-                button.add_style_pseudo_class('insensitive');
-            button.connect('clicked', () => this._switchAccount(provider, account));
-            head.add_child(button);
-        }
         block.add_child(head);
-        if (switching.progress) {
-            block.add_child(new St.Label({
-                text: switching.progress,
-                style_class: 'usagebar-dim usagebar-account-switch-progress',
-            }));
-        }
-        if (switching.error) {
-            const error = new St.Label({text: switching.error, style_class: 'usagebar-account-switch-error'});
-            error.clutter_text.line_wrap = true;
-            error.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-            block.add_child(error);
-        }
+        if (actions && provider)
+            this._addAccountSwitch(head, block, provider, account);
         this._addRowQuota(block, account.row);
     }
 
     // ----- Switching the active Claude account (accountswitch.js) -----
+
+    // An account's Switch or Re-authenticate button at the end of `head`,
+    // and its progress and error as the next lines of `parent`.
+    _addAccountSwitch(head, parent, provider, account) {
+        const view = rowSwitchView(account, {...this._switchViewOptions(), provider});
+        if (view.button) {
+            const name = account.label ?? 'this account';
+            const button = new St.Button({
+                label: view.reauthenticate ? 'Re-authenticate' : 'Switch',
+                style_class: 'usagebar-issue-btn usagebar-account-switch',
+                can_focus: view.enabled,
+                reactive: view.enabled,
+                accessible_name: view.reauthenticate
+                    ? `Re-authenticate ${name} in Claude Code`
+                    : `Switch Claude Code to ${name}`,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            if (!view.enabled)
+                button.add_style_pseudo_class('insensitive');
+            button.connect('clicked', () =>
+                this._switchAccount(provider, account, {reauthenticate: view.reauthenticate}));
+            head.add_child(button);
+        }
+        if (view.progress) {
+            parent.add_child(new St.Label({
+                text: view.progress,
+                style_class: 'usagebar-dim usagebar-account-switch-progress',
+            }));
+        }
+        if (view.error) {
+            const error = new St.Label({text: view.error, style_class: 'usagebar-account-switch-error'});
+            error.clutter_text.line_wrap = true;
+            error.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+            parent.add_child(error);
+        }
+    }
 
     _switchViewOptions() {
         return {
@@ -8349,10 +8443,11 @@ export default class UsageBarExtension extends Extension {
 
     // Switch: POST /accounts/switch ("Switching account…"), then reload the
     // accounts ("Refreshing account status…"). Only that reload decides
-    // which account is active; a failure stays on the row.
-    _switchAccount(provider, account) {
+    // which account is active; a failure stays on the row. Re-authenticate
+    // is the same with `reauthenticate`, for the active account.
+    _switchAccount(provider, account, {reauthenticate = false} = {}) {
         const state = startSwitch(this._accountSwitch ?? idleSwitch(),
-            {provider, accountId: account.id, config: this._claudeSwapConfigKey()});
+            {provider, accountId: account.id, reauthenticate, config: this._claudeSwapConfigKey()});
         if (!state)
             return;
         const seq = state.seq;
@@ -8392,7 +8487,7 @@ export default class UsageBarExtension extends Extension {
             answered(actionErrorText(new Error('serve not running')));
             return;
         }
-        const request = switchRequest({provider, accountId: account.id});
+        const request = switchRequest({provider, accountId: account.id, reauthenticate});
         this._serve.accountAction(request, {actionToken, timeoutSecs: SWITCH_TIMEOUT_SECS}, (_result, error) => {
             if (error?.timedOut)
                 timedOut();

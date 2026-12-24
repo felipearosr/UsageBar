@@ -172,11 +172,14 @@ extension CodexBarCLI {
         let rows = self.providerAccountRows(output.payload, accountsByProvider: accountsByProvider)
         let json = self.encodeJSON(rows, pretty: false) ?? "[]"
         // A stale row already carries its last good Quota and the error that made it stale. Without a cache key,
-        // serve's last-good merge leaves it as is instead of swapping in an older copy without the error.
+        // serve's last-good merge leaves it as is instead of swapping in an older copy without the error. A row that
+        // offers Re-authenticate goes without one too: an older healthy copy would hide the error and its repair.
         return CLILocalHTTPResponse(
             status: .ok,
             body: Data(json.utf8),
-            usageCacheKeys: rows.map { $0.account?.stale == true ? nil : $0.row.cacheAccountKey })
+            usageCacheKeys: rows.map {
+                $0.account?.stale == true || $0.account?.canReauthenticate == true ? nil : $0.row.cacheAccountKey
+            })
     }
 
     /// Upstream's per-provider fetch, with the token-account selection the selector names.
@@ -482,6 +485,9 @@ struct ProviderAccountRowFields: Equatable, Sendable {
     /// CLIServeClaudeSwapSwitch.swift):
     /// an inactive claude-swap slot whose credential claude-swap can activate. Sent as `canSwitch: true`.
     var canSwitch = false
+    /// The active claude-swap slot's live credential belongs to another account, and the same route with
+    /// `reauthenticate: true` lets claude-swap repair it. Sent as `canReauthenticate: true`.
+    var canReauthenticate = false
 
     /// `<source>:<opaque id>`, stable across refreshes, renames and reorders. Serve also makes it the row's cache
     /// key, so the per-account last-good merge restores each account on its own.
@@ -519,6 +525,7 @@ struct ProviderAccountRowPayload: Encodable {
         case stale
         case disabled
         case canSwitch
+        case canReauthenticate
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -541,6 +548,9 @@ struct ProviderAccountRowPayload: Encodable {
         }
         if account.canSwitch {
             try container.encode(true, forKey: .canSwitch)
+        }
+        if account.canReauthenticate {
+            try container.encode(true, forKey: .canReauthenticate)
         }
     }
 }
