@@ -100,13 +100,36 @@ struct MachineSyncCreateTests {
         defer { context.cleanup() }
 
         await #expect(throws: MachineSyncPairingLinkError.unsupportedScheme) {
-            try await MachineSyncGroupCreator.create(
-                serverURL: "sync.example.com",
-                enrollmentToken: nil,
-                displayName: nil,
-                environment: context.environment)
+            try await context.create(serverURL: "sync.example.com")
         }
         #expect(context.server.requests.isEmpty)
+    }
+
+    @Test
+    func `plain http to a host that isn't loopback needs confirmation`() async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+
+        await #expect(throws: MachineSyncError.cleartextNotConfirmed(host: "10.0.0.5")) {
+            try await context.create(serverURL: "http://10.0.0.5:8787")
+        }
+        #expect(context.server.requests.isEmpty)
+        #expect(try context.store.loadSettings() == nil)
+
+        let created = try await context.create(serverURL: "http://10.0.0.5:8787", allowCleartext: true)
+        #expect(created.link.cleartextWarning)
+        #expect(try context.store.loadSettings()?.pairingLink == created.link.link)
+    }
+
+    @Test(arguments: ["http://127.0.0.1:8787", "http://localhost:8787", "https://10.0.0.5:8787"])
+    func `loopback and https create without confirmation`(_ serverURL: String) async throws {
+        let context = MachineSyncTestContext(now: Self.now)
+        defer { context.cleanup() }
+
+        let created = try await context.create(serverURL: serverURL)
+
+        #expect(!created.link.cleartextWarning)
+        #expect(try context.store.loadSettings()?.pairingLink == created.link.link)
     }
 
     @Test
@@ -126,11 +149,7 @@ struct MachineSyncCreateTests {
         defer { context.cleanup() }
         try context.store.saveSettings(MachineSyncSettings(machineID: "oKGio6SlpqeoqaqrrK2urw", displayName: "desk"))
 
-        let result = try await MachineSyncGroupCreator.create(
-            serverURL: "http://127.0.0.1:8787",
-            enrollmentToken: nil,
-            displayName: nil,
-            environment: context.environment)
+        let result = try await context.create(serverURL: "http://127.0.0.1:8787")
 
         #expect(result.settings.machineID == "oKGio6SlpqeoqaqrrK2urw")
         #expect(result.settings.displayName == "desk")

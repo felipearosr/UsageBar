@@ -11,8 +11,7 @@ public enum MachineSyncEnrollmentLinkError: Error, Equatable, LocalizedError {
         case .unsupportedScheme:
             "Not an Enrollment Link. It starts with codexbar-sync-enroll://."
         case .pairingLink:
-            "This is a Pairing Link, which joins a Sync Group that already exists. "
-                + "Use `codexbar sync pair` to join it, or paste an Enrollment Link to create a new one."
+            "This is a Pairing Link, which joins a Sync Group that already exists."
         case .missingToken:
             "The Enrollment Link has no Enrollment Token after '#'. Copy the whole link again."
         case .invalidToken:

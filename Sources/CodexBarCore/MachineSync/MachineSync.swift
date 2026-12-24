@@ -73,16 +73,20 @@ public struct MachineSyncCreateResult: Sendable {
 public enum MachineSyncGroupCreator {
     /// Generates a Sync Group key on this Machine, registers the group on the server, and saves the Pairing
     /// Link. Nothing touches the network until the server address has been validated.
+    ///
+    /// - Parameter allowCleartext: the user confirmed plain `http://` to a host that isn't loopback (§2).
     public static func create(
         serverURL: String,
         enrollmentToken: String?,
         displayName: String?,
+        allowCleartext: Bool,
         environment: MachineSyncEnvironment) async throws -> MachineSyncCreateResult
     {
         let existing = try environment.store.loadSettings()
         guard existing?.isPaired != true else { throw MachineSyncError.alreadyPaired }
 
         let link = try MachineSyncPairingLink(serverURL: serverURL, rootKey: .generate())
+        if link.cleartextWarning, !allowCleartext { throw MachineSyncError.cleartextNotConfirmed(host: link.host) }
         let keys = link.keys
         let client = MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport)
         let token = enrollmentToken?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -148,12 +152,12 @@ public struct MachineSyncPairResult: Sendable {
 }
 
 public enum MachineSyncPairer {
-    /// Joins the Sync Group in `pairingLink`. The server and the key are checked before anything is saved, and
+    /// Joins the Sync Group in `link`. The server and the key are checked before anything is saved, and
     /// the next push backfills this Machine's Spend (§8.2).
     ///
     /// - Parameter allowCleartext: the user confirmed plain `http://` to a host that isn't loopback (§2).
     public static func pair(
-        pairingLink: String,
+        link: MachineSyncPairingLink,
         displayName: String?,
         allowCleartext: Bool,
         environment: MachineSyncEnvironment) async throws -> MachineSyncPairResult
@@ -161,7 +165,6 @@ public enum MachineSyncPairer {
         let existing = try environment.store.loadSettings()
         guard existing?.isPaired != true else { throw MachineSyncError.alreadyPaired }
 
-        let link = try MachineSyncPairingLink(parsing: pairingLink.trimmingCharacters(in: .whitespacesAndNewlines))
         if link.cleartextWarning, !allowCleartext { throw MachineSyncError.cleartextNotConfirmed(host: link.host) }
         let keys = link.keys
         let client = MachineSyncClient(apiBaseURL: link.apiBaseURL, transport: environment.transport)
