@@ -12,6 +12,7 @@ Lessons from running Ralph on usagebar. See `README.md` for how learnings are sp
 - **Change:** in those tests only, stop racing the real clock. In `SakanaPluginTests` (the tests at lines 21, 60 and 287), `ProviderPluginOptionalPOSTTests` (37, 46) and `ProviderPluginOptionalRequestTests` (100), use the `waitForOptionalDeadline` seam of `ProviderPluginContextOptions`, as `SakanaPluginTests.swift:83` already does, so the collection budget cannot expire before the optional response. In `ProviderPluginTransportTests` (278), make the handler wait until it is cancelled instead of sleeping 5 s. In `WorkBuddyPluginTests` (200), replace the 15 s elapsed-time bound with a check that does not depend on runner load. Check Abacus :133 and Transport :248 for the same cause. The files are upstream's, so send the change upstream or add them to `linux/upstream/hook-allowlist.tsv`.
 - **Verify:** the full `swift test --parallel` Linux suite passes on repeated linux-arm64 and linux-x64 CI runs, and each changed test still passes with a delay added before its optional request or handler starts.
 - **Seen again:** 2026-12-24
+- **Seen again:** 2026-12-24
 
 ### GitHub has no macOS arm64 runner, and the CI gate goes red with no test run (2026-12-23)
 <!-- learning: github-macos-runner-capacity-reds-ci -->
