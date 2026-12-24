@@ -57,7 +57,7 @@ export function isSwitchableId(id) {
 
 // No switch out, nothing to show.
 export function idleSwitch() {
-    return {seq: 0, provider: null, accountId: null, phase: null, error: null, config: null};
+    return {seq: 0, provider: null, accountId: null, reauthenticate: false, phase: null, error: null, config: null};
 }
 
 export function isBusy(state) {
@@ -79,10 +79,11 @@ export function claudeSwapConfigKey(config) {
 // Starts a switch to `accountId`, or null while another one is out. `seq`
 // tells this switch's answers from a later one's; `config` is
 // claudeSwapConfigKey at the start.
-export function startSwitch(state, {provider, accountId, config = null}) {
+export function startSwitch(state, {provider, accountId, reauthenticate = false, config = null}) {
     if (isBusy(state) || !provider || !isSwitchableId(accountId))
         return null;
-    return {seq: (state?.seq ?? 0) + 1, provider, accountId, phase: PHASE_SWITCHING, error: null, config};
+    const seq = (state?.seq ?? 0) + 1;
+    return {seq, provider, accountId, reauthenticate, phase: PHASE_SWITCHING, error: null, config};
 }
 
 // claude-swap's configuration is now `config`. A switch that started under
@@ -126,13 +127,13 @@ export function switchRequest({provider, accountId, reauthenticate = false}) {
 }
 
 // The account behind a single-account card's claude-swap row, in the shape
-// rowSwitchView takes, or null for any other row. A provider's only account is
-// the one its tools use, as in accounts.js. With Hide Personal Info the row,
-// and so the label, is already scrubbed.
+// rowSwitchView takes, or null for any other row. `active` is what serve said:
+// a stale copy (mergeStale in accounts.js) is not active and offers nothing.
+// With Hide Personal Info the row, and so the label, is already scrubbed.
 export function soleSwitchAccount(row) {
     if (!isSwitchableId(row?.accountId))
         return null;
-    return {id: row.accountId, active: true, label: row.accountLabel ?? null, row};
+    return {id: row.accountId, active: row.active === true, label: row.accountLabel ?? null, row};
 }
 
 // What one account row shows: a button (enabled unless a switch is out) that
@@ -147,6 +148,11 @@ export function rowSwitchView(account, {provider = null, state = null, capabilit
     const reauthenticate = supported && active && account.row?.canReauthenticate === true;
     const offered = reauthenticate || (supported && !active && account.row?.canSwitch === true);
     let error = mine && state.error ? state.error : null;
+    // A failed repair has nothing left to say once a reload shows the account
+    // healthy (repaired elsewhere), and a lone slot has no next switch to
+    // clear it.
+    if (error && state.reauthenticate && !isBusy(state) && !reauthenticate && !account.row?.error)
+        error = null;
     if (error && hidePersonalInfo)
         error = redactEmails(error);
     return {

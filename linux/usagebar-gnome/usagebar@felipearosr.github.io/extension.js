@@ -8447,7 +8447,7 @@ export default class UsageBarExtension extends Extension {
     // is the same with `reauthenticate`, for the active account.
     _switchAccount(provider, account, {reauthenticate = false} = {}) {
         const state = startSwitch(this._accountSwitch ?? idleSwitch(),
-            {provider, accountId: account.id, config: this._claudeSwapConfigKey()});
+            {provider, accountId: account.id, reauthenticate, config: this._claudeSwapConfigKey()});
         if (!state)
             return;
         const seq = state.seq;

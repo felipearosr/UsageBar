@@ -53,7 +53,8 @@ enum CLICapability: String, CaseIterable, Encodable, Sendable {
     /// - Since: 1.1.0-rc.4
     case providerAccountAddClaudeSwap
     /// serve's `POST /accounts/switch`: make a claude-swap slot Claude Code's active account
-    /// (CLIServeClaudeSwapSwitch.swift). Rows it can target carry `canSwitch: true`.
+    /// (CLIServeClaudeSwapSwitch.swift), or repair the active slot's login. Rows it can target carry
+    /// `canSwitch: true` or `canReauthenticate: true`.
     /// - Label: Switching Claude accounts
     /// - Since: 1.1.0-rc.4
     case providerAccountSwitch

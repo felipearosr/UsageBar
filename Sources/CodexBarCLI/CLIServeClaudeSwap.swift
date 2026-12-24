@@ -317,9 +317,15 @@ actor ClaudeSwapServeState {
         return self.rows
     }
 
-    /// The Provider Accounts of the last good read, when a fetch didn't hand serve its own (a timeout).
+    /// The Provider Accounts of the last good read, when a fetch didn't hand serve its own (a timeout). Like the
+    /// stale rows of a failed read, they offer neither a switch nor a re-authentication.
     func accounts(for path: String, now: Date, maxAge: TimeInterval) -> [ProviderAccount] {
-        self.lastGoodRows(for: path, now: now, maxAge: maxAge).map(\.account)
+        self.lastGoodRows(for: path, now: now, maxAge: maxAge).map { row in
+            var fields = row.account.fields
+            fields.canSwitch = false
+            fields.canReauthenticate = false
+            return ProviderAccount(fields: fields, selector: row.account.selector)
+        }
     }
 
     func record(path: String, snapshots: [ProviderAccountUsageSnapshot], rows: [ClaudeSwapServeRow], at now: Date) {

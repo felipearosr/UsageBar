@@ -172,11 +172,14 @@ extension CodexBarCLI {
         let rows = self.providerAccountRows(output.payload, accountsByProvider: accountsByProvider)
         let json = self.encodeJSON(rows, pretty: false) ?? "[]"
         // A stale row already carries its last good Quota and the error that made it stale. Without a cache key,
-        // serve's last-good merge leaves it as is instead of swapping in an older copy without the error.
+        // serve's last-good merge leaves it as is instead of swapping in an older copy without the error. A row that
+        // offers Re-authenticate goes without one too: an older healthy copy would hide the error and its repair.
         return CLILocalHTTPResponse(
             status: .ok,
             body: Data(json.utf8),
-            usageCacheKeys: rows.map { $0.account?.stale == true ? nil : $0.row.cacheAccountKey })
+            usageCacheKeys: rows.map {
+                $0.account?.stale == true || $0.account?.canReauthenticate == true ? nil : $0.row.cacheAccountKey
+            })
     }
 
     /// Upstream's per-provider fetch, with the token-account selection the selector names.

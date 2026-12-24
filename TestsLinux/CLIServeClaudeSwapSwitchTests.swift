@@ -687,6 +687,33 @@ struct CLIServeClaudeSwapSwitchTests {
     }
 
     @Test
+    func `a slot whose login goes wrong after a good fetch offers Re-authenticate at once`() async throws {
+        let cswap = try FakeCSwap()
+        let source = Self.source(cswap)
+        let later = Flag(false)
+        let runtime = try Self.runtime(cache: CLIServeResponseCache(wallClock: {
+            later.value ? Self.now.addingTimeInterval(120) : Self.now
+        }))
+        let generation = ClaudeSwapSwitchGeneration()
+        let healthy = try await Self.accountRows(runtime: runtime, source: source, generation: generation)
+        #expect(Self.reauthenticateFlags(healthy).isEmpty)
+
+        try cswap.write(Self.list(activeSlot: 2, foreign: 2), "list")
+        // Past the fresh TTL but within the stale one: the healthy row is still serve's last good copy of the slot.
+        // The first answer is the old one while serve fetches again behind it.
+        later.value = true
+        var rows = healthy
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while Self.reauthenticateFlags(rows).isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            rows = try await Self.accountRows(runtime: runtime, source: source, generation: generation)
+        }
+        let active = try #require(rows.first { $0["accountId"] as? String == "claude-swap:2" })
+        #expect(active["canReauthenticate"] as? Bool == true)
+        #expect(active["error"] != nil)
+    }
+
+    @Test
     func `re-authenticate and switch never stand in for each other`() async throws {
         let cswap = try FakeCSwap()
         let runtime = try Self.runtime()
@@ -729,6 +756,11 @@ struct CLIServeClaudeSwapSwitchTests {
         #expect(stale.rows.count == 4)
         let offered = stale.rows.contains(where: \.account.fields.canReauthenticate)
         #expect(!offered)
+        // A read that timed out tags its error row from the last good accounts instead: no action there either.
+        let accounts = await source.state.accounts(for: source.executablePath, now: Self.now, maxAge: 3600)
+        #expect(accounts.count == 4)
+        let actionable = accounts.contains { $0.fields.canReauthenticate || $0.fields.canSwitch }
+        #expect(!actionable)
     }
 
     @Test

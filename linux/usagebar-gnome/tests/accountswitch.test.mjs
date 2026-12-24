@@ -290,6 +290,17 @@ test('Re-authenticate shares the switch\'s progress and its one-at-a-time rule',
         {button: true, reauthenticate: true, enabled: false, progress: null, error: null});
 });
 
+test('a repair error goes once the account is healthy, and stays while it is not', () => {
+    const [row] = foreignRows();
+    let state = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:2', reauthenticate: true});
+    state = switchRefreshed(switchAnswered(state, state.seq, {error: 'Account switch failed: x'}), state.seq);
+    const error = r => rowSwitchView(soleSwitchAccount(r), {provider: 'claude', state, capabilities: WITH_SWITCH}).error;
+    assert.equal(error(row), 'Account switch failed: x');
+    // A failed list read drops the flag but not the row's error.
+    assert.equal(error({...row, canReauthenticate: undefined}), 'Account switch failed: x');
+    assert.equal(error({...row, canReauthenticate: undefined, error: undefined}), null);
+});
+
 test('the request says reauthenticate only when repairing', () => {
     const target = {provider: 'claude', accountId: 'claude-swap:2'};
     assert.deepEqual(switchRequest({...target, reauthenticate: true}),
@@ -308,6 +319,9 @@ test('a lone claude-swap slot can offer Re-authenticate on its single-account ca
         {provider: 'claude', capabilities: WITH_SWITCH}).button, false);
     for (const other of [null, undefined, {provider: 'claude'}, {provider: 'openrouter', accountId: 'token:1'}])
         assert.equal(soleSwitchAccount(other), null);
+    // A stale copy kept after claude-swap went away is no longer active.
+    assert.equal(rowSwitchView(soleSwitchAccount({...row, active: false, stale: true}),
+        {provider: 'claude', capabilities: WITH_SWITCH}).button, false);
     // Hide Personal Info: the card's row is scrubbed, so the label is too.
     const [hidden] = buildCards([row], {accountRows: true, hidePersonalInfo: true});
     assert.equal(hidden.multi, false);
