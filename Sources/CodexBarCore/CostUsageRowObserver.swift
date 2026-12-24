@@ -16,7 +16,7 @@ struct CostUsageObservedRow: Equatable {
     var costUSD: Double?
     var requests: Int?
     /// How many of `requests` have no price. `nil` for a row that is priced as a whole: none when `costUSD` is set,
-    /// else all of them.
+    /// else all of them, and at least one.
     var unpricedRequests: Int?
     /// Identifies the log entry, so a later read of the same entry can replace this row instead of adding to it.
     /// Codex and Claude: built by their adapters below, unique within one pass and the same on every rescan.

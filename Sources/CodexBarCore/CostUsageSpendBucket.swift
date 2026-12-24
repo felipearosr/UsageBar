@@ -2,9 +2,9 @@ import Foundation
 
 /// One Machine's local-log Spend for one provider and model within one UTC hour.
 ///
-/// Numeric fields are `nil` when the log source doesn't report them, never `0`.
+/// Optional numeric fields are `nil` when the log source doesn't report them, never `0`.
 /// `costUSD` adds up the requests that could be priced and is `nil` when none could; `unpricedRequests` counts the
-/// others.
+/// others and is `0` when there are none.
 public struct CostUsageSpendBucket: Sendable, Equatable {
     /// Start of the UTC hour this bucket covers.
     public let hourStart: Date

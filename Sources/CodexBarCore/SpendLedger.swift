@@ -184,8 +184,8 @@ extension CostUsageSpendBucket {
     fileprivate mutating func absorb(_ other: CostUsageSpendBucket) {
         func sum(_ lhs: Int, _ rhs: Int) -> Int {
             // Counts come from log files, so a nonsense one must not trap.
-            let sum = lhs.addingReportingOverflow(rhs)
-            return sum.overflow ? .max : sum.partialValue
+            let result = lhs.addingReportingOverflow(rhs)
+            return result.overflow ? .max : result.partialValue
         }
         func add(_ lhs: Int?, _ rhs: Int?) -> Int? {
             guard let lhs, let rhs else { return lhs ?? rhs }
