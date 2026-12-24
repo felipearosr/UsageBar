@@ -265,30 +265,65 @@ public enum MachineSyncReader {
 /// Every Machine's Spend as `codexbar sync status` shows it. Encodes to the `status` of `GET /sync/status` and to the
 /// main fields of `sync status --json`.
 public struct MachineSyncStatus: Encodable, Sendable, Equatable {
+    /// Spend summed over Spend Buckets. Encodes without the token split, which only `daily` shows.
     public struct Spend: Encodable, Sendable, Equatable {
-        public var costUSD: Double = 0
-        /// Some buckets had no price, so `costUSD` is a lower bound.
+        /// `nil` when none of the buckets was priced.
+        public var costUSD: Double?
+        /// Some buckets had no price, so `costUSD` is a lower bound (or absent).
         public var costIncomplete = false
+        public var inputTokens = 0
+        public var outputTokens = 0
+        public var cacheReadTokens = 0
+        public var cacheCreationTokens = 0
         public var totalTokens = 0
         public var requests = 0
 
+        enum CodingKeys: String, CodingKey {
+            case costUSD
+            case costIncomplete
+            case totalTokens
+            case requests
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            // Always present: `null` means nothing was priced.
+            try container.encode(self.costUSD, forKey: .costUSD)
+            try container.encode(self.costIncomplete, forKey: .costIncomplete)
+            try container.encode(self.totalTokens, forKey: .totalTokens)
+            try container.encode(self.requests, forKey: .requests)
+        }
+
         public var isEmpty: Bool {
-            self.costUSD == 0 && !self.costIncomplete && self.totalTokens == 0 && self.requests == 0
+            (self.costUSD ?? 0) == 0 && !self.costIncomplete && self.totalTokens == 0 && self.requests == 0
+        }
+
+        /// Sort key that puts unpriced Spend after a priced 0.
+        var costRank: Double {
+            self.costUSD ?? -1
         }
 
         mutating func add(_ bucket: MachineSyncDayBlob.Bucket) {
-            if let cost = bucket.costUSD {
-                self.costUSD += cost
-            } else {
-                self.costIncomplete = true
-            }
-            self.totalTokens += bucket.totalTokens ?? 0
-            self.requests += bucket.requests ?? 0
+            self.add(Spend(
+                costUSD: bucket.costUSD,
+                costIncomplete: bucket.costUSD == nil,
+                inputTokens: bucket.inputTokens ?? 0,
+                outputTokens: bucket.outputTokens ?? 0,
+                cacheReadTokens: bucket.cacheReadTokens ?? 0,
+                cacheCreationTokens: bucket.cacheCreationTokens ?? 0,
+                totalTokens: bucket.totalTokens ?? 0,
+                requests: bucket.requests ?? 0))
         }
 
         mutating func add(_ other: Spend) {
-            self.costUSD += other.costUSD
+            if let cost = other.costUSD {
+                self.costUSD = (self.costUSD ?? 0) + cost
+            }
             self.costIncomplete = self.costIncomplete || other.costIncomplete
+            self.inputTokens += other.inputTokens
+            self.outputTokens += other.outputTokens
+            self.cacheReadTokens += other.cacheReadTokens
+            self.cacheCreationTokens += other.cacheCreationTokens
             self.totalTokens += other.totalTokens
             self.requests += other.requests
         }
@@ -418,7 +453,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
                 last30Days: last30,
                 models: byModel.values
                     .map { ModelSpend(provider: $0.provider, model: $0.model, spend: $0.spend) }
-                    .sorted { ($0.spend.costUSD, $1.provider, $1.model) > ($1.spend.costUSD, $0.provider, $0.model) },
+                    .sorted { ($0.spend.costRank, $1.provider, $1.model) > ($1.spend.costRank, $0.provider, $0.model) },
                 days: window.compactMap { day in byDay[day].map { DaySpend(date: day, spend: $0) } },
                 coverage: Self.coverage(cached, oldestRetained: oldestRetained),
                 daily: daily.entries(in: dailyWindow)))

@@ -208,7 +208,7 @@ final class FakeSyncServer: ProviderHTTPTransport, @unchecked Sendable {
     private var limits: [String: Any] {
         [
             "maxMachines": 10,
-            "retentionDays": self.retentionDays as Any,
+            "retentionDays": self.retentionDays as Any? ?? NSNull(),
             "expiresAt": self.expiresAt as Any? ?? NSNull(),
         ]
     }

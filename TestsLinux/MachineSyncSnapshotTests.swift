@@ -160,7 +160,7 @@ struct MachineSyncSnapshotTests {
         let saved = try #require(try await Self.read(context, refresh: true).status)
         #expect(saved.reportingDay.timeZone == "Pacific/Kiritimati")
         #expect(saved.today == "2026-09-25")
-        #expect(saved.total.today.costUSD == 0)
+        #expect(saved.total.today.costUSD == nil)
         #expect(saved.machines.first?.days.map(\.date) == ["2026-09-24"])
 
         let utc = MachineSyncReportingDay(timeZone: "UTC")

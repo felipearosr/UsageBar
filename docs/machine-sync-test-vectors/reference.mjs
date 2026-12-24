@@ -71,6 +71,24 @@ export function openEnvelope({ encKey, aad, envelope }) {
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
+// MARK: - Retired blob (§5.3)
+
+// Checks the shape a reader needs and returns the whole object, unknown fields included, since a
+// writer has to send those back (§11).
+export function parseRetiredBlob(plaintext) {
+    const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const blob = JSON.parse(plaintext);
+    if (blob?.v !== 1) throw new Error('unsupported retired blob version');
+    if (!isObject(blob.machines)) throw new Error('retired blob has no machines');
+    for (const [machineId, entry] of Object.entries(blob.machines)) {
+        if (!/^[A-Za-z0-9_-]{22}$/.test(machineId)) throw new Error(`invalid machine ID ${machineId}`);
+        if (typeof entry?.retiredAt !== 'string' || Number.isNaN(Date.parse(entry.retiredAt))) {
+            throw new Error(`machine ${machineId} has no valid retiredAt`);
+        }
+    }
+    return blob;
+}
+
 // MARK: - Pairing Link (§2) and Enrollment Link (§2.1)
 
 export class PairingLinkError extends Error {
@@ -250,6 +268,20 @@ const BLOBS = [
         name: 'retired',
         nonce: sequentialBytes(0x40, 12),
         body: { v: 1, machines: { [OTHER_MACHINE_ID]: { retiredAt: '2026-09-01T10:00:00Z' } } },
+    },
+    {
+        description: 'group retired blob with two Machines and unknown fields, which a writer must keep (§11)',
+        machineId: GROUP_MACHINE_ID,
+        name: 'retired',
+        nonce: sequentialBytes(0x60, 12),
+        body: {
+            v: 1,
+            machines: {
+                [MACHINE_ID]: { retiredAt: '2026-09-23T14:05:12Z', futureField: { note: 'kept', count: 3, flag: true } },
+                [OTHER_MACHINE_ID]: { retiredAt: '2026-09-01T10:00:00Z' },
+            },
+            futureList: [1, 2.5, null],
+        },
     },
 ];
 

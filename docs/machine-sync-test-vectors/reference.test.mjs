@@ -12,6 +12,7 @@ import {
     pad,
     parseEnrollmentLink,
     parsePairingLink,
+    parseRetiredBlob,
     PairingLinkError,
     sealEnvelope,
     unpad,
@@ -130,6 +131,30 @@ test('the pairing link scheme is case-insensitive', () => {
 test('the envelope vectors pin a plaintext that is exactly one padding block', () => {
     const { envelopes } = buildVectors();
     assert.ok(envelopes.some((blob) => Buffer.byteLength(blob.plaintext) === 1024));
+});
+
+test('every retired vector is a valid retired blob, and one carries unknown fields', () => {
+    const retired = buildVectors().envelopes.filter((blob) => blob.name === 'retired');
+    assert.ok(retired.length >= 2);
+    const parsed = retired.map((blob) => {
+        assert.equal(blob.machineId, 'group');
+        return parseRetiredBlob(blob.plaintext);
+    });
+    assert.ok(parsed.some((blob) => Object.keys(blob.machines).length > 1 && 'futureList' in blob));
+});
+
+test('a retired blob without the documented shape is rejected', () => {
+    const id = 'sLGys7S1tre4ubq7vL2-vw';
+    for (const body of [
+        { v: 2, machines: {} },
+        { v: 1 },
+        { v: 1, machines: [] },
+        { v: 1, machines: { desk: { retiredAt: '2026-09-01T10:00:00Z' } } },
+        { v: 1, machines: { [id]: {} } },
+        { v: 1, machines: { [id]: { retiredAt: 'yesterday' } } },
+    ]) {
+        assert.throws(() => parseRetiredBlob(JSON.stringify(body)), JSON.stringify(body));
+    }
 });
 
 test('malformed pairing links are rejected with a reason', () => {

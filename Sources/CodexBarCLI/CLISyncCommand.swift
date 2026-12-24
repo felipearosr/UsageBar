@@ -372,7 +372,8 @@ extension CodexBarCLI {
     }
 
     private static func syncCostText(_ spend: MachineSyncStatus.Spend) -> String {
-        let cost = UsageFormatter.currencyString(spend.costUSD, currencyCode: "USD")
+        if spend.costUSD == nil, spend.costIncomplete { return "unpriced" }
+        let cost = UsageFormatter.currencyString(spend.costUSD ?? 0, currencyCode: "USD")
         return spend.costIncomplete ? "\(cost) + unpriced" : cost
     }
 
