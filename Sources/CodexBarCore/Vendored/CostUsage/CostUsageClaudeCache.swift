@@ -401,7 +401,6 @@ extension CostUsageScanner.ClaudeUsageRow {
         case costNanos = "c"
         case costPriced = "priced"
         case isIncomplete = "partial"
-        case omittedFields = "omit"
     }
 }
 
@@ -409,8 +408,7 @@ extension CostUsageScanner.ClaudeUsageRow {
 /// through this JSON I/O boundary; its only persistence authority is `CostUsageStore`.
 enum CostUsageClaudeCacheIO {
     /// Compact row keys; older artifacts rebuild from their source transcripts.
-    /// Version 6 persists `omittedFields`; version 5 artifacts were written without it.
-    private static let schemaVersion = 6
+    private static let schemaVersion = 4
 
     /// Decoded rows may be evicted under memory pressure; eight small persistence identities survive independently.
     /// The scanner still validates source scope and reprices rows.

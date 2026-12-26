@@ -256,8 +256,7 @@ extension CostUsageScanner {
                             output: output,
                             costNanos: costNanos ?? 0,
                             costPriced: costNanos != nil,
-                            isIncomplete: isIncomplete ? true : nil,
-                            omittedFields: Self.claudeOmittedUsageFields(usage))
+                            isIncomplete: isIncomplete ? true : nil)
 
                         // Keep the final cumulative chunk for each response.
                         if let key = Self.claudeCanonicalRowKey(row) {

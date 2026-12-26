@@ -32,6 +32,7 @@ identical to upstream (steipete/CodexBar).
 - Linux development: add a nested-GNOME dashboard smoke test with deterministic fixtures, rendered-control assertions, interaction checks, logs, and a screenshot artifact.
 
 ### Changed
+- Machine Sync: a Claude token count of zero is now left out of synced Spend, as it already was for Pi, whether the log says zero or leaves the field out. Totals and costs are unchanged. The first scan after an upgrade reads the Claude logs again. (#137)
 - `codexbar serve`: Machine Sync and Provider Account requests now follow `--request-timeout` and answer `504` when they pass it, like `/usage` and `/cost`. The work still finishes in the background, and a Machine Sync refresh that takes too long still answers with the last good data. Switching Claude accounts keeps waiting for claude-swap's answer. (#149)
 - Machine Sync: `codexbar sync status` says `unpriced` instead of `$0.00 + unpriced` when none of the Spend was priced. In `--json` and `GET /sync/status`, `costUSD` is `null` instead of `0` when there is no priced Spend, which includes a day or Machine without any Spend; `costIncomplete` tells the two apart. When the Sync Server reports no retention, pushing and reading both go back 400 days. (#141)
 - GNOME extension: `codexbar serve` runs in its own systemd scope, limited to 1.5 GB of memory and 512 MB of swap. Past that it is stopped and the extension starts a fresh one, so a growing serve no longer fills swap. Without a working `systemd-run`, serve starts without a limit, as before.

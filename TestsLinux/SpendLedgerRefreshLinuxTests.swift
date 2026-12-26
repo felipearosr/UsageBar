@@ -114,6 +114,45 @@ struct SpendLedgerRefreshLinuxTests {
     }
 
     @Test
+    func `a claude cache of another version is read from the logs again though the memo still answers`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+        try Self.writeClaudeLog(env)
+        var options = env.scannerOptions()
+        options.claudeCacheContext = .spendLedger
+        _ = try CostUsageScanner.loadDailyReport(
+            provider: .claude,
+            since: Self.at(day: 10),
+            until: Self.at(day: 16),
+            now: Self.at(day: 16),
+            options: options)
+
+        // What an upgrade leaves behind: a cache of another version, and a memo that vouches for that very file.
+        let cacheURL = CostUsageClaudeCacheIO.cacheFileURL(
+            provider: .claude,
+            cacheRoot: env.cacheRoot,
+            reportContext: .spendLedger)
+        let cachePath = cacheURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let memo = CostUsageClaudeReportMemo.shared
+        let entry = try #require(memo.entry(provider: .claude, canonicalCachePath: cachePath))
+        var cache = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any])
+        #expect(cache["version"] != nil)
+        cache["version"] = 99
+        try JSONSerialization.data(withJSONObject: cache).write(to: cacheURL)
+        var key = entry.reportKey
+        key.cacheArtifactStamp = CostUsageClaudeFileStamp.read(at: cacheURL)
+        memo.store(
+            provider: .claude,
+            canonicalCachePath: cachePath,
+            sourceInventory: entry.sourceInventory,
+            reportKey: key,
+            report: entry.report)
+
+        let refreshed = try Self.refreshClaude(env)
+        #expect(refreshed.buckets.map(\.totalTokens) == [185, 186, 187, 188])
+    }
+
+    @Test
     func `deleting a claude log drops its spend`() throws {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }

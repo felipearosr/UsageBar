@@ -260,7 +260,8 @@ struct SpendBucketGoldenLinuxTests {
             Hour(day: 3, 0, Self.opus, Tokens(21, 19, read: 8, write: 13), total: 61, requests: 1, of: [b3]),
             Hour(day: 3, 0, Self.sonnet, Tokens(15, 25, read: 80, write: 5), total: 125, requests: 1, of: [a5]),
             Hour(day: 3, 1, Self.sonnet, Tokens(40, 8, read: nil, write: nil), total: 48, requests: 1, of: [a6]),
-            Hour(day: 3, 2, Self.opus, Tokens(33, 12, read: 0, write: 0), total: 45, requests: 1, of: [a7]),
+            // The log reports 0 cache tokens here; the ledger reads a zero as absent.
+            Hour(day: 3, 2, Self.opus, Tokens(33, 12, read: nil, write: nil), total: 45, requests: 1, of: [a7]),
         ])
     }
 
