@@ -172,6 +172,7 @@ public enum CostUsageScanExecutor {
                 guard state.install(continuation) else { return }
                 queue.async {
                     guard state.begin() else { return }
+                    defer { FreedHeapMemory.returnToSystem() } // UsageBar: after the scan is unwound, cancelled or not
                     state.complete(with: Result {
                         #if DEBUG
                         try CostUsageStoreTestHooks.$current.withValue(storeTestHooks) {
