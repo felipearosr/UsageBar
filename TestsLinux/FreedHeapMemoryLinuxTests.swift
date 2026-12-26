@@ -12,8 +12,10 @@ struct FreedHeapMemoryLinuxTests {
         static let count = 32 * 1024
         static let pinInterval = 1024
 
-        /// Written by the scan job, read after it has ended.
-        private(set) var freed: [UInt] = []
+        /// The share of the freed blocks' pages that still took up memory right after the scan's job.
+        private(set) var residentShareAfterScan = 1.0
+
+        private var freed: [UInt] = []
         private var pins: [UnsafeMutableRawPointer] = []
 
         private func allocateAndFree() {
@@ -31,9 +33,6 @@ struct FreedHeapMemoryLinuxTests {
                 }
             }
         }
-
-        /// The share of the freed blocks' pages that still took up memory right after the scan's job.
-        private(set) var residentShareAfterScan = 1.0
 
         /// Called by the scan job. The measurement is the queue's next job, before other tests can reuse the memory.
         func allocateAndFree(measuringOn queue: DispatchQueue) {

@@ -4,11 +4,12 @@
 Everything lives in a temporary home: no real logs, accounts or credentials are read. Run it without a network
 (for example `podman run --network none`), so the server cannot fetch prices either.
 
-    linux/perf/serve-memory.py --cli .build/release/CodexBarCLI                         # scans that finish
-    linux/perf/serve-memory.py --cli .build/release/CodexBarCLI --request-timeout 0.6   # scans that time out
+    linux/perf/serve-memory.py --cli .build/release/CodexBarCLI                                          # finish
+    linux/perf/serve-memory.py --cli .build/release/CodexBarCLI --request-timeout 1.5 --expect timeout   # time out
 
 A round appends to a few logs, then asks for each provider and window. The windows alternate because a wider one
 makes the Claude scan reread every log. Memory is RssAnon + VmSwap of the server, sampled after the round settles.
+How long a scan takes depends on the machine: pick a --request-timeout that cuts scans off part way.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import os
 import pathlib
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -65,6 +67,7 @@ class Corpus:
         self.now = datetime.now(timezone.utc)
         self.claude, self.codex = [], []
         self.appended = 0
+        self.codex_responses = {}
 
     def session_start(self, number, count):
         # Spread the sessions over the last 80 days, so a short window skips most of them.
@@ -94,15 +97,22 @@ class Corpus:
                 for index in range(1, self.args.lines + 1):
                     out.write(codex_line(index, start + timedelta(seconds=index)))
             self.codex.append(path)
+            self.codex_responses[path] = self.args.lines
 
     def append(self):
         """One more response in a few logs: the amount of data hardly changes, the logs do."""
         moment = datetime.now(timezone.utc)
-        for number in range(self.args.appends):
+        for _ in range(self.args.appends):
             self.appended += 1
-            slot = self.appended % len(self.claude)
-            with self.claude[slot].open("a") as out:
-                out.write(claude_line(slot, self.args.lines + self.appended, moment, "x"))
+            if self.claude:
+                slot = self.appended % len(self.claude)
+                with self.claude[slot].open("a") as out:
+                    out.write(claude_line(slot, self.args.lines + self.appended, moment, "x"))
+            if self.codex:
+                path = self.codex[self.appended % len(self.codex)]
+                self.codex_responses[path] += 1
+                with path.open("a") as out:
+                    out.write(codex_line(self.codex_responses[path], moment))
 
 
 def memory_mb(pid):
@@ -135,10 +145,22 @@ def request(port, path):
     if "timed out" in body:
         return "timeout"
     rows = json.loads(body)
+    rows = rows if isinstance(rows, list) else [rows]
     errors = [row["error"] for row in rows if row.get("error")]
     if errors:
         return f"error: {json.dumps(errors)[:200]}"
-    return "ok" if all(row["totals"]["totalTokens"] for row in rows) else "empty"
+    return "ok" if all(row.get("totals", {}).get("totalTokens") for row in rows) else "empty"
+
+
+def unexpected(rounds, expect):
+    """Why these rounds don't measure what was asked for, or None: flat memory means little if nothing was scanned."""
+    if expect == "ok":
+        bad = [result for results in rounds for result in results if result != "ok"]
+        return f"{len(bad)} requests did not finish, the first: {bad[0]}" if bad else None
+    if any(result not in ("ok", "timeout") for results in rounds for result in results):
+        return "some requests failed instead of timing out"
+    idle = sum("timeout" not in results for results in rounds)
+    return f"{idle} rounds had no timeout; lower --request-timeout" if idle else None
 
 
 def slope(values):
@@ -148,19 +170,35 @@ def slope(values):
     return sum((x - middle) * (y - mean) for x, y in enumerate(values)) / spread if spread else 0.0
 
 
+def stop(server):
+    """Stops the whole process group and waits for it, before its temporary home is deleted."""
+    for sign, patience in ((signal.SIGTERM, 60), (signal.SIGKILL, 10)):
+        deadline = time.monotonic() + patience
+        try:
+            os.killpg(server.pid, sign)
+            while time.monotonic() < deadline:
+                server.poll()
+                os.killpg(server.pid, 0)
+                time.sleep(0.1)
+        except ProcessLookupError:
+            return
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cli", required=True, type=pathlib.Path)
     parser.add_argument("--rounds", type=int, default=50, help="measured rounds, after the warm-up")
     parser.add_argument("--warmup", type=int, default=5)
-    parser.add_argument("--claude-files", type=int, default=400)
-    parser.add_argument("--codex-files", type=int, default=100)
+    parser.add_argument("--claude-files", type=int, default=300)
+    parser.add_argument("--codex-files", type=int, default=60)
     parser.add_argument("--lines", type=int, default=200, help="responses per log")
     parser.add_argument("--line-padding", type=int, default=600, help="bytes of message text per Claude response")
-    parser.add_argument("--appends", type=int, default=3, help="Claude logs that grow each round")
+    parser.add_argument("--appends", type=int, default=3, help="logs of each provider that grow each round")
     parser.add_argument("--request-timeout", type=float, default=120)
+    parser.add_argument("--expect", choices=["ok", "timeout"], default="ok",
+                        help="exit 1 unless every request finishes, or every round has a request that times out")
     parser.add_argument("--providers", default="claude,codex")
-    parser.add_argument("--windows", default="90,1")
+    parser.add_argument("--windows", default="1,90")
     parser.add_argument("--settle", type=float, default=0.2, help="seconds to wait after each round")
     parser.add_argument("--wrap", default="", help="command to start the server under, such as a heap profiler")
     parser.add_argument("--max-growth", type=float,
@@ -181,8 +219,10 @@ def main():
         command = shlex.split(args.wrap) + [
             str(args.cli.resolve()), "serve", "--port", str(port), "--refresh-interval", "0",
             "--request-timeout", str(args.request_timeout)]
-        log = open(home / "serve.log", "w")
-        server = subprocess.Popen(command, env=environment, cwd=directory, stdout=log, stderr=log)
+        # Its own process group, so that stopping it also stops a server under --wrap.
+        with open(home / "serve.log", "w") as log:
+            server = subprocess.Popen(command, env=environment, cwd=directory, stdout=log, stderr=log,
+                                      start_new_session=True)
         try:
             for _ in range(300):
                 if server.poll() is not None:
@@ -195,7 +235,7 @@ def main():
             pid = server_pid(server.pid)
             print(f"corpus {size:.0f} MB, request timeout {args.request_timeout:g} s, "
                   f"start {memory_mb(pid):.0f} MB")
-            samples, outcomes = [], {}
+            samples, rounds, outcomes = [], [], {}
             for number in range(1, args.warmup + args.rounds + 1):
                 corpus.append()
                 results = []
@@ -206,6 +246,7 @@ def main():
                 elapsed = time.monotonic() - started
                 time.sleep(args.settle)
                 samples.append(memory_mb(pid))
+                rounds.append(results)
                 for result in results:
                     outcomes[result] = outcomes.get(result, 0) + 1
                 print(f"round {number:3d}: {samples[-1]:7.1f} MB  {elapsed:5.1f} s  {' '.join(results)}", flush=True)
@@ -214,11 +255,10 @@ def main():
             print(f"outcomes: {json.dumps(outcomes)}")
             print(f"after warm-up: {measured[0]:.1f} MB -> {measured[-1]:.1f} MB, {growth:+.2f} MB per round")
         finally:
-            server.terminate()
-            try:
-                server.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                server.kill()
+            stop(server)
+    problem = unexpected(rounds[args.warmup:], args.expect)
+    if problem:
+        sys.exit(f"not a valid measurement: {problem}")
     if args.max_growth is not None and growth > args.max_growth:
         sys.exit(f"memory grows by {growth:.2f} MB per round, more than {args.max_growth:g}")
 
