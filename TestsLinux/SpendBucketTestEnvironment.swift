@@ -71,17 +71,22 @@ struct SpendBucketTestEnvironment {
         return cells.keys.filter { $0.hourStart >= since && $0.hourStart < until }.sorted().compactMap { key in
             guard let rows = cells[key], let first = rows.first else { return nil }
             let costs = rows.compactMap(\.costUSD)
+            let unpriced = rows.map { row -> Int in
+                if let count = row.unpricedRequests { return count }
+                return row.costUSD == nil ? max(row.requests ?? 1, 1) : 0
+            }
             return CostUsageSpendBucket(
                 hourStart: key.hourStart,
                 provider: first.provider,
                 model: key.model,
-                costUSD: costs.count == rows.count ? costs.reduce(0, +) : nil,
+                costUSD: costs.isEmpty ? nil : costs.reduce(0, +),
                 inputTokens: sum(rows.map(\.inputTokens)),
                 outputTokens: sum(rows.map(\.outputTokens)),
                 cacheReadTokens: sum(rows.map(\.cacheReadTokens)),
                 cacheCreationTokens: sum(rows.map(\.cacheCreationTokens)),
                 totalTokens: sum(rows.map(\.totalTokens)),
-                requests: sum(rows.map(\.requests)))
+                requests: sum(rows.map(\.requests)),
+                unpricedRequests: unpriced.reduce(0, +))
         }
     }
 

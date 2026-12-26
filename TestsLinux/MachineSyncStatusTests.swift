@@ -122,6 +122,56 @@ struct MachineSyncStatusTests {
     }
 
     @Test
+    func `a cache from the previous version is read again in full and shown until then`() async throws {
+        let (laptop, desk) = try await self.twoMachines()
+        defer {
+            laptop.cleanup()
+            desk.cleanup()
+        }
+        var partlyPriced = MachineSyncTestContext.bucket(MachineSyncTestContext.utc(2026, 9, 24, 12), cost: 4)
+        partlyPriced.unpricedRequests = 1
+        desk.spend.buckets.append(partlyPriced)
+        _ = try await desk.push()
+        let deskID = try #require(try desk.store.loadSettings()?.machineID)
+        let current = try await laptop.refresh()
+        func deskCounts(_ cache: MachineSyncCache) -> [Int] {
+            cache.machines[deskID]?.days["2026-09-24"]?.buckets.compactMap(\.unpricedRequests) ?? []
+        }
+        #expect(deskCounts(current.cache) == [1])
+
+        // The previous release cached the same blobs without the count.
+        var former = current.cache
+        former.version = 1
+        var formerDesk = try #require(former.machines[deskID])
+        formerDesk.days = formerDesk.days.mapValues { day in
+            MachineSyncDayBlob(buckets: day.buckets.map { bucket in
+                var bucket = bucket
+                bucket.unpricedRequests = nil
+                return bucket
+            })
+        }
+        former.machines[deskID] = formerDesk
+        try laptop.store.saveCache(former)
+
+        let session = try MachineSyncSession.open(environment: laptop.environment)
+        let saved = try await MachineSyncSnapshot.read(
+            session: session,
+            refresh: false,
+            environment: laptop.environment)
+        #expect(saved.status?.machines.count == 2)
+
+        let upgraded = try await laptop.refresh()
+
+        #expect(upgraded.fetchedBlobs == current.fetchedBlobs)
+        #expect(deskCounts(upgraded.cache) == [1])
+        #expect(try laptop.store.loadCache()?.version == 2)
+        let deskRow = try #require(try await laptop.status().machines.first { $0.machineId == deskID })
+        #expect(deskRow.today.costIncomplete)
+        // From here on only new blobs are read again.
+        #expect(try await laptop.refresh().fetchedBlobs == 0)
+    }
+
+    @Test
     func `a blob that fails to decrypt is skipped and reported, never partly shown`() async throws {
         let (laptop, desk) = try await self.twoMachines()
         defer {

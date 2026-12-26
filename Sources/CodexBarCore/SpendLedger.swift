@@ -161,11 +161,6 @@ extension SpendLedger {
     static func reported(_ count: Int) -> Int? {
         count > 0 ? count : nil
     }
-
-    /// The cost of `requests` requests, known only when every one of them was priced.
-    static func knownCost(_ costUSD: Double, pricedRequests: Int, requests: Int) -> Double? {
-        requests > 0 && pricedRequests == requests ? costUSD : nil
-    }
 }
 
 extension CostUsageSpendBucket {
@@ -181,17 +176,20 @@ extension CostUsageSpendBucket {
             cacheReadTokens: row.cacheReadTokens,
             cacheCreationTokens: row.cacheCreationTokens,
             totalTokens: row.totalTokens,
-            requests: row.requests)
+            requests: row.requests,
+            unpricedRequests: row.unpricedRequests ?? (row.costUSD == nil ? max(1, row.requests ?? 1) : 0))
     }
 
-    /// Adds `other` into `self`. Counts add where either side reports them; cost stays known only
-    /// while both sides are fully priced.
+    /// Adds `other` into `self`. Counts and cost add where either side reports them.
     fileprivate mutating func absorb(_ other: CostUsageSpendBucket) {
+        func sum(_ lhs: Int, _ rhs: Int) -> Int {
+            // Counts come from log files, so a nonsense one must not trap.
+            let result = lhs.addingReportingOverflow(rhs)
+            return result.overflow ? .max : result.partialValue
+        }
         func add(_ lhs: Int?, _ rhs: Int?) -> Int? {
             guard let lhs, let rhs else { return lhs ?? rhs }
-            // Counts come from log files, so a nonsense one must not trap.
-            let sum = lhs.addingReportingOverflow(rhs)
-            return sum.overflow ? .max : sum.partialValue
+            return sum(lhs, rhs)
         }
         self.inputTokens = add(self.inputTokens, other.inputTokens)
         self.outputTokens = add(self.outputTokens, other.outputTokens)
@@ -199,10 +197,11 @@ extension CostUsageSpendBucket {
         self.cacheCreationTokens = add(self.cacheCreationTokens, other.cacheCreationTokens)
         self.totalTokens = add(self.totalTokens, other.totalTokens)
         self.requests = add(self.requests, other.requests)
+        self.unpricedRequests = sum(self.unpricedRequests, other.unpricedRequests)
         self.costUSD = if let lhs = self.costUSD, let rhs = other.costUSD {
             lhs + rhs
         } else {
-            nil
+            self.costUSD ?? other.costUSD
         }
     }
 }
@@ -531,7 +530,8 @@ private final class ProviderSpend {
 
 private struct SpendLedgerFile: Codable {
     /// 2: rows can come from log files.
-    static let currentVersion = 2
+    /// 3: totals add up the priced rows and count the unpriced requests; in version 2 one unpriced row hid the cost.
+    static let currentVersion = 3
 
     struct Cell: Codable {
         /// `nil` when every row is a copy that counts in another cell.
@@ -567,6 +567,7 @@ private struct SpendLedgerAmounts: Codable, Equatable {
         case cacheCreationTokens = "w"
         case totalTokens = "t"
         case requests = "n"
+        case unpricedRequests = "u"
         case logIndex = "f"
     }
 
@@ -578,6 +579,8 @@ private struct SpendLedgerAmounts: Codable, Equatable {
     let cacheCreationTokens: Int?
     let totalTokens: Int?
     let requests: Int?
+    /// `nil` stands for 0, which most rows have, to keep the file small.
+    let unpricedRequests: Int?
     /// In the cache file only: the row's log file, as an index into `SpendLedgerFile.logs`.
     var logIndex: Int?
 
@@ -590,6 +593,7 @@ private struct SpendLedgerAmounts: Codable, Equatable {
         self.cacheCreationTokens = bucket.cacheCreationTokens
         self.totalTokens = bucket.totalTokens
         self.requests = bucket.requests
+        self.unpricedRequests = bucket.unpricedRequests == 0 ? nil : bucket.unpricedRequests
     }
 
     func bucket(provider: UsageProvider, key: CostUsageSpendBucket.Key) -> CostUsageSpendBucket {
@@ -603,6 +607,7 @@ private struct SpendLedgerAmounts: Codable, Equatable {
             cacheReadTokens: self.cacheReadTokens,
             cacheCreationTokens: self.cacheCreationTokens,
             totalTokens: self.totalTokens,
-            requests: self.requests)
+            requests: self.requests,
+            unpricedRequests: self.unpricedRequests ?? 0)
     }
 }

@@ -133,7 +133,8 @@ bytes 13..    ChaCha20-Poly1305 ciphertext || 16-byte tag
 
 - A bucket is one Spend Bucket: one `(hour, provider, model)`. `hour` is 0–23 UTC.
 - `provider` uses the CodexBar provider ID. Only providers whose cost comes from **local session logs** may appear (Codex, Claude, and Pi at the time of writing). Account Billing sources (Claude Admin API, OpenAI API usage, Bedrock, and similar) must never be written.
-- Numeric fields are optional. Omit a field the log didn't report rather than writing `0`. `costUSD` is omitted when pricing for the model is unknown.
+- Numeric fields are optional. Omit a field the log didn't report rather than writing `0`. `costUSD` is the sum over the requests that have a price, and is omitted when none of them has one.
+- `unpricedRequests` (optional) is how many of the bucket's requests have no price, so `costUSD` leaves them out. Writers omit it when it is zero, and readers treat an absent field as zero. A bucket's cost is a lower bound, or unknown, when `unpricedRequests` is above zero or `costUSD` is absent. Clients from before this field omit `costUSD` as soon as one request in the bucket has no price, and ignore the field when they read it.
 - The blob always holds the complete day for that Machine, and a newer write replaces the older one wholesale. Readers never merge two versions of the same blob.
 
 ### 5.3 Group blobs (`machine-id = group`)
@@ -323,7 +324,7 @@ Someone holding the Pairing Link can read and write all of the group's data. The
 [`machine-sync-test-vectors/vectors.json`](machine-sync-test-vectors/vectors.json) pins this document down byte for byte. It holds:
 
 - a fixed root key and the group ID, auth key, auth key hash, and enc key derived from it (§3);
-- sealed envelopes for every blob kind (`profile`, `day-YYYY-MM-DD`, group `retired`) with their nonce, associated data, padded plaintext, and ciphertext (§5). One `retired` vector has two Machines and fields this version doesn't define;
+- sealed envelopes for every blob kind (`profile`, `day-YYYY-MM-DD`, group `retired`) with their nonce, associated data, padded plaintext, and ciphertext (§5). One `day` vector has buckets with `unpricedRequests`, and one `retired` vector has two Machines and fields this version doesn't define;
 - tampered envelopes (wrong Machine ID, day, or group in the associated data, and a flipped ciphertext bit) that must fail to decrypt;
 - valid Pairing Links with their parsed results, and invalid ones with the reason they are rejected (§2);
 - valid Enrollment Links with their parsed results, and invalid ones with the reason they are rejected (§2.1).

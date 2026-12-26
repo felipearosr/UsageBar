@@ -88,7 +88,49 @@ struct ClaudeSpendBucketLinuxTests {
 
         #expect(buckets.count == 1)
         #expect(buckets.first?.costUSD == nil)
+        #expect(buckets.first?.unpricedRequests == 1)
         #expect(buckets.first?.totalTokens == 185)
+    }
+
+    @Test
+    func `an incomplete streaming message leaves the cost of the complete one`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+
+        let start = try SpendBucketTestEnvironment.utc(2025, 12, 20, 14, 0)
+        var incomplete = SpendBucketTestEnvironment.claudeMessage(
+            at: start.addingTimeInterval(60),
+            messageId: "msg_2",
+            output: 0)
+        var message = try #require(incomplete["message"] as? [String: Any])
+        message["stop_reason"] = NSNull()
+        // The scanner takes a message for incomplete only when its usage has no cache fields at all.
+        message["usage"] = ["input_tokens": 100, "output_tokens": 0]
+        incomplete["message"] = message
+        try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [
+            SpendBucketTestEnvironment.claudeMessage(at: start, messageId: "msg_1"),
+            incomplete,
+        ])
+
+        let buckets = try Self.load(
+            env,
+            since: SpendBucketTestEnvironment.utc(2025, 12, 20, 0),
+            until: SpendBucketTestEnvironment.utc(2025, 12, 21, 0))
+
+        #expect(buckets.count == 1)
+        let bucket = try #require(buckets.first)
+        let expectedCost = try #require(CostUsagePricing.claudeCostUSD(
+            model: Self.pricedModel,
+            inputTokens: 100,
+            cacheReadInputTokens: 25,
+            cacheCreationInputTokens: 50,
+            outputTokens: 10,
+            modelsDevCacheRoot: env.cacheRoot))
+        let cost = try #require(bucket.costUSD)
+        #expect(abs(cost - expectedCost) < 0.000001)
+        #expect(bucket.requests == 2)
+        #expect(bucket.unpricedRequests == 1)
+        #expect(bucket.totalTokens == 185)
     }
 
     @Test

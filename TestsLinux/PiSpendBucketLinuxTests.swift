@@ -132,7 +132,49 @@ struct PiSpendBucketLinuxTests {
 
         #expect(buckets.count == 1)
         #expect(buckets.first?.costUSD == nil)
+        #expect(buckets.first?.unpricedRequests == 1)
         #expect(buckets.first?.totalTokens == 110)
+    }
+
+    @Test
+    func `a usage of several requests keeps its known cost and counts the unpriced ones`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+
+        let at = try SpendBucketTestEnvironment.utc(2026, 4, 2, 10, 0)
+        func bucket(priced: Int, requests: Int?) throws -> CostUsageSpendBucket {
+            var rows: [CostUsageObservedRow] = []
+            CostUsageRowObserver { rows.append($0) }.observePi(
+                provider: .claude,
+                model: "claude-sonnet-4-6",
+                timestamp: at,
+                usage: PiPackedUsage(
+                    inputTokens: 10,
+                    totalTokens: 10,
+                    costNanos: Int64(2 * PiSessionCostScanner.costScale),
+                    costSampleCount: priced,
+                    usageSampleCount: requests),
+                entryID: nil)
+            let ledger = SpendLedger(cacheRoot: env.root.appendingPathComponent(UUID().uuidString, isDirectory: true))
+            ledger.record(rows)
+            return try #require(ledger.buckets(provider: .claude, since: at, until: at.addingTimeInterval(3600)).first)
+        }
+
+        let partlyPriced = try bucket(priced: 2, requests: 5)
+        #expect(partlyPriced.costUSD == 2)
+        #expect(partlyPriced.requests == 5)
+        #expect(partlyPriced.unpricedRequests == 3)
+
+        let unpriced = try bucket(priced: 0, requests: 5)
+        #expect(unpriced.costUSD == nil)
+        #expect(unpriced.unpricedRequests == 5)
+
+        // Nonsense counts neither trap nor go below zero.
+        #expect(try bucket(priced: 5, requests: 2).unpricedRequests == 0)
+        #expect(try bucket(priced: .max, requests: .min).unpricedRequests == 0)
+        #expect(try bucket(priced: .min, requests: .max).unpricedRequests == .max)
+        // Without a request count, a usage without cost is still one unpriced request.
+        #expect(try bucket(priced: 0, requests: nil).unpricedRequests == 1)
     }
 
     @Test

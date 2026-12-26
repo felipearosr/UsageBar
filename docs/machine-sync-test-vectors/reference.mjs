@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Reference implementation of the Machine Sync v1 crypto, Pairing Link, and Enrollment Link
-// rules (docs/machine-sync-protocol.md §2, §3, §5.1). It exists to generate vectors.json
+// rules (docs/machine-sync-protocol.md §2, §3, §5). It exists to generate vectors.json
 // and uses only node:crypto, so anyone can rerun it without installing anything.
 //
 //   node docs/machine-sync-test-vectors/reference.mjs          # rewrite vectors.json
@@ -69,6 +69,28 @@ export function openEnvelope({ encKey, aad, envelope }) {
     decipher.setAAD(aad, { plaintextLength: ciphertext.length });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+// MARK: - Day blob (§5.2)
+
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
+// Checks the shape a reader needs and returns the buckets with the cost rule applied:
+// `unpricedRequests` is 0 when absent, and `costIncomplete` says `costUSD` is a lower bound or unknown.
+export function parseDayBlob(plaintext) {
+    const blob = JSON.parse(plaintext);
+    if (blob?.v !== 1) throw new Error('unsupported day blob version');
+    if (!Array.isArray(blob.buckets)) throw new Error('day blob has no buckets');
+    return blob.buckets.map((bucket) => {
+        if (!isCount(bucket?.hour) || bucket.hour > 23) throw new Error('bucket has no valid hour');
+        if (typeof bucket.provider !== 'string' || typeof bucket.model !== 'string') {
+            throw new Error('bucket has no provider or model');
+        }
+        const { costUSD, unpricedRequests = 0 } = bucket;
+        if (costUSD !== undefined && !Number.isFinite(costUSD)) throw new Error('invalid costUSD');
+        if (!isCount(unpricedRequests)) throw new Error('invalid unpricedRequests');
+        return { ...bucket, unpricedRequests, costIncomplete: costUSD === undefined || unpricedRequests > 0 };
+    });
 }
 
 // MARK: - Retired blob (§5.3)
@@ -252,6 +274,29 @@ const BLOBS = [
                 { hour: 13, provider: 'pi', model: 'fictional-model-a', inputTokens: 900, outputTokens: 120, requests: 2 },
                 dayBucket(17, { model: 'claude-opus-4-1', costUSD: 11.5 }),
                 dayBucket(23, { costUSD: 0.04, requests: 1 }),
+            ],
+        },
+    },
+    {
+        description: 'day blob with unpricedRequests: a partly priced bucket, an unpriced one and a fully priced one',
+        machineId: MACHINE_ID,
+        name: 'day-2026-09-21',
+        nonce: sequentialBytes(0x70, 12),
+        body: {
+            v: 1,
+            buckets: [
+                dayBucket(8, { unpricedRequests: 1 }),
+                {
+                    hour: 9,
+                    provider: 'codex',
+                    model: 'fictional-model-a',
+                    inputTokens: 900,
+                    outputTokens: 120,
+                    totalTokens: 1020,
+                    requests: 2,
+                    unpricedRequests: 2,
+                },
+                dayBucket(10),
             ],
         },
     },

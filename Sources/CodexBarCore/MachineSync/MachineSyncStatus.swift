@@ -87,7 +87,10 @@ public struct MachineSyncCache: Codable, Sendable, Equatable {
         }
     }
 
-    public var version: Int = 1
+    /// 2: day blobs keep `unpricedRequests`, which version 1 dropped when it read them.
+    static let currentVersion = 2
+
+    public var version: Int = Self.currentVersion
     public var groupID: String
     public var cursor: String?
     /// When the last `changes` read finished. Surfaces show older data as stale.
@@ -130,8 +133,10 @@ public enum MachineSyncReader {
     {
         let keys = session.keys
 
-        // A missing, unreadable, or other-group cache is rebuilt from scratch.
-        var cache = session.loadCache() ?? MachineSyncCache(groupID: keys.groupIDBase64URL)
+        // A missing, unreadable, or other-group cache is rebuilt from scratch. So is one from another version: its
+        // cursor would skip blobs that version didn't read in full. Until this read succeeds, the saved copy stays.
+        var cache = session.loadCache().flatMap { $0.version == MachineSyncCache.currentVersion ? $0 : nil }
+            ?? MachineSyncCache(groupID: keys.groupIDBase64URL)
 
         var fetched = 0
         var listed: Set<String> = []
@@ -269,7 +274,7 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
     public struct Spend: Encodable, Sendable, Equatable {
         /// `nil` when none of the buckets was priced.
         public var costUSD: Double?
-        /// Some buckets had no price, so `costUSD` is a lower bound (or absent).
+        /// Some requests had no price, so `costUSD` is a lower bound (or absent).
         public var costIncomplete = false
         public var inputTokens = 0
         public var outputTokens = 0
@@ -306,7 +311,8 @@ public struct MachineSyncStatus: Encodable, Sendable, Equatable {
         mutating func add(_ bucket: MachineSyncDayBlob.Bucket) {
             self.add(Spend(
                 costUSD: bucket.costUSD,
-                costIncomplete: bucket.costUSD == nil,
+                // Older releases write no count, only a bucket without a cost.
+                costIncomplete: bucket.costUSD == nil || (bucket.unpricedRequests ?? 0) > 0,
                 inputTokens: bucket.inputTokens ?? 0,
                 outputTokens: bucket.outputTokens ?? 0,
                 cacheReadTokens: bucket.cacheReadTokens ?? 0,

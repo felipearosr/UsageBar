@@ -390,18 +390,42 @@ struct SpendLedgerLinuxTests {
     }
 
     @Test
-    func `one unpriced row hides the cost until a priced copy arrives`() throws {
+    func `an unpriced row leaves the priced cost and is counted until a priced copy arrives`() throws {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
         let ledger = SpendLedger(cacheRoot: env.cacheRoot)
 
         try ledger.record([Self.row("a", at: Self.hour()), Self.row("b", at: Self.hour(), cost: nil)])
-        let unpriced = try #require(try Self.allBuckets(ledger).first)
-        #expect(unpriced.costUSD == nil)
-        #expect(unpriced.requests == 2)
+        for reader in [ledger, SpendLedger(cacheRoot: env.cacheRoot)] {
+            let buckets = try Self.allBuckets(reader)
+            #expect(buckets.map(\.costUSD) == [1])
+            #expect(buckets.map(\.requests) == [2])
+            #expect(buckets.map(\.unpricedRequests) == [1])
+        }
 
         try ledger.record([Self.row("b", at: Self.hour(), cost: 2)])
-        #expect(try Self.allBuckets(ledger).map(\.costUSD) == [3])
+        for reader in [ledger, SpendLedger(cacheRoot: env.cacheRoot)] {
+            let buckets = try Self.allBuckets(reader)
+            #expect(buckets.map(\.costUSD) == [3])
+            #expect(buckets.map(\.requests) == [2])
+            #expect(buckets.map(\.unpricedRequests) == [0])
+        }
+    }
+
+    @Test
+    func `priced and unpriced rows of two recordings both add up`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+        let ledger = SpendLedger(cacheRoot: env.cacheRoot)
+
+        try ledger.record([Self.row("a", at: Self.hour()), Self.row("b", at: Self.hour(), cost: nil)])
+        try ledger.record([Self.row("c", at: Self.hour(), cost: nil), Self.row("d", at: Self.hour(), cost: 2)])
+        for reader in [ledger, SpendLedger(cacheRoot: env.cacheRoot)] {
+            let buckets = try Self.allBuckets(reader)
+            #expect(buckets.map(\.costUSD) == [3])
+            #expect(buckets.map(\.requests) == [4])
+            #expect(buckets.map(\.unpricedRequests) == [2])
+        }
     }
 
     @Test
@@ -470,10 +494,14 @@ struct SpendLedgerLinuxTests {
 
         var otherVersion = valid
         otherVersion["version"] = 999
+        // Version 2 totals followed another cost rule.
+        var formerVersion = valid
+        formerVersion["version"] = 2
         var otherProvider = valid
         otherProvider["provider"] = "claude"
         let unusable = try [
             JSONSerialization.data(withJSONObject: otherVersion),
+            JSONSerialization.data(withJSONObject: formerVersion),
             JSONSerialization.data(withJSONObject: otherProvider),
             Data("{not json".utf8),
         ]
