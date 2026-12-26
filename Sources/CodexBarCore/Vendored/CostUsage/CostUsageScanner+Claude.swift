@@ -748,6 +748,7 @@ extension CostUsageScanner {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let refreshMs = Int64(max(0, options.refreshMinIntervalSeconds) * 1000)
         let windowExpanded = Self.requestedWindowExpandsCache(range: range, cache: cache)
+        let window = Self.claudeScanWindow(range: range, now: now, isExact: reportContext != nil, cache: &cache)
         // Matching bounds alone cannot prove that legacy partial scans retained each file's narrow-window winner.
         let hasWindowScopedBaseline = priorMemo?.certifiesWindow(reportKey: reportKey, cache: cache) == true
         let needsWindowScopedRebuild = reportContext != nil && !hasWindowScopedBaseline
@@ -770,7 +771,7 @@ extension CostUsageScanner {
                 refreshMs == 0 || cache.lastScanUnixMs == 0 || nowMs - cache.lastScanUnixMs > refreshMs))
         let providerFilter = options.claudeLogProviderFilter
         let forceFullScan = options
-            .forceRescan || windowExpanded || scanConfigurationChanged || needsWindowScopedRebuild
+            .forceRescan || window.needsFullScan || scanConfigurationChanged || needsWindowScopedRebuild
         let pricingResolver = CostUsagePricing.ClaudeResolver(now: now, cacheRoot: options.cacheRoot)
 
         if shouldMutateCache {
@@ -792,7 +793,7 @@ extension CostUsageScanner {
             var scanState = ClaudeScanState(
                 cache: cache,
                 sourceFileIDs: artifact.sourceFileIDs,
-                range: range,
+                range: window.range,
                 providerFilter: providerFilter,
                 forceFullScan: forceFullScan,
                 changedPaths: changedPaths,
@@ -818,9 +819,7 @@ extension CostUsageScanner {
         let rows = Self.reconciledClaudeRows(cache: cache)
         if shouldMutateCache {
             Self.rebuildClaudeDays(cache: &cache, rows: rows)
-            Self.pruneDays(cache: &cache, sinceKey: range.scanSinceKey, untilKey: range.scanUntilKey)
-            cache.scanSinceKey = range.scanSinceKey
-            cache.scanUntilKey = range.scanUntilKey
+            window.record(in: &cache)
             // A scan timestamp alone must not replace the complete cache and invalidate its report memo.
             if cache != artifact.usage {
                 cache.lastScanUnixMs = nowMs
@@ -829,7 +828,7 @@ extension CostUsageScanner {
 
         let report = Self.buildClaudeReportFromCache(
             cache: cache,
-            rows: rows,
+            rows: Self.claudeReportRows(rows, cache: cache, range: range, window: window),
             range: range,
             pricingResolver: pricingResolver,
             rowObserver: options.rowObserver)

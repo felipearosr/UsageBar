@@ -79,7 +79,8 @@ struct SpendLedgerRefreshLinuxTests {
         let cachedRows = CostUsageClaudeCacheIO.load(provider: .claude, cacheRoot: env.cacheRoot).usage.files.values
             .reduce(0) { $0 + ($1.claudeRows?.count ?? 0) }
         #expect(cachedRows == 5)
-        #expect(narrow.work.repricedRows == cachedRows)
+        // The cache still covers all five, but the narrow window starts after the first two.
+        #expect(narrow.work.repricedRows == 3)
     }
 
     @Test
