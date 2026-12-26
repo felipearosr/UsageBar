@@ -76,11 +76,13 @@ struct SpendLedgerRefreshLinuxTests {
         // 188 and the new message's 275.
         #expect(narrow.buckets.map(\.totalTokens) == [187, 463])
         #expect(narrow.buckets.map(\.requests) == [1, 2])
-        let cachedRows = CostUsageClaudeCacheIO.load(provider: .claude, cacheRoot: env.cacheRoot).usage.files.values
-            .reduce(0) { $0 + ($1.claudeRows?.count ?? 0) }
-        #expect(cachedRows == 5)
-        // The cache still covers all five, but the narrow window starts after the first two.
-        #expect(narrow.work.repricedRows == 3)
+        // The narrow window's scan starts after the first two of the five messages.
+        let cachedRows = CostUsageClaudeCacheIO.load(
+            provider: .claude,
+            cacheRoot: env.cacheRoot,
+            reportContext: .spendLedger).usage.files.values.reduce(0) { $0 + ($1.claudeRows?.count ?? 0) }
+        #expect(cachedRows == 3)
+        #expect(narrow.work.repricedRows == cachedRows)
     }
 
     @Test
@@ -88,13 +90,15 @@ struct SpendLedgerRefreshLinuxTests {
         let env = try SpendBucketTestEnvironment()
         defer { env.cleanup() }
         try Self.writeClaudeLog(env)
-        // Same window and options as the refresh, so the report memo answers it.
+        // Same window, options and cache as the refresh, so the report memo answers it.
+        var options = env.scannerOptions()
+        options.claudeCacheContext = .spendLedger
         _ = try CostUsageScanner.loadDailyReport(
             provider: .claude,
             since: Self.at(day: 10),
             until: Self.at(day: 16),
             now: Self.at(day: 16),
-            options: env.scannerOptions())
+            options: options)
         let ledgerURL = SpendLedger.cacheFileURL(provider: .claude, cacheRoot: env.cacheRoot)
         #expect(!FileManager.default.fileExists(atPath: ledgerURL.path))
 

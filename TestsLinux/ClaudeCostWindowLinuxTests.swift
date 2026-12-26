@@ -80,8 +80,10 @@ struct ClaudeCostWindowLinuxTests {
 
     // MARK: - Scans
 
+    /// The options of `/cost`, which leaves Vertex AI out of Claude's cost.
     private static func options(_ env: Env, cacheRoot: URL? = nil) -> CostUsageScanner.Options {
         var options = env.scannerOptions(cacheRoot: cacheRoot)
+        options.claudeLogProviderFilter = .excludeVertexAI
         options.calendar = self.calendar
         return options
     }
@@ -148,9 +150,16 @@ struct ClaudeCostWindowLinuxTests {
 
     /// Leaves only what is on disk, as after a restart.
     private static func forgetMemory(_ env: Env) {
-        CostUsageScanner.evictClaudeReportMemoForTesting(provider: .claude, cacheRoot: env.cacheRoot)
-        CostUsageClaudeCacheIO.evictArtifactMemoForTesting(
-            at: CostUsageClaudeCacheIO.cacheFileURL(provider: .claude, cacheRoot: env.cacheRoot))
+        for context in [CostUsageReportContext.regular, .spendLedger] {
+            CostUsageScanner.evictClaudeReportMemoForTesting(
+                provider: .claude,
+                cacheRoot: env.cacheRoot,
+                reportContext: context)
+            CostUsageClaudeCacheIO.evictArtifactMemoForTesting(at: CostUsageClaudeCacheIO.cacheFileURL(
+                provider: .claude,
+                cacheRoot: env.cacheRoot,
+                reportContext: context))
+        }
     }
 
     // MARK: - Short requests
@@ -206,38 +215,86 @@ struct ClaudeCostWindowLinuxTests {
         Self.expectSameAsEmptyCache(wide.report, env, days: 90)
     }
 
-    @Test
-    func `a machine sync refresh between two long reports costs no read`() throws {
-        let env = try Env()
-        defer { env.cleanup() }
-        try Self.writeLogs(env)
-        let first = Self.report(env, days: 90)
-        #expect(first.report.summary?.totalTokens == 4 * 185)
-
-        let since = Self.at(daysAgo: 1, hour: 0)
-        let until = Self.at(daysAgo: -1, hour: 0)
+    /// What a Machine Sync push does: yesterday and today, with the scanner's default provider filter.
+    private static func refreshLedger(
+        _ env: Env,
+        now: Date = Self.now) throws -> (buckets: [CostUsageSpendBucket], work: CostUsageScanner.ClaudeScanWorkMetrics)
+    {
+        let today = self.calendar.startOfDay(for: now)
+        let window = today.addingTimeInterval(-self.day)..<today.addingTimeInterval(self.day)
+        var options = env.scannerOptions()
+        options.calendar = self.calendar
         let ledger = SpendLedger(cacheRoot: env.cacheRoot)
         let recorder = CostUsageScanner.ClaudeScanWorkRecorder()
         try CostUsageScanner.withClaudeScanWorkRecorderForTesting(recorder) {
             try ledger.refresh(
                 provider: .claude,
-                since: since,
-                until: until,
-                now: Self.now,
-                scannerOptions: Self.options(env),
+                since: window.lowerBound,
+                until: window.upperBound,
+                now: now,
+                scannerOptions: options,
                 piOptions: PiSessionCostScanner.Options(
                     piSessionsRoot: env.piSessionsRoot,
                     refreshMinIntervalSeconds: 0))
         }
-        #expect(recorder.snapshot().transcriptParses == 0)
-        let buckets = ledger.buckets(provider: .claude, since: since, until: until)
-        #expect(buckets.map(\.hourStart) == [Self.at(daysAgo: 1), Self.at(daysAgo: 0)])
-        #expect(buckets.map(\.totalTokens) == [185, 185])
+        let buckets = ledger.buckets(provider: .claude, since: window.lowerBound, until: window.upperBound)
+        return (buckets, recorder.snapshot())
+    }
 
-        let second = Self.report(env, days: 90)
-        #expect(second.work.transcriptParses == 0)
-        Self.expectSame(second.report, first.report)
-        Self.expectSameAsEmptyCache(second.report, env, days: 90)
+    @Test(arguments: [false, true])
+    func `machine sync pushes and long reports do not make each other read every log`(newProcessPerScan: Bool) throws {
+        let env = try Env()
+        defer { env.cleanup() }
+        let newest = try Self.writeLogs(env)
+        // A push counts Vertex AI responses and `/cost` does not.
+        try Self.writeLog(env, "d-vertex", [Message(at: Self.at(daysAgo: 0), id: "msg_vrtx_1")])
+        let start = Self.scanRange(days: 90).scanSinceKey
+
+        #expect(Self.report(env, days: 90).work.transcriptParses == 4)
+        let firstPush = try Self.refreshLedger(env)
+        #expect(firstPush.buckets.map(\.totalTokens) == [185, 2 * 185])
+
+        var total = 4 * 185
+        for elapsed in 0...2 {
+            let now = Self.later(elapsed)
+            try Self.append(
+                Message(at: Self.at(daysAgo: -elapsed, hour: 11), id: "msg_appended_\(elapsed)"),
+                to: newest)
+            total += 185
+
+            if newProcessPerScan { Self.forgetMemory(env) }
+            let push = try Self.refreshLedger(env, now: now)
+            #expect(push.work.transcriptParses == 1, "push \(elapsed) days later")
+            #expect(push.work.incrementalTranscriptParses == 1)
+
+            if newProcessPerScan { Self.forgetMemory(env) }
+            let report = Self.report(env, days: 90, now: now)
+            #expect(report.work.transcriptParses == 1, "report \(elapsed) days later")
+            #expect(report.work.incrementalTranscriptParses == 1)
+            #expect(report.report.summary?.totalTokens == total)
+            Self.expectSameAsEmptyCache(report.report, env, days: 90, now: now)
+        }
+        #expect(try #require(Self.cache(env).scanSinceKey) > start)
+        let ledgerCache = CostUsageClaudeCacheIO.load(
+            provider: .claude,
+            cacheRoot: env.cacheRoot,
+            reportContext: .spendLedger).usage
+        #expect(ledgerCache.scanSinceKey == "2026-06-15")
+    }
+
+    @Test
+    func `a log whose read got nowhere is read again by the next scan`() throws {
+        let env = try Env()
+        defer { env.cleanup() }
+        try Self.writeLogs(env)
+        let stuck = env.claudeProjectsRoot.appendingPathComponent("project-a/d-stuck.jsonl")
+        try Data(#"{"type":"assistant""#.utf8).write(to: stuck)
+        try Self.setModified(stuck, Self.at(daysAgo: 1))
+        #expect(Self.report(env, days: 90).work.transcriptParses == 4)
+
+        let next = Self.report(env, days: 90, now: Self.later(1))
+        #expect(next.work.transcriptParses == 1)
+        #expect(next.report.summary?.totalTokens == 4 * 185)
     }
 
     @Test

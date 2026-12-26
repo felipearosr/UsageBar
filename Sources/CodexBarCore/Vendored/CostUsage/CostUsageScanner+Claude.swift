@@ -659,7 +659,7 @@ extension CostUsageScanner {
         let rows = startOffset > 0 ? Self.mergeClaudeRows(existing: cached?.claudeRows ?? [], delta: parsed.rows)
             : parsed.rows
         let usage = CostUsageFileUsage(
-            mtimeUnixMs: stamp.mtimeUnixMs,
+            mtimeUnixMs: Self.claudeCachedModificationTime(stamp, parsed: parsed, startOffset: startOffset),
             size: stamp.size,
             days: [:],
             parsedBytes: parsed.parsedBytes,
@@ -710,7 +710,7 @@ extension CostUsageScanner {
         let inventory = try Self.inventoryClaudeRoots(roots, checkCancellation: checkCancellation)
         try checkCancellation?()
 
-        let cacheContext = reportContext ?? .regular
+        let cacheContext = reportContext ?? options.claudeCacheContext
         let cacheURL = CostUsageClaudeCacheIO.cacheFileURL(
             provider: provider,
             cacheRoot: options.cacheRoot,
@@ -748,7 +748,8 @@ extension CostUsageScanner {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let refreshMs = Int64(max(0, options.refreshMinIntervalSeconds) * 1000)
         let windowExpanded = Self.requestedWindowExpandsCache(range: range, cache: cache)
-        let window = Self.claudeScanWindow(range: range, now: now, isExact: reportContext != nil, cache: &cache)
+        let window = Self.prepareClaudeScanWindow(
+            range: range, now: now, scope: .init(reportContext, options: options), cache: &cache)
         // Matching bounds alone cannot prove that legacy partial scans retained each file's narrow-window winner.
         let hasWindowScopedBaseline = priorMemo?.certifiesWindow(reportKey: reportKey, cache: cache) == true
         let needsWindowScopedRebuild = reportContext != nil && !hasWindowScopedBaseline
@@ -863,7 +864,8 @@ extension CostUsageScanner {
                 sourceInventory: sourceInventory,
                 reportKey: reportKey,
                 report: report,
-                hasWindowScopedRows: hasWindowScopedBaseline || (shouldMutateCache && forceFullScan))
+                hasWindowScopedRows: hasWindowScopedBaseline ||
+                    (shouldMutateCache && forceFullScan && window.isRequestOnly))
         }
         return report
     }
