@@ -245,6 +245,9 @@ download as its last pass, clicking Not now and then Download.
   memory files when serve is stuck at that limit: almost no file cache left and
   constant refaults for two minutes. Tested in `tests/servememory.test.mjs`.
   `servememoryfs.js` reads the files.
+- `usagebar@felipearosr.github.io/costschedule.js`: when to ask serve for a
+  provider's cost again: every 2 minutes, or after timeouts in a row 4, 8, then
+  10 minutes later, one such provider at a time. Tested in `tests/costschedule.test.mjs`.
 - `usagebar@felipearosr.github.io/serveclient.js`: the only module that
   builds serve URLs: one method per route, request sharing (`inflight.js`)
   and typed errors, over an injected transport. Tested in

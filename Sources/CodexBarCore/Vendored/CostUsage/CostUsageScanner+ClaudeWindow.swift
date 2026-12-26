@@ -147,7 +147,7 @@ extension CostUsageScanner {
         return max(start, CostUsageDayRange(since: longest, until: today, calendar: calendar).scanSinceKey)
     }
 
-    private static func claudeRows(_ rows: [ClaudeUsageRow], in range: CostUsageDayRange) -> [ClaudeUsageRow] {
+    static func claudeRows(_ rows: [ClaudeUsageRow], in range: CostUsageDayRange) -> [ClaudeUsageRow] {
         rows.filter {
             CostUsageDayRange.isInRange(dayKey: $0.dayKey, since: range.scanSinceKey, until: range.scanUntilKey)
         }
