@@ -4,7 +4,9 @@ import {spawnSync} from 'node:child_process';
 import {chmodSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {SERVE_MEMORY_MAX, SERVE_SWAP_MAX, limitedArgv} from '../usagebar@felipearosr.github.io/servelimit.js';
+import {
+    SERVE_CPU_WEIGHT, SERVE_MEMORY_MAX, SERVE_SLICE, SERVE_SWAP_MAX, limitedArgv,
+} from '../usagebar@felipearosr.github.io/servelimit.js';
 
 // Runs limitedArgv(argv) with only a stub systemd-run (or none) on PATH.
 function run(argv, stub) {
@@ -25,7 +27,8 @@ const PRINT = ['/bin/sh', '-c', 'echo "$LIMITS|$TOKEN|$1|$$"', 'x', 'an arg; wit
 // Records its properties, then execs the command after `--`, as --scope does.
 const STUB = `#!/bin/sh
 while [ "$1" != -- ]; do
-    case "$2" in Memory*) LIMITS="$LIMITS $2" ;; esac
+    case "$1" in --slice=*) LIMITS="$LIMITS $1" ;; esac
+    case "$2" in Memory*|CPUWeight*) LIMITS="$LIMITS $2" ;; esac
     shift
 done
 shift
@@ -34,10 +37,12 @@ export LIMITS
 exec "$@"
 `;
 
-test('serve runs in a scope with the memory limits, keeping its pid, arguments and environment', () => {
+test('serve runs in a scope with memory limits and a low CPU weight, keeping pid, arguments and environment', () => {
     const r = run(PRINT, STUB);
     assert.equal(r.stdout,
-        ` MemoryMax=${SERVE_MEMORY_MAX} MemorySwapMax=${SERVE_SWAP_MAX}|secret|an arg; with $shell chars|${r.pid}\n`);
+        ` --slice=${SERVE_SLICE} MemoryMax=${SERVE_MEMORY_MAX} MemorySwapMax=${SERVE_SWAP_MAX}` +
+        ` CPUWeight=${SERVE_CPU_WEIGHT}` +
+        `|secret|an arg; with $shell chars|${r.pid}\n`);
 });
 
 test('serve still starts, without a limit, when systemd-run is missing or fails', () => {

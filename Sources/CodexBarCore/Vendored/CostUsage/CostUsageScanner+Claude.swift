@@ -613,6 +613,7 @@ extension CostUsageScanner {
         let forceFullScan: Bool
         let changedPaths: Set<String>
         let pricingResolver: CostUsagePricing.ClaudeResolver
+        let progress: ClaudeScanProgress?
         let checkCancellation: CancellationCheck?
     }
 
@@ -632,6 +633,12 @@ extension CostUsageScanner {
            !state.forceFullScan,
            !state.changedPaths.contains(path)
         {
+            return
+        }
+
+        if let finished = state.progress?.finished(path: path, stamp: stamp) {
+            state.cache.files[path] = finished
+            state.sourceFileIDs[path] = stamp.fileID
             return
         }
 
@@ -659,14 +666,15 @@ extension CostUsageScanner {
         let rows = startOffset > 0 ? Self.mergeClaudeRows(existing: cached?.claudeRows ?? [], delta: parsed.rows)
             : parsed.rows
         let usage = CostUsageFileUsage(
-            mtimeUnixMs: stamp.mtimeUnixMs,
-            size: stamp.size,
+            mtimeUnixMs: Self.claudeCachedModificationTime(stamp, parsed: parsed, startOffset: startOffset),
+            size: Self.claudeCachedSize(stamp, cached: cached, parsed: parsed, startOffset: startOffset),
             days: [:],
             parsedBytes: parsed.parsedBytes,
             codexCostCacheComplete: true,
             claudeRows: rows)
         state.cache.files[path] = usage
         state.sourceFileIDs[path] = stamp.fileID
+        state.progress?.record(path: path, stamp: stamp, usage: usage)
     }
 
     static func inventoryClaudeRoots(
@@ -710,7 +718,7 @@ extension CostUsageScanner {
         let inventory = try Self.inventoryClaudeRoots(roots, checkCancellation: checkCancellation)
         try checkCancellation?()
 
-        let cacheContext = reportContext ?? .regular
+        let cacheContext = reportContext ?? options.claudeCacheContext
         let cacheURL = CostUsageClaudeCacheIO.cacheFileURL(
             provider: provider,
             cacheRoot: options.cacheRoot,
@@ -748,6 +756,10 @@ extension CostUsageScanner {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let refreshMs = Int64(max(0, options.refreshMinIntervalSeconds) * 1000)
         let windowExpanded = Self.requestedWindowExpandsCache(range: range, cache: cache)
+        let scope = ClaudeWindowScope(reportContext, options: options)
+        let window = Self.prepareClaudeScanWindow(range: range, now: now, scope: scope, cache: &cache)
+        let progress = Self.claudeScanProgress(cacheURL: cacheURL, window: window, scope: scope, options: options)
+        defer { progress?.flush() }
         // Matching bounds alone cannot prove that legacy partial scans retained each file's narrow-window winner.
         let hasWindowScopedBaseline = priorMemo?.certifiesWindow(reportKey: reportKey, cache: cache) == true
         let needsWindowScopedRebuild = reportContext != nil && !hasWindowScopedBaseline
@@ -770,7 +782,7 @@ extension CostUsageScanner {
                 refreshMs == 0 || cache.lastScanUnixMs == 0 || nowMs - cache.lastScanUnixMs > refreshMs))
         let providerFilter = options.claudeLogProviderFilter
         let forceFullScan = options
-            .forceRescan || windowExpanded || scanConfigurationChanged || needsWindowScopedRebuild
+            .forceRescan || window.needsFullScan || scanConfigurationChanged || needsWindowScopedRebuild
         let pricingResolver = CostUsagePricing.ClaudeResolver(now: now, cacheRoot: options.cacheRoot)
 
         if shouldMutateCache {
@@ -792,11 +804,12 @@ extension CostUsageScanner {
             var scanState = ClaudeScanState(
                 cache: cache,
                 sourceFileIDs: artifact.sourceFileIDs,
-                range: range,
+                range: window.range,
                 providerFilter: providerFilter,
                 forceFullScan: forceFullScan,
                 changedPaths: changedPaths,
                 pricingResolver: pricingResolver,
+                progress: progress,
                 checkCancellation: checkCancellation)
 
             for path in inventory.files.keys.sorted() {
@@ -818,9 +831,7 @@ extension CostUsageScanner {
         let rows = Self.reconciledClaudeRows(cache: cache)
         if shouldMutateCache {
             Self.rebuildClaudeDays(cache: &cache, rows: rows)
-            Self.pruneDays(cache: &cache, sinceKey: range.scanSinceKey, untilKey: range.scanUntilKey)
-            cache.scanSinceKey = range.scanSinceKey
-            cache.scanUntilKey = range.scanUntilKey
+            window.record(in: &cache)
             // A scan timestamp alone must not replace the complete cache and invalidate its report memo.
             if cache != artifact.usage {
                 cache.lastScanUnixMs = nowMs
@@ -829,7 +840,7 @@ extension CostUsageScanner {
 
         let report = Self.buildClaudeReportFromCache(
             cache: cache,
-            rows: rows,
+            rows: Self.claudeReportRows(rows, cache: cache, range: range, window: window),
             range: range,
             pricingResolver: pricingResolver,
             rowObserver: options.rowObserver)
@@ -848,6 +859,8 @@ extension CostUsageScanner {
             nil
         }
 
+        if committedCacheStamp != nil { progress?.complete(inventory: sourceInventory) }
+
         let finalCacheArtifactStamp = CostUsageClaudeFileStamp.read(at: cacheURL)
         let cacheArtifactIsCurrent = if shouldMutateCache {
             committedCacheStamp != nil && finalCacheArtifactStamp == committedCacheStamp
@@ -864,7 +877,8 @@ extension CostUsageScanner {
                 sourceInventory: sourceInventory,
                 reportKey: reportKey,
                 report: report,
-                hasWindowScopedRows: hasWindowScopedBaseline || (shouldMutateCache && forceFullScan))
+                hasWindowScopedRows: hasWindowScopedBaseline ||
+                    (shouldMutateCache && forceFullScan && window.isRequestOnly))
         }
         return report
     }

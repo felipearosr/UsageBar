@@ -484,7 +484,7 @@ enum CostUsageClaudeCacheIO {
             .appendingPathComponent("CodexBar", isDirectory: true)
         // Parsing filters dates before selecting duplicate responses, so independent report windows
         // need their own rows.
-        let suffix = reportContext == .spendDashboard ? "-history" : ""
+        let suffix = reportContext.claudeCacheSuffix
         return root
             .appendingPathComponent("cost-usage", isDirectory: true)
             .appendingPathComponent("\(provider.rawValue)\(suffix)-v6.json", isDirectory: false)

@@ -72,6 +72,7 @@ extension CostUsageScanner {
         // Provider-specific by design: without a report memo, a Claude scan inside the minimum interval would
         // answer from a cache that misses the newest log lines, and the fingerprint would then vouch for it.
         if provider == .claude {
+            options.claudeCacheContext = .spendLedger
             options.refreshMinIntervalSeconds = 0
         }
         _ = try self.loadDailyReportCancellable(
@@ -142,7 +143,7 @@ extension CostUsageScanner {
         return rows
     }
 
-    /// Prices every cached Claude row again, whatever its day, by the same rules as the daily report.
+    /// Prices the cached Claude rows of `range` again, by the same rules as the daily report.
     fileprivate static func cachedClaudeSpendRows(
         range: CostUsageDayRange,
         now: Date,
@@ -152,11 +153,11 @@ extension CostUsageScanner {
         let cache = CostUsageClaudeCacheIO.load(
             provider: .claude,
             cacheRoot: options.cacheRoot,
-            reportContext: .regular,
+            reportContext: .spendLedger,
             calendar: range.calendar).usage
         var rows: [CostUsageObservedRow] = []
         _ = self.buildClaudeReportFromCache(
-            cache: cache,
+            cache: self.claudeCache(cache, in: range),
             range: range,
             now: now,
             modelsDevCacheRoot: options.cacheRoot,

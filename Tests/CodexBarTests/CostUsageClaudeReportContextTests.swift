@@ -23,7 +23,7 @@ struct CostUsageClaudeReportContextTests {
             let cache = CostUsageClaudeCacheIO.load(provider: .claude, cacheRoot: fixture.env.cacheRoot)
             let range = CostUsageScanner.CostUsageDayRange(
                 since: fixture.day(-29), until: fixture.now, calendar: fixture.options.calendar)
-            #expect(cache.usage.scanSinceKey == range.scanSinceKey)
+            #expect(try #require(cache.usage.scanSinceKey) < range.scanSinceKey)
             #expect(cache.usage.scanUntilKey == range.scanUntilKey)
         }
         if cold {

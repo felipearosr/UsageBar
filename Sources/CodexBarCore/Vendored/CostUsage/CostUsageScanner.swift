@@ -185,6 +185,7 @@ enum CostUsageScanner {
         var refreshMinIntervalSeconds: TimeInterval = 60
         var claudeLogProviderFilter: ClaudeLogProviderFilter = .all
         var rowObserver: CostUsageRowObserver?
+        var claudeCacheContext = CostUsageReportContext.regular
         /// Force a full rescan, ignoring per-file cache and incremental offsets.
         var forceRescan: Bool = false
         /// Maximum bounded slice read from one Codex rollout per refresh. Larger files

@@ -43,7 +43,8 @@ Run the gates that match what you touched:
 `make test` and `make check` need macOS tools; CI covers them. A PR runs the
 macOS jobs only when it touches Mac app code (`Sources/CodexBar/`, `Tests/`,
 `Package.swift` and the like). Shared Swift (`Sources/CodexBarCore`,
-`Sources/CodexBarCLI`, `TestsLinux`, `TestsPlugin`) is checked on macOS after the
+`Sources/CodexBarCLI`, `TestsLinux`, `TestsPlugin`, and the vectors in
+`docs/machine-sync-test-vectors`) is checked on macOS after the
 merge, so keep it building there: the package targets macOS 14, and newer API
 (`Mutex`, for one) needs an availability check. A cancelled macOS job whose
 annotation says "not acquired by Runner" got no machine; it is not a test

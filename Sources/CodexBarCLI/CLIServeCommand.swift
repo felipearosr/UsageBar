@@ -395,7 +395,10 @@ actor CLIServeResponseCache {
         } else if let costMerge {
             delivered = costMerge.response
         } else {
-            delivered = staleResponse ?? response
+            delivered = staleResponse.map { Self.forkStaleResponse($0, for: key, after: response) } ?? response
+        }
+        if let failed = Self.forkFailedCostResponse(delivered, for: key), let previous = self.lastGood[key] {
+            self.lastGood[key] = LastGoodEntry(recordedAt: previous.recordedAt, response: failed)
         }
         return delivered
     }
@@ -554,7 +557,7 @@ actor CLIServeResponseCache {
                 if let cached = cachedItems[provider],
                    let cachedItem = try? JSONSerialization.jsonObject(with: cached.data) as? [String: Any]
                 {
-                    items[index] = cachedItem
+                    items[index] = Self.forkCostItem(cachedItem, refreshError: items[index]["error"])
                 }
             } else if let data = try? JSONSerialization.data(withJSONObject: items[index], options: [.sortedKeys]) {
                 cachedItems[provider] = LastGoodCostItem(recordedAt: now, data: data)
