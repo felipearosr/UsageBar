@@ -16,7 +16,7 @@ struct FreedHeapMemoryLinuxTests {
         private(set) var freed: [UInt] = []
         private var pins: [UnsafeMutableRawPointer] = []
 
-        func allocateAndFree() {
+        private func allocateAndFree() {
             let blocks = (0..<Self.count).map { _ in
                 let block = malloc(Self.size)!
                 memset(block, 1, Self.size)
@@ -32,8 +32,16 @@ struct FreedHeapMemoryLinuxTests {
             }
         }
 
-        /// The share of the freed blocks' pages that still take up memory.
-        func residentShare() -> Double {
+        /// The share of the freed blocks' pages that still took up memory right after the scan's job.
+        private(set) var residentShareAfterScan = 1.0
+
+        /// Called by the scan job. The measurement is the queue's next job, before other tests can reuse the memory.
+        func allocateAndFree(measuringOn queue: DispatchQueue) {
+            queue.async { self.residentShareAfterScan = self.residentShare() }
+            self.allocateAndFree()
+        }
+
+        private func residentShare() -> Double {
             let pageSize = UInt(sysconf(Int32(_SC_PAGESIZE)))
             let pages = Set(self.freed.map { $0 / pageSize * pageSize })
             let resident = pages.count { page in
@@ -51,10 +59,10 @@ struct FreedHeapMemoryLinuxTests {
         let queue = DispatchQueue(label: "freed-heap-memory-finished")
         let blocks = Blocks()
 
-        try await CostUsageScanExecutor.run(on: queue) { _ in blocks.allocateAndFree() }
-        queue.sync {} // The memory goes back after the result has been delivered.
+        try await CostUsageScanExecutor.run(on: queue) { _ in blocks.allocateAndFree(measuringOn: queue) }
+        queue.sync {} // The memory goes back, and is measured, after the result has been delivered.
 
-        #expect(blocks.residentShare() < 0.5)
+        #expect(blocks.residentShareAfterScan < 0.5)
     }
 
     @Test
@@ -65,7 +73,7 @@ struct FreedHeapMemoryLinuxTests {
 
         let scan = Task {
             try await CostUsageScanExecutor.run(on: queue) { checkCancellation in
-                blocks.allocateAndFree()
+                blocks.allocateAndFree(measuringOn: queue)
                 startedContinuation.finish()
                 while true {
                     try checkCancellation()
@@ -78,7 +86,7 @@ struct FreedHeapMemoryLinuxTests {
         await #expect(throws: CancellationError.self) { try await scan.value }
         queue.sync {}
 
-        #expect(blocks.residentShare() < 0.5)
+        #expect(blocks.residentShareAfterScan < 0.5)
     }
 }
 #endif
