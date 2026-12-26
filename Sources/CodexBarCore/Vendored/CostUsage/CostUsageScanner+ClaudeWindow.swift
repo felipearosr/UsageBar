@@ -113,8 +113,20 @@ extension CostUsageScanner {
         parsed.parsedBytes > startOffset ? stamp.mtimeUnixMs : 0
     }
 
+    /// The size to cache for a log. When a read of its new lines got nowhere, the old size makes the next scan
+    /// continue from the same place and keep the rows it has.
+    static func claudeCachedSize(
+        _ stamp: CostUsageClaudeFileStamp,
+        cached: CostUsageFileUsage?,
+        parsed: ClaudeParseResult,
+        startOffset: Int64) -> Int64
+    {
+        parsed.parsedBytes > startOffset ? stamp.size : min(stamp.size, cached?.size ?? stamp.size)
+    }
+
     /// Moves the start forward by the days since the last scan. A rolling period then stays covered from one day to
-    /// the next, and the cache never holds more days than the longest one asked for.
+    /// the next, and the cache never holds more days than the longest one asked for. A month to date starts on the
+    /// same day all month, so a start that covers this month never passes it.
     private static func agedClaudeWindowStart(
         _ cachedSince: String,
         cache: CostUsageCache,
@@ -128,8 +140,11 @@ extension CostUsageScanner {
         let aged = CostUsageLocalDay.date(fromKey: cachedSince, calendar: calendar)
             .flatMap { calendar.date(byAdding: .day, value: elapsed, to: $0) }
             .map { CostUsageDayRange.dayKey(from: $0, calendar: calendar) } ?? cachedSince
+        let month = CostReportingPeriod.monthToDate.bounds(now: now, calendar: calendar).lowerBound
+        let monthStart = CostUsageDayRange(since: month, until: today, calendar: calendar).scanSinceKey
+        let start = cachedSince <= monthStart ? min(aged, monthStart) : aged
         let longest = calendar.date(byAdding: .day, value: 1 - self.longestClaudeRollingDays, to: today) ?? today
-        return max(aged, CostUsageDayRange(since: longest, until: today, calendar: calendar).scanSinceKey)
+        return max(start, CostUsageDayRange(since: longest, until: today, calendar: calendar).scanSinceKey)
     }
 
     private static func claudeRows(_ rows: [ClaudeUsageRow], in range: CostUsageDayRange) -> [ClaudeUsageRow] {

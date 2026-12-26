@@ -660,7 +660,7 @@ extension CostUsageScanner {
             : parsed.rows
         let usage = CostUsageFileUsage(
             mtimeUnixMs: Self.claudeCachedModificationTime(stamp, parsed: parsed, startOffset: startOffset),
-            size: stamp.size,
+            size: Self.claudeCachedSize(stamp, cached: cached, parsed: parsed, startOffset: startOffset),
             days: [:],
             parsedBytes: parsed.parsedBytes,
             codexCostCacheComplete: true,

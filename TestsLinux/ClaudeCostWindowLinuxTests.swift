@@ -413,6 +413,47 @@ struct ClaudeCostWindowLinuxTests {
         Self.expectSameAsEmptyCache(settled.report, env, days: 90, now: nextDay)
     }
 
+    @Test
+    func `a month to date report reads no log again after a shorter one on a new day`() throws {
+        let env = try Env()
+        defer { env.cleanup() }
+        try Self.writeLogs(env)
+        let monthStart = Self.at(daysAgo: 14)
+        #expect(Self.report(env, since: monthStart).work.transcriptParses == 3)
+
+        for elapsed in 1...3 {
+            let now = Self.later(elapsed)
+            #expect(Self.report(env, days: 1, now: now).work.transcriptParses == 0)
+            let month = Self.report(env, since: monthStart, now: now)
+            #expect(month.work.transcriptParses == 0)
+            #expect(month.report.summary?.totalTokens == 2 * 185)
+            #expect(Self.cache(env).scanSinceKey == "2026-05-31")
+        }
+        // In July nothing asks for June's first days any more.
+        _ = Self.report(env, days: 1, now: Self.later(17))
+        #expect(try #require(Self.cache(env).scanSinceKey) > "2026-05-31")
+    }
+
+    @Test
+    func `reads of new lines that get nowhere keep the rows already read`() throws {
+        let env = try Env()
+        defer { env.cleanup() }
+        let newest = try Self.writeLogs(env)
+        _ = Self.report(env, days: 90)
+        let handle = try FileHandle(forWritingTo: newest)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(#"{"type":"assistant""#.utf8))
+        try handle.close()
+        try Self.setModified(newest, Self.at(daysAgo: 0, hour: 10))
+
+        for elapsed in 0...2 {
+            let scan = Self.report(env, days: 90, now: Self.later(elapsed))
+            #expect(scan.work.transcriptParses == 1)
+            #expect(scan.work.incrementalTranscriptParses == 1)
+            #expect(scan.report.summary?.totalTokens == 4 * 185)
+        }
+    }
+
     // MARK: - Limits
 
     @Test
