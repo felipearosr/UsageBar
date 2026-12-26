@@ -397,6 +397,9 @@ actor CLIServeResponseCache {
         } else {
             delivered = staleResponse.map { Self.forkStaleResponse($0, for: key, after: response) } ?? response
         }
+        if let failed = Self.forkFailedCostResponse(delivered, for: key), let previous = self.lastGood[key] {
+            self.lastGood[key] = LastGoodEntry(recordedAt: previous.recordedAt, response: failed)
+        }
         return delivered
     }
 

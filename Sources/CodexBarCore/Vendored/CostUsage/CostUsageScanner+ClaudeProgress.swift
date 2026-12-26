@@ -20,7 +20,7 @@ final class ClaudeScanProgress {
     /// How long the logs of a longer period, which nobody finished reading, are kept.
     private static let maximumAge: TimeInterval = 7 * 24 * 60 * 60
 
-    let url: URL
+    private let url: URL
     private let range: CostUsageScanner.CostUsageDayRange
     private let providerFilter: String
     private let readsJournal: Bool
@@ -115,12 +115,28 @@ final class ClaudeScanProgress {
         self.pending = []
         guard let stamp = CostUsageClaudeFileStamp.read(at: self.url) else { return }
         let age = Date().timeIntervalSince1970 - Double(stamp.mtimeUnixMs) / 1000
-        let isUseful = age < Self.maximumAge && self.journal.records.contains { path, candidates in
-            candidates.contains { $0.record.since < self.range.scanSinceKey && $0.record.stamp == inventory[path] }
+        let days = self.dayCount(since: self.range.scanSinceKey, until: self.range.scanUntilKey)
+        // Read again: another process may have added to the file since this scan started. A rolling period started
+        // earlier yesterday, so an earlier start alone does not make a period longer.
+        let isUseful = age < Self.maximumAge && self.readJournal().records.contains { path, candidates in
+            candidates.contains { candidate in
+                let record = candidate.record
+                return record.since < self.range.scanSinceKey
+                    && record.stamp == inventory[path]
+                    && self.dayCount(since: record.since, until: record.until) > days
+            }
         }
         if !isUseful {
             try? FileManager.default.removeItem(at: self.url)
         }
+    }
+
+    private func dayCount(since: String, until: String) -> Int {
+        let calendar = self.range.calendar
+        guard let start = CostUsageLocalDay.date(fromKey: since, calendar: calendar),
+              let end = CostUsageLocalDay.date(fromKey: until, calendar: calendar)
+        else { return 0 }
+        return calendar.dateComponents([.day], from: start, to: end).day ?? 0
     }
 
     private func covers(_ record: Record) -> Bool {

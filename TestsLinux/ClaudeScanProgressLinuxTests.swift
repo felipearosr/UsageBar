@@ -166,6 +166,8 @@ struct ClaudeScanProgressLinuxTests {
         let second = try Self.scan(env, now: later)
         #expect(second.parses == 2)
         try Self.expectSameAsUninterrupted(second.report, env, now: later)
+        // The same period, although it started on an earlier day.
+        #expect(!Self.hasJournal(env))
     }
 
     // MARK: - Other requests
@@ -224,6 +226,37 @@ struct ClaudeScanProgressLinuxTests {
     }
 
     // MARK: - The journal
+
+    @Test
+    func `a shorter scan keeps the progress written while it ran`() throws {
+        let env = try Env()
+        defer { env.cleanup() }
+        let logs = try Self.writeLogs(env)
+        let inventory = try [logs[4].path: #require(CostUsageClaudeFileStamp.read(at: logs[4]))]
+        func progress(days: Int) -> ClaudeScanProgress {
+            ClaudeScanProgress(
+                cacheURL: Self.cacheURL(env),
+                range: .init(
+                    since: Self.now.addingTimeInterval(-Double(days - 1) * Self.day),
+                    until: Self.now,
+                    calendar: Self.calendar),
+                providerFilter: .excludeVertexAI,
+                forceRescan: false)
+        }
+        let short = progress(days: 30)
+        #expect(try short.finished(path: logs[4].path, stamp: #require(inventory[logs[4].path])) == nil)
+        // The longer scan runs in another process meanwhile.
+        let long = progress(days: 90)
+        let stamp = try #require(inventory[logs[4].path])
+        long.record(path: logs[4].path, stamp: stamp, usage: CostUsageFileUsage(
+            mtimeUnixMs: stamp.mtimeUnixMs, size: stamp.size, days: [:], parsedBytes: stamp.size, claudeRows: []))
+        long.flush()
+
+        short.complete(inventory: inventory)
+        #expect(Self.hasJournal(env))
+        progress(days: 90).complete(inventory: inventory)
+        #expect(!Self.hasJournal(env))
+    }
 
     @Test
     func `a killed scan keeps what it had written, without its torn last line`() throws {

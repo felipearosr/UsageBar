@@ -54,4 +54,59 @@ struct CLIServeCostRefreshErrorTests {
         #expect(next.first?["call"] as? Int == 2)
         #expect(next.first?["refreshError"] == nil)
     }
+
+    /// `/cost` answers from its last good response and refreshes behind it, so a failure shows in the next answer.
+    @Test
+    func `a stale answer tells that the refresh before it failed`() async throws {
+        let clock = Clock(now: Self.start)
+        let cache = CLIServeResponseCache(wallClock: { clock.now })
+        let timeout = #"[{"provider":"claude","error":{"message":"claude cost refresh timed out"}}]"#
+
+        /// The row the client gets once the refresh behind the previous answer is done.
+        func ask(_ refreshed: String) async throws -> [String: Any] {
+            let done = AsyncStream.makeStream(of: Void.self)
+            let response = await CodexBarCLI.cachedServeResponse(
+                key: "cost:claude",
+                cache: cache,
+                refreshInterval: 60,
+                staleWhileRevalidate: true)
+            {
+                done.continuation.finish()
+                return CLILocalHTTPResponse(status: .ok, body: Data(refreshed.utf8))
+            }
+            for await _ in done.stream {}
+            while await cache.operations.snapshot().operationCount != 0 {
+                await Task.yield()
+            }
+            clock.now += 120
+            let rows = try JSONSerialization.jsonObject(with: response.body) as? [[String: Any]]
+            return try #require(rows?.first)
+        }
+
+        #expect(try await ask(#"[{"provider":"claude","call":1}]"#)["refreshError"] == nil)
+        #expect(try await ask(timeout)["refreshError"] == nil)
+        for _ in 0..<2 {
+            let row = try await ask(timeout)
+            #expect(row["call"] as? Int == 1)
+            #expect(Self.refreshError(row) == "claude cost refresh timed out")
+        }
+        #expect(try await Self.refreshError(ask(#"[{"provider":"claude","call":2}]"#)) != nil)
+        let recovered = try await ask(#"[{"provider":"claude","call":3}]"#)
+        #expect(recovered["call"] as? Int == 2)
+        #expect(recovered["refreshError"] == nil)
+    }
+
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Date
+
+        init(now: Date) {
+            self.value = now
+        }
+
+        var now: Date {
+            get { self.lock.withLock { self.value } }
+            set { self.lock.withLock { self.value = newValue } }
+        }
+    }
 }

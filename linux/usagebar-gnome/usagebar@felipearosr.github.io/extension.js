@@ -2826,9 +2826,8 @@ export default class UsageBarExtension extends Extension {
     _fetchCost() {
         if (this._costInFlight || !this._rows.length)
             return;
-        const now = Date.now();
-        const providers = [...new Set(this._rows.map(r => r.provider))]
-            .filter(provider => this._costSchedule.due(provider, now));
+        const providers = this._costSchedule.next(
+            [...new Set(this._rows.map(r => r.provider))], Date.now());
         if (!providers.length)
             return;
         const generation = this._generation;

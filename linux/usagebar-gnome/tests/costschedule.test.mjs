@@ -28,7 +28,7 @@ test('a provider never asked is due, one that answered is due after the TTL', ()
 test('timeouts in a row double the delay up to the maximum', () => {
     const schedule = new CostSchedule();
     let now = START;
-    for (const secs of [240, 480, 960, COST_RETRY_MAX_SECS, COST_RETRY_MAX_SECS, COST_RETRY_MAX_SECS])
+    for (const secs of [240, 480, COST_RETRY_MAX_SECS, COST_RETRY_MAX_SECS, COST_RETRY_MAX_SECS])
         now = assertDelay(schedule, 'claude', {timedOut: true, now}, secs);
 });
 
@@ -48,6 +48,32 @@ test('timeouts of one provider do not delay another', () => {
     assert.equal(schedule.due('codex', START), true);
     const now = assertDelay(schedule, 'codex', {timedOut: false, now: START}, COST_TTL_SECS);
     assert.equal(schedule.due('claude', now), false);
+});
+
+test('providers that timed out are asked one at a time, after the working ones', () => {
+    const schedule = new CostSchedule();
+    const all = ['claude', 'codex', 'gemini'];
+    assert.deepEqual(schedule.next(all, START), all);
+    // Claude's scan took all the time; Codex's never started.
+    schedule.finished('claude', {timedOut: true, now: START});
+    schedule.finished('codex', {timedOut: true, now: START + 1});
+    schedule.finished('gemini', {timedOut: false, now: START});
+    let now = START + 1000 * 1000;
+    assert.deepEqual(schedule.next(all, now), ['gemini']);
+    schedule.finished('gemini', {timedOut: false, now});
+    assert.deepEqual(schedule.next(all, now), ['claude']);
+    schedule.finished('claude', {timedOut: true, now});
+    assert.deepEqual(schedule.next(all, now), ['codex']);
+    schedule.finished('codex', {timedOut: false, now});
+    assert.deepEqual(schedule.next(all, now), []);
+    // Fewest timeouts first, however long the other has waited.
+    now += 1000 * 1000;
+    schedule.finished('gemini', {timedOut: false, now});
+    schedule.finished('codex', {timedOut: true, now});
+    now += 100 * 1000;
+    assert.deepEqual(schedule.next(['claude', 'codex'], now), ['claude']);
+    now += 200 * 1000;
+    assert.deepEqual(schedule.next(['claude', 'codex'], now), ['codex']);
 });
 
 test('a clock that went backwards makes the provider due', () => {
