@@ -87,9 +87,11 @@ The fork stores nothing of its own in upstream's caches, so it has no schema num
 Spend Ledger reads a zero Claude token count as "not reported", as it does for Pi, instead of keeping that in
 upstream's Claude rows (#137). Its data is in the fork's own `cost-usage/spend-ledger-<provider>.json` (#134).
 
-UsageBar builds from before #137 wrote the Claude cache as version 5 or 6. A merge that brings upstream's
-`CostUsageClaudeCache.schemaVersion` to 5 or 6 would accept such a file from someone who skipped every release in
-between. Check that upstream's shape can read it, or say so under "Notes".
+Older UsageBar releases used numbers of their own in the same `claude-v6.json`: 1.0.0 wrote version 5, and the 1.1.0
+release candidates wrote 6. Upstream v0.80.0 to v0.84.0 use 5 too, to make users rebuild totals that counted some usage
+twice. So after a merge that stops at one of those, a user coming straight from 1.0.0 keeps the old totals. When a
+merge lands on 5 or 6, say so under "Notes", or merge a later upstream release instead (`upstream/main` was at 9 on
+2026-12-26).
 
 ### Fork code that outgrows an upstream file
 

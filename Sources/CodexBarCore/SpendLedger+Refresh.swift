@@ -88,9 +88,23 @@ extension CostUsageScanner {
             until: window.upperBound,
             calendar: options.calendar)
         // Provider-specific by design: each provider's rows come from its own scanner cache.
-        return provider == .codex
-            ? self.cachedCodexSpendRows(range: range, options: options)
-            : self.cachedClaudeSpendRows(range: range, now: now, options: options)
+        if provider == .codex {
+            return self.cachedCodexSpendRows(range: range, options: options)
+        }
+        if let cached = self.cachedClaudeSpendRows(range: range, now: now, options: options) {
+            return cached
+        }
+        // The memo can outlive the cache it was built from, for example when an upgrade changes the cache's version.
+        // No rows would then read as no Spend, so the logs are read again.
+        options.forceRescan = true
+        _ = try self.loadDailyReportCancellable(
+            provider: provider,
+            since: window.lowerBound,
+            until: window.upperBound,
+            now: now,
+            options: options,
+            checkCancellation: checkCancellation)
+        return rows
     }
 
     /// Changes whenever a Claude row's Spend could: with the log files, the prices, the options that pick rows, or
@@ -143,11 +157,12 @@ extension CostUsageScanner {
         return rows
     }
 
-    /// Prices the cached Claude rows of `range` again, by the same rules as the daily report.
+    /// Prices the cached Claude rows of `range` again, by the same rules as the daily report. `nil` when no cache can
+    /// be used: there is none, or it has another version or time zone.
     fileprivate static func cachedClaudeSpendRows(
         range: CostUsageDayRange,
         now: Date,
-        options: Options) -> [CostUsageObservedRow]
+        options: Options) -> [CostUsageObservedRow]?
     {
         // Provider-specific by design: the Claude transcript cache is the only source of Claude rows.
         let cache = CostUsageClaudeCacheIO.load(
@@ -155,6 +170,7 @@ extension CostUsageScanner {
             cacheRoot: options.cacheRoot,
             reportContext: .spendLedger,
             calendar: range.calendar).usage
+        guard cache.lastScanUnixMs != 0 else { return nil }
         var rows: [CostUsageObservedRow] = []
         _ = self.buildClaudeReportFromCache(
             cache: self.claudeCache(cache, in: range),
