@@ -234,10 +234,11 @@ download as its last pass, clicking Not now and then Download.
   Tested in `tests/syncexpiry.test.mjs`.
 - `usagebar@felipearosr.github.io/servesupervisor.js`: serve child supervisor
   with restart backoff, a port per spawn, and SIGTERM followed by SIGKILL.
-  Restarts a serve stuck at its memory limit, at most once every 10 minutes.
+  Restarts a serve stuck at its memory limit, at most once every 10 minutes
+  and never during an account action.
   Pure logic tested in `tests/servesupervisor.test.mjs`.
 - `usagebar@felipearosr.github.io/servelimit.js`: runs serve in its own systemd
-  scope with a memory limit (1.5 GB, plus 512 MB of swap) and a low CPU weight,
+  scope with a memory limit (1.5 GB, plus 512 MB of swap) and a low CPU priority,
   bound to the shell's service so it stops with it, or without either where
   `systemd-run` doesn't work. Tested in `tests/servelimit.test.mjs`.
 - `usagebar@felipearosr.github.io/servememory.js`: tells from the scope's

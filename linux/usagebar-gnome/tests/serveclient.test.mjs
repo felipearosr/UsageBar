@@ -408,3 +408,20 @@ test('extension.js spells no serve address or route of its own', () => {
         .filter(line => !line.includes('exa.language_server_pb.LanguageServerService'));
     assert.deepEqual(offenders, []);
 });
+
+test('an account action is pending until serve answers or the wait runs out', () => {
+    const h = harness();
+    const request = removeRequest({provider: 'openrouter', accountId: 'token:1'});
+    const cb = () => {};
+    assert.equal(h.client.actionPending, false);
+    h.client.accountAction(request, {}, cb);
+    h.client.accountAction(request, {}, cb);
+    h.client.usage({}, cb);
+    h.sent[0].json({}, 500);
+    assert.equal(h.client.actionPending, true);
+    h.sent[1].raw(null, {timedOut: true});
+    assert.equal(h.client.actionPending, false);
+    h.port = 0; // nothing goes out, so nothing is pending
+    h.client.accountAction(request, {}, cb);
+    assert.equal(h.client.actionPending, false);
+});

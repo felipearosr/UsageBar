@@ -14,7 +14,8 @@ export class ServeSupervisor {
     //
     // The spawned object may also have readMemory(cb), which calls cb once,
     // later, with parseServeMemory's result or null. With it, a serve stuck at
-    // its memory limit is restarted.
+    // its memory limit is restarted, though not while the optional busy() says
+    // that an account action is running: a restart would cut it off.
     //
     // The action token gates serve's mutating routes (account actions):
     // each spawn gets a new one in USAGEBAR_SERVE_ACTION_TOKEN, and only
@@ -143,7 +144,8 @@ export class ServeSupervisor {
         const now = this._deps.now();
         const stuck = watch.memory.sample(memory, now);
         const last = this._lastMemoryRestart;
-        if (!stuck || (last !== null && now - last < MEMORY_RESTART_GAP_SECS * 1000)) {
+        const tooSoon = last !== null && now - last < MEMORY_RESTART_GAP_SECS * 1000;
+        if (!stuck || tooSoon || this._deps.busy?.()) {
             this._scheduleMemoryCheck(watch);
             return;
         }

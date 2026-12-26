@@ -377,6 +377,19 @@ test('a serve that recovers inside the gap is not restarted when the gap ends', 
     assert.equal(h.procs[1].terminated, 0);
 });
 
+test('a stuck serve is restarted only once its account action has ended', () => {
+    const h = memoryHarness();
+    let busy = true;
+    h.deps.busy = () => busy;
+    h.supervisor.start();
+    h.fillUp();
+    h.read(h.stuck());
+    assert.equal(h.procs[0].terminated, 0);
+    busy = false;
+    h.read(h.stuck());
+    assert.equal(h.procs[0].terminated, 1);
+});
+
 test('late memory answers for a stopped, replaced or exited serve do nothing', () => {
     for (const leave of [
         h => h.supervisor.stop(),

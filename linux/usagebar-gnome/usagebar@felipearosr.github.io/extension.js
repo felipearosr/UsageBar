@@ -148,6 +148,7 @@ import {
 import {
     claudeSwapConfigKey,
     idleSwitch,
+    isBusy,
     rowSwitchView,
     soleSwitchAccount,
     startSwitch,
@@ -2189,6 +2190,8 @@ export default class UsageBarExtension extends Extension {
                 }),
                 removeTimeout: id => GLib.source_remove(id),
                 now: () => GLib.get_monotonic_time() / 1000,
+                // Serve goes on with a switch after its POST timed out here.
+                busy: () => !!this._serve?.actionPending || isBusy(this._accountSwitch),
             }, REQUEST_TIMEOUT_SECS);
         this._supervisor.start();
     }

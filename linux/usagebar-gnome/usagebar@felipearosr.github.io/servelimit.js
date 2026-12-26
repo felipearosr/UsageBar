@@ -3,14 +3,19 @@
 // scans compete with the shell for the CPU.
 
 // Serve normally uses about 600 MB. Past the limit the kernel kills it and
-// ServeSupervisor starts a fresh one.
+// ServeSupervisor starts a fresh one. It can also get stuck just under the
+// limit: servememory.js notices that.
 export const SERVE_MEMORY_MAX = '1536M';
 export const SERVE_SWAP_MAX = '512M';
-// The default is 100. This is background work, so it gives way when the CPU is
-// busy; on an idle CPU it still runs at full speed.
+// Serve is background work, so it gives way when the CPU is busy; on an idle
+// CPU it still runs at full speed. A weight only counts among siblings, and the
+// shell runs in session.slice: the slice (weight 30 in systemd's own unit)
+// ranks serve below the shell and apps, the scope's weight (default 100) below
+// other background work.
+export const SERVE_SLICE = 'background.slice';
 export const SERVE_CPU_WEIGHT = 20;
 
-const SCOPE = 'systemd-run --user --scope --quiet --collect ' +
+const SCOPE = `systemd-run --user --scope --quiet --collect --slice=${SERVE_SLICE} ` +
     `-p MemoryMax=${SERVE_MEMORY_MAX} -p MemorySwapMax=${SERVE_SWAP_MAX} ` +
     `-p CPUWeight=${SERVE_CPU_WEIGHT}`;
 
