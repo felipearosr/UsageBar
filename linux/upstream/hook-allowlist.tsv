@@ -79,8 +79,8 @@ docs/claude-multi-account-and-status-items.md	claude-swap rows in serve	26	Usage
 
 # CI: pull requests need the macOS Swift jobs only for Mac app code; main and a nightly run check shared Swift
 .github/workflows/ci.yml	CI: macOS test gate	5	Nightly schedule and workflow_dispatch triggers, and the event name in the concurrency group so a push to main does not cancel the nightly run
-Scripts/ci_macos_test_gate.sh	CI: macOS test gate	19	A case for fork-owned files that requires no macOS tests, a case that leaves shared Swift (Core, CLI, TestsLinux, TestsPlugin) to the runs on main when the event is a pull request, and their skip reasons
-Scripts/test_ci_path_gate.sh	CI: macOS test gate	33	Cases for those two rules and the skip reasons they expect; pins GITHUB_EVENT_NAME
+Scripts/ci_macos_test_gate.sh	CI: macOS test gate	19	A case for fork-owned files that requires no macOS tests, a case that leaves shared Swift (Core, CLI, TestsLinux, TestsPlugin) and the Machine Sync test vectors to the runs on main when the event is a pull request, and their skip reasons
+Scripts/test_ci_path_gate.sh	CI: macOS test gate	35	Cases for those two rules and the skip reasons they expect; pins GITHUB_EVENT_NAME
 
 # CI: plugin tests that raced real clocks (upstream candidates: #222, #228, #247); shared holds are fork-owned in
 # TestsPlugin/ProviderPluginTestDeadlines.swift
