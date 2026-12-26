@@ -53,9 +53,10 @@ struct ClaudeScanProgressLinuxTests {
         options: Options? = nil) throws -> (report: CostUsageDailyReport?, parses: Int)
     {
         let recorder = CostUsageScanner.ClaudeScanWorkRecorder()
-        let report = try CostUsageScanner.withClaudeScanWorkRecorderForTesting(recorder) { () -> CostUsageDailyReport? in
-            do {
-                return try CostUsageScanner.loadDailyReportCancellable(
+        let report: CostUsageDailyReport?
+        do {
+            report = try CostUsageScanner.withClaudeScanWorkRecorderForTesting(recorder) {
+                try CostUsageScanner.loadDailyReportCancellable(
                     provider: .claude,
                     since: now.addingTimeInterval(-Double(days - 1) * self.day),
                     until: now,
@@ -64,9 +65,9 @@ struct ClaudeScanProgressLinuxTests {
                     checkCancellation: {
                         if recorder.snapshot().transcriptParses > budget { throw CancellationError() }
                     })
-            } catch is CancellationError {
-                return nil
             }
+        } catch is CancellationError {
+            report = nil
         }
         return (report, recorder.snapshot().transcriptParses)
     }
