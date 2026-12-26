@@ -48,6 +48,7 @@ import {
     worstWindow,
 } from './payload.js';
 import {limitedArgv} from './servelimit.js';
+import {readServeMemory} from './servememoryfs.js';
 import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
@@ -2179,6 +2180,7 @@ export default class UsageBarExtension extends Extension {
                         }),
                         terminate: () => proc.send_signal(15),
                         kill: () => proc.force_exit(),
+                        readMemory: cb => readServeMemory(proc.get_identifier(), this._cancellable, cb),
                     };
                 },
                 addTimeout: (secs, cb) => GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, secs, () => {
