@@ -58,7 +58,7 @@ test('providers that timed out are asked one at a time, after the working ones',
     schedule.finished('claude', {timedOut: true, now: START});
     schedule.finished('codex', {timedOut: true, now: START + 1});
     schedule.finished('gemini', {timedOut: false, now: START});
-    let now = START + 1000 * 1000;
+    let now = START + 300 * 1000;
     assert.deepEqual(schedule.next(all, now), ['gemini']);
     schedule.finished('gemini', {timedOut: false, now});
     assert.deepEqual(schedule.next(all, now), ['claude']);
@@ -68,12 +68,33 @@ test('providers that timed out are asked one at a time, after the working ones',
     assert.deepEqual(schedule.next(all, now), []);
     // Fewest timeouts first, however long the other has waited.
     now += 1000 * 1000;
-    schedule.finished('gemini', {timedOut: false, now});
     schedule.finished('codex', {timedOut: true, now});
     now += 100 * 1000;
     assert.deepEqual(schedule.next(['claude', 'codex'], now), ['claude']);
-    now += 200 * 1000;
+    now += 300 * 1000;
     assert.deepEqual(schedule.next(['claude', 'codex'], now), ['codex']);
+});
+
+test('a provider that timed out gets its turn while others are due at every poll', () => {
+    const schedule = new CostSchedule();
+    const quick = ['codex', 'copilot', 'gemini'];
+    schedule.finished('claude', {timedOut: true, now: START});
+    // Until Claude gets a turn, each poll finds another quick provider due.
+    quick.forEach((provider, i) => schedule.finished(provider, {timedOut: false, now: START + i * 55_000}));
+    const asked = [];
+    for (let now = START + 165_000; now <= START + 1200_000; now += 55_000) {
+        const providers = schedule.next(['claude', ...quick], now);
+        if (providers.includes('claude')) {
+            assert.deepEqual(providers, ['claude']);
+            asked.push((now - START) / 1000);
+        }
+        for (const provider of providers)
+            schedule.finished(provider, {timedOut: provider === 'claude', now});
+    }
+    // Due after 240 s, then 480 s later, and asked at most 120 s and one poll after that.
+    assert.equal(asked.length, 2);
+    assert.ok(asked[0] <= 240 + 175, `first at ${asked[0]} s`);
+    assert.ok(asked[1] - asked[0] <= 480 + 175, `second after ${asked[1] - asked[0]} s`);
 });
 
 test('a clock that went backwards makes the provider due', () => {

@@ -41,16 +41,20 @@ export class CostSchedule {
     }
 
     // The providers to ask now. serve scans one provider's logs at a time and the
-    // others' time runs out while they wait, so a provider that timed out is
-    // asked alone, after the ones that work. The one with the fewest timeouts
-    // goes first: it may only have waited for another.
+    // others' time runs out while they wait, so a provider that timed out isn't
+    // asked together with others. The ones that work go first, but only until it
+    // has been due for a while: some of them may be due at every poll. Of several
+    // that timed out, the one with the fewest timeouts goes first: it may only
+    // have waited for another.
     next(providers, now) {
         const due = providers.filter(provider => this.due(provider, now));
         const timeouts = provider => this._last.get(provider)?.timeouts ?? 0;
         const working = due.filter(provider => timeouts(provider) === 0);
-        if (working.length)
+        const overdue = due.filter(provider => timeouts(provider) > 0 &&
+            this.due(provider, now - COST_TTL_SECS * 1000));
+        if (working.length && !overdue.length)
             return working;
-        return due.sort((a, b) => timeouts(a) - timeouts(b) ||
+        return (overdue.length ? overdue : due).sort((a, b) => timeouts(a) - timeouts(b) ||
             this._last.get(a).at - this._last.get(b).at).slice(0, 1);
     }
 
