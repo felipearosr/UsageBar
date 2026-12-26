@@ -48,6 +48,7 @@ import {
     worstWindow,
 } from './payload.js';
 import {limitedArgv} from './servelimit.js';
+import {readServeMemory} from './servememoryfs.js';
 import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
@@ -147,6 +148,7 @@ import {
 import {
     claudeSwapConfigKey,
     idleSwitch,
+    isBusy,
     rowSwitchView,
     soleSwitchAccount,
     startSwitch,
@@ -2179,6 +2181,7 @@ export default class UsageBarExtension extends Extension {
                         }),
                         terminate: () => proc.send_signal(15),
                         kill: () => proc.force_exit(),
+                        readMemory: cb => readServeMemory(proc.get_identifier(), this._cancellable, cb),
                     };
                 },
                 addTimeout: (secs, cb) => GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, secs, () => {
@@ -2187,6 +2190,8 @@ export default class UsageBarExtension extends Extension {
                 }),
                 removeTimeout: id => GLib.source_remove(id),
                 now: () => GLib.get_monotonic_time() / 1000,
+                // Serve goes on with a switch after its POST timed out here.
+                busy: () => !!this._serve?.actionPending || isBusy(this._accountSwitch),
             }, REQUEST_TIMEOUT_SECS);
         this._supervisor.start();
     }

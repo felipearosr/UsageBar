@@ -81,12 +81,18 @@ export class ServeClient {
         this._port = port;
         this._inFlight = new InFlight();
         this._epoch = 0; // counts serve's restarts
+        this._actions = 0; // account actions still waiting for an answer
         this._report = null;
         this._syncProbe = null;
     }
 
     get running() {
         return !!this._port();
+    }
+
+    // Whether serve may be in the middle of an account action.
+    get actionPending() {
+        return this._actions > 0;
     }
 
     // The last capability report, or null (none yet, or a CLI that sends none).
@@ -171,6 +177,8 @@ export class ServeClient {
     // hold a key and the header holds serve's secret: neither is ever logged,
     // and two actions are always two requests.
     accountAction({method, path, body = null}, {actionToken = null, timeoutSecs = null}, cb) {
+        if (this.running && !this._inFlight.closed)
+            this._actions++;
         this._request({
             method,
             path,
@@ -178,6 +186,10 @@ export class ServeClient {
             body: body === null ? null : JSON.stringify(body),
             timeoutSecs,
             shared: false,
+            settled: (_result, error) => {
+                this._actions--;
+                return error;
+            },
         }, cb);
     }
 
