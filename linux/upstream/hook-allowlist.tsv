@@ -18,6 +18,10 @@ Sources/CodexBarCLI/CLILocalHTTPServer.swift	Machine Sync: serve /sync routes	16
 # Machine-readable `reason` on CLI error payloads (upstream candidate: #55)
 Sources/CodexBarCLI/CLIErrorReporting.swift	CLI error reason	1	ProviderErrorPayload.reason, set only by the fork-owned sync failure payload (CLISyncErrorText.swift, #151); #55
 
+# Serve memory: give what a cost scan freed back to the system. Logic is fork-owned in FreedHeapMemory.swift (#255;
+# upstream candidate: #62).
+Sources/CodexBarCore/CostUsageScanExecutor.swift	Serve memory	1	One defer that calls FreedHeapMemory once a scan job ends (a no-op outside glibc); #62
+
 # Spend Buckets: per-row cost-scanner observer (#59; upstream candidate: #60). Bucket logic is fork-owned in
 # CostUsageRowObserver.swift, CostUsageSpendBucket.swift, SpendLedger*.swift and PiSessionCostScanner+SpendRows.swift.
 # The Claude cache keeps omittedFields (schema 6): which usage fields a log line left out is only known at parse time.
