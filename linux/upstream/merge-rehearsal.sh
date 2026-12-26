@@ -132,13 +132,6 @@ cmd_check() {
   printf '%s: %s\n' "$name" "$(cat "$out/checks/${slug}.status")"
 }
 
-# The Swift `= N` literal on the line matching $2 in file $1 at ref $3, or '?'.
-version_at() {
-  local value
-  value="$(git show "$3:$1" 2>/dev/null | grep -E "$2" | grep -oE '= *[0-9]+' | head -n 1 | tr -dc '0-9')"
-  printf '%s' "${value:-?}"
-}
-
 # "<file>: <line>" for each line added between refs $1 and $2 under path $3 whose text matches ERE $4.
 added_lines_matching() {
   # ENVIRON, not -v: -v would eat the regex's backslashes.
@@ -148,42 +141,23 @@ added_lines_matching() {
 }
 
 # Pre-push check for the macOS-only test drift that #95 found only in macOS CI.
-# Tests/CodexBarTests doesn't build on Linux, so upstream tests there that pin
-# the fork's cache schemas or row shapes, or scan the fork's sources, never run
-# in the container. Prints what to look at; exits 1 if there is anything.
+# Tests/CodexBarTests doesn't build on Linux, so upstream tests there that scan
+# the fork's sources never run in the container. Prints what to look at; exits 1 if there is anything.
 cmd_drift() {
   local fork="$1" upstream="$2"
   local base found=0
   base="$(git merge-base "$fork" "$upstream")" || die "no merge base for $fork and $upstream"
 
-  # 1. Cache schema version: the fork's Claude schema must stay above upstream's (RUNBOOK.md, "Cache schema
-  # versions"). Pi's cache is upstream's own; the fork keeps Pi hour data in its own file.
-  local claude_file=Sources/CodexBarCore/Vendored/CostUsage/CostUsageClaudeCache.swift
-  local claude_re='static let schemaVersion = [0-9]+'
-  local fork_claude up_claude
-  fork_claude="$(version_at "$claude_file" "$claude_re" "$fork")"
-  up_claude="$(version_at "$claude_file" "$claude_re" "$upstream")"
-  printf 'Cache schema: Claude fork %s, upstream %s\n' "$fork_claude" "$up_claude"
-  if [[ "$fork_claude$up_claude" == *'?'* ]]; then
-    printf '  WARN: a schema version could not be read; check the file by hand\n'
-    found=1
-  elif (( up_claude >= fork_claude )); then
-    printf '  WARN: upstream Claude schema %s >= fork %s: bump the fork above it\n' "$up_claude" "$fork_claude"
-    found=1
-  fi
-
-  # 2. Lines upstream added to macOS-only tests that pin cache versions or row shapes.
+  # 1. Lines upstream added to macOS-only tests that walk Sources/.
   local hits
-  hits="$(added_lines_matching "$base" "$upstream" Tests/CodexBarTests \
-    '\.version = [0-9]+|schemaVersion|ClaudeUsageRow\(|"Sources"')"
+  hits="$(added_lines_matching "$base" "$upstream" Tests/CodexBarTests '"Sources"')"
   if [[ -n "$hits" ]]; then
-    printf '\nNew upstream lines in macOS-only tests that may pin fork schemas or scan fork sources\n'
-    printf '(cache versions must match the fork, Claude rows carry omittedFields, Sources walkers see fork files):\n'
+    printf 'New upstream lines in macOS-only tests that may scan Sources/, where they also see fork files:\n'
     printf '%s\n' "$hits" | head -n 60 | cut -c1-240 | sed 's/^/  /'
     found=1
   fi
 
-  # 3. Environment dictionaries the fork declares without @ProcessEnvironment (ProcessEnvironmentStorageTests).
+  # 2. Environment dictionaries the fork declares without @ProcessEnvironment (ProcessEnvironmentStorageTests).
   local env_re='(let|var)[[:space:]]+[A-Za-z_]*[Ee]nv[A-Za-z_]*[[:space:]]*:[[:space:]]*'
   env_re+='(\[[[:space:]]*String[[:space:]]*:[[:space:]]*String[[:space:]]*\]|Dictionary<)'
   hits="$(added_lines_matching "$base" "$fork" Sources "$env_re" | grep -v '@ProcessEnvironment' || true)"

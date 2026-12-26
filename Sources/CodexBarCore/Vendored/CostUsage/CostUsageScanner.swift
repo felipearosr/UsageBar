@@ -2124,8 +2124,6 @@ enum CostUsageScanner {
         let costNanos: Int
         let costPriced: Bool?
         var isIncomplete: Bool?
-        /// Usage fields absent from the log line (recorded as 0 above). `nil` when every field was present.
-        var omittedFields: ClaudeUsageFields?
     }
 
     static func loadDailyReport(

@@ -186,30 +186,37 @@ struct ClaudeSpendBucketLinuxTests {
     }
 
     @Test
-    func `omitted fields survive the persisted row encoding`() throws {
-        // The cache artifact memo can hide a lossy encoding, so check the bytes directly.
-        let row = CostUsageScanner.ClaudeUsageRow(
-            dayKey: "2025-12-20",
-            model: Self.pricedModel,
-            sessionId: nil,
-            messageId: "msg_1",
-            requestId: "req_1",
-            timestampUnixMs: 0,
-            isSidechain: false,
-            pathRole: .parent,
-            input: 40,
-            cacheRead: 0,
-            cacheCreate: 0,
-            cacheCreate1h: nil,
-            output: 8,
-            costNanos: 0,
-            costPriced: true,
-            omittedFields: [.cacheRead, .cacheCreation])
-        let data = try JSONEncoder().encode(row)
-        let decoded = try JSONDecoder().decode(CostUsageScanner.ClaudeUsageRow.self, from: data)
-        #expect(decoded.omittedFields == [.cacheRead, .cacheCreation])
-        // A bitmask, not a Set array, so rescans of identical rows rewrite identical bytes.
-        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(fields["omit"] as? Int == 12)
+    func `fields the log reports as zero read as absent`() throws {
+        let env = try SpendBucketTestEnvironment()
+        defer { env.cleanup() }
+
+        let at = try SpendBucketTestEnvironment.utc(2025, 12, 20, 9, 0)
+        try env.write(root: env.claudeProjectsRoot, relativePath: "project-a/session.jsonl", lines: [[
+            "type": "assistant",
+            "timestamp": SpendBucketTestEnvironment.iso(at),
+            "requestId": "req_1",
+            "message": [
+                "id": "msg_1",
+                "model": Self.pricedModel,
+                "usage": [
+                    "input_tokens": 40,
+                    "output_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 5,
+                ],
+            ],
+        ]])
+
+        let buckets = try Self.load(
+            env,
+            since: SpendBucketTestEnvironment.utc(2025, 12, 20, 0),
+            until: SpendBucketTestEnvironment.utc(2025, 12, 21, 0))
+
+        let bucket = try #require(buckets.first)
+        #expect(bucket.inputTokens == 40)
+        #expect(bucket.outputTokens == nil)
+        #expect(bucket.cacheReadTokens == nil)
+        #expect(bucket.cacheCreationTokens == 5)
+        #expect(bucket.totalTokens == 45)
     }
 }

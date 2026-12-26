@@ -164,23 +164,19 @@ expect_contains "$WORK/no-allowlist/conflicts.tsv" $'Hook.swift\tUU\t1\t(no allo
 drift_repo="$WORK/drift-repo"
 mkdir -p "$drift_repo"
 cd "$drift_repo"
-claude_cache=Sources/CodexBarCore/Vendored/CostUsage/CostUsageClaudeCache.swift
-mkdir -p "$(dirname "$claude_cache")" Tests/CodexBarTests
+mkdir -p Sources/CodexBarCore Tests/CodexBarTests
 g init -q
-printf '    private static let schemaVersion = 4\n' > "$claude_cache"
+printf 'base\n' > Sources/CodexBarCore/Base.swift
 g add -A
 g commit -qm base
 
 g switch -qc upstream
-printf '        cache.usage.version = 4\n        let row = CostUsageScanner.ClaudeUsageRow(\n' \
+printf '        let sources = root.appendingPathComponent("Sources")\n        cache.usage.version = 4\n' \
   > Tests/CodexBarTests/NewUpstreamTests.swift
 g add -A
-g commit -qm "upstream test pins the cache version"
+g commit -qm "upstream test walks Sources"
 
 g switch -q main
-printf '    private static let schemaVersion = 6\n' > "$claude_cache"
-g commit -qam "fork bumps caches"
-g tag fork-caches
 printf '    public var environment: [String: String]\n    @ProcessEnvironment var safeEnvironment: [String: String]\n' \
   > Sources/CodexBarCore/ForkTimer.swift
 g add -A
@@ -189,21 +185,12 @@ g commit -qm "fork stores an environment"
 if "$SCRIPT" drift main upstream > "$WORK/drift.txt"; then
   fail "drift should exit 1 when it finds something"
 fi
-expect_contains "$WORK/drift.txt" "Cache schema: Claude fork 6, upstream 4"
-expect_contains "$WORK/drift.txt" "NewUpstreamTests.swift:         cache.usage.version = 4"
-expect_contains "$WORK/drift.txt" "NewUpstreamTests.swift:         let row = CostUsageScanner.ClaudeUsageRow("
+expect_contains "$WORK/drift.txt" 'NewUpstreamTests.swift:         let sources = root.appendingPathComponent("Sources")'
+grep -q 'usage\.version' "$WORK/drift.txt" && fail "drift flagged a cache version, which the fork shares with upstream"
 expect_contains "$WORK/drift.txt" "ForkTimer.swift:     public var environment: [String: String]"
 grep -q safeEnvironment "$WORK/drift.txt" && fail "drift flagged a @ProcessEnvironment property"
-grep -q WARN "$WORK/drift.txt" && fail "drift warned about cache versions the fork is above"
 
-g switch -q upstream
-printf '    private static let schemaVersion = 6\n' > "$claude_cache"
-g commit -qam "upstream catches up with the fork's Claude schema"
-g switch -q main
-"$SCRIPT" drift main upstream > "$WORK/drift-bump.txt" || true
-expect_contains "$WORK/drift-bump.txt" "WARN: upstream Claude schema 6 >= fork 6: bump the fork above it"
-
-"$SCRIPT" drift fork-caches fork-caches~1 > "$WORK/drift-none.txt" || fail "drift with nothing new should exit 0"
+"$SCRIPT" drift main~1 main~1 > "$WORK/drift-none.txt" || fail "drift with nothing new should exit 0"
 expect_contains "$WORK/drift-none.txt" "No macOS-only test drift found."
 
 warned="$WORK/warned"

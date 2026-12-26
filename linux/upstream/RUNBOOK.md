@@ -73,8 +73,7 @@ From #26 (23 conflicted files) and the rehearsal on 2026-10-06 (`upstream/main` 
 
 | Area | Files | Fork feature | How #26 re-applied it |
 | --- | --- | --- | --- |
-| Cost scanners | `Sources/CodexBarCore/Vendored/CostUsage/`: `CostUsageScanner.swift`, `+Claude.swift`, `+CacheHelpers.swift`, `+TemporalBuckets.swift`, `CostUsageStore+ReadView.swift`, `CostUsageStore.swift`; `Sources/CodexBarCore/PiSessionCostScanner.swift` | Machine Sync: Spend Buckets | One per-row observer (`CostUsageRowObserver`, fork-owned) behind an optional `rowObserver` parameter: Codex calls it from `addCodexHourly` (threaded through `buildCodexReportFromCache` and `CostUsageStore+ReadView`), Claude from `claudeTemporalPricing` (incomplete rows and priced rows), Pi from `parsePiSessionFile` (made internal with `ParseResult` and `pricingContext`). `Options.rowObserver` hands the same observer to the final report build in `loadCodexDaily` and `loadClaudeDaily`; if a merge drops either, everything still compiles but a push prices its rows twice, and `SpendLedgerRefreshLinuxTests` fails. Don't pass it to `codexPreviousReportCandidate`: one observer must see one pass. `inventoryClaudeRoots` and its two structs are not private, for the ledger's fingerprint. `CostUsageStore` also accepts `forkPredecessorParserHashes` (step 3). Claude also keeps `ClaudeUsageRow.omittedFields` captured at parse time. Bucket building lives in `SpendLedger.swift`, fed by `SpendLedger+Refresh.swift` and `PiSessionCostScanner+SpendRows.swift`; `claudeEntryID` in the observer repeats the rules of upstream's private `claudeCanonicalRowKey`, so change it when that key changes; if a hook conflicts, keep upstream's loop and re-add the one observer call after the row's cost is known. **The one real conflict in #95 (0.72.0) was here**: upstream reworked the Claude row builder (scan-range check before pricing, `cacheCreate1h`) and removed the private `ClaudeTokens` struct. #95 kept upstream's builder and re-applied only `claudeOmittedUsageFields(usage)` → `omittedFields`; `ClaudeSpendBucketLinuxTests` "fields the log omits stay absent" fails until it is. **0.73.0** auto-merged here but added a hand-written `ClaudeUsageRow` decoder (`CostUsageScanner+ClaudeRowDecoding.swift`) that skipped the fork's `"omit"` key; the fork decodes `omittedFields` there. `ClaudeSpendBucketLinuxTests` "omitted fields survive the persisted row encoding" catches it. If upstream adds fields to that decoder, check `omit` is still read. |
-| Cache schema versions | `Vendored/CostUsage/CostUsageClaudeCache.swift` (`schemaVersion`) | Spend Buckets | See [Cache schema versions](#cache-schema-versions) below. |
+| Cost scanners | `Sources/CodexBarCore/Vendored/CostUsage/`: `CostUsageScanner.swift`, `+Claude.swift`, `+CacheHelpers.swift`, `+TemporalBuckets.swift`, `CostUsageStore+ReadView.swift`, `CostUsageStore.swift`; `Sources/CodexBarCore/PiSessionCostScanner.swift` | Machine Sync: Spend Buckets | One per-row observer (`CostUsageRowObserver`, fork-owned) behind an optional `rowObserver` parameter: Codex calls it from `addCodexHourly` (threaded through `buildCodexReportFromCache` and `CostUsageStore+ReadView`), Claude from `claudeTemporalPricing` (incomplete rows and priced rows), Pi from `parsePiSessionFile` (made internal with `ParseResult` and `pricingContext`). `Options.rowObserver` hands the same observer to the final report build in `loadCodexDaily` and `loadClaudeDaily`; if a merge drops either, everything still compiles but a push prices its rows twice, and `SpendLedgerRefreshLinuxTests` fails. Don't pass it to `codexPreviousReportCandidate`: one observer must see one pass. `inventoryClaudeRoots` and its two structs are not private, for the ledger's fingerprint. `CostUsageStore` also accepts `forkPredecessorParserHashes` (step 3). Bucket building lives in `SpendLedger.swift`, fed by `SpendLedger+Refresh.swift` and `PiSessionCostScanner+SpendRows.swift`; `claudeEntryID` in the observer repeats the rules of upstream's private `claudeCanonicalRowKey`, so change it when that key changes; if a hook conflicts, keep upstream's loop and re-add the one observer call after the row's cost is known. **The one real conflict in #95 (0.72.0) was here**: upstream reworked the Claude row builder (scan-range check before pricing, `cacheCreate1h`) and removed the private `ClaudeTokens` struct. Since #137 the fork adds nothing to that builder, its row or its decoder: take upstream's side. |
 | CLI entry and help | `Sources/CodexBarCLI/CLIEntry.swift`, `CLIHelp.swift`, `CLIIO.swift` | Machine Sync: `codexbar sync` | `sync` registration, dispatch and help live in the fork-owned `CLIForkCommands.swift`; upstream's files call into it (`forkCommandDescriptors()` and `runForkCommand` in `CLIEntry`, `forkRootHelpUsage()` in `CLIHelp`, `forkHelp(for:version:)` in `CLIIO`). Also re-apply `forkPrintVersionJSONIfRequested` in `CLIEntry`'s `--version` path, and `CLIHelp`'s inline `codex-accounts` text and `/cost?days` example. Since 0.73.0, `main()` reaches `runForkCommand` from its `default:` case: upstream's new `plugins` case put the dispatch switch at swiftlint's cyclomatic complexity limit (20), so the fork's own `case` made it 21. |
 | CLI errors | `Sources/CodexBarCLI/CLIErrorReporting.swift` | Machine Sync: error `reason` | Take upstream's file and put back one line, `var reason: String?` in `ProviderErrorPayload`. The fork-owned `CLISyncErrorText.swift` fills it in `syncFailurePayload` and exits through upstream's `printProviderPayloads` and `exit`. `syncFailurePayload` builds a `ProviderPayload` itself, so it needs the same arguments as upstream's `makeCLIErrorProviderPayload`. |
 | `serve` | `Sources/CodexBarCLI/CLIServeCommand.swift`, `CLILocalHTTPServer.swift` (409, 502 status cases; `forkFields` and the request body hooks for `/accounts/*`) | Machine Sync: `/sync/status`, `/sync/push`; `/cost?days=N` | Routes: `handleServeRequest` calls `forkServeResponse(_:runtime:)` (`CLIServeForkRoutes.swift`) before upstream's router, and the fork answers its own routes there or returns `nil`. `/sync/*` is handled by `serveSyncRoute` (`CLIServeSync.swift`) with upstream's data-route auth and `Cache-Control: no-store`. `ServeRuntime` is upstream's and no longer takes `sync`. The allowlist note lists `CLIServeCommand.swift`'s other hooks (usage command, claude-swap, cache invalidation). `/cost?days=N`: the `/cost` handler makes one call, `forkServeCostPeriod(_:)` (`CLIServeCostDays.swift`), for the period (`CostReportingPeriod.rolling(days:)`) and the operation kind it passes to `serveOperationKey`; the router stays upstream's. `/health` is upstream's `serveHealthResponse` plus the fork's fields. Fork routes answer 504 after `--request-timeout`, except `/accounts/switch`. |
@@ -84,21 +83,13 @@ From #26 (23 conflicted files) and the rehearsal on 2026-10-06 (`upstream/main` 
 
 ### Cache schema versions
 
-The fork's Spend Buckets store extra data in one upstream cache, so the fork runs its own schema number there:
+The fork stores nothing of its own in upstream's caches, so it has no schema numbers of its own: take upstream's. The
+Spend Ledger reads a zero Claude token count as "not reported", as it does for Pi, instead of keeping that in
+upstream's Claude rows (#137). Its data is in the fork's own `cost-usage/spend-ledger-<provider>.json` (#134).
 
-| Cache | Constant | Fork | Upstream at v0.73.0 |
-| --- | --- | --- | --- |
-| Claude | `CostUsageClaudeCache.schemaVersion` | 6 (#88: persists `omittedFields`) | 4 |
-
-Which usage fields a Claude log line omitted is only known while parsing it, and the Claude cache is what later
-scans read instead of the logs, so that flag has to live in its rows. Pi hour data doesn't touch upstream's Pi
-cache (#59): the Spend Ledger keeps it in the fork's own `cost-usage/spend-ledger-<provider>.json` (#134), read
-again per changed session file, so `PiSessionCostCache.artifactVersion` follows upstream.
-
-**Rule: when upstream bumps the Claude number to the fork's value or above, bump the fork's above upstream's** in
-the merge PR, and list the cache rebuild under "Notes". Otherwise upstream's new version equals an old fork
-version and users keep a cache with the wrong shape. Update this table on every merge.
-`merge-rehearsal.sh drift` (step 4) prints the pair and warns when upstream has caught up.
+UsageBar builds from before #137 wrote the Claude cache as version 5 or 6. A merge that brings upstream's
+`CostUsageClaudeCache.schemaVersion` to 5 or 6 would accept such a file from someone who skipped every release in
+between. Check that upstream's shape can read it, or say so under "Notes".
 
 ### Fork code that outgrows an upstream file
 
@@ -166,20 +157,13 @@ All must pass. #26 had 1,008 tests in 136 suites passing; #95 had 1,095 in 146 (
 The Linux test target is `TestsLinux`. `Tests/CodexBarTests` builds only on macOS, so neither the container nor
 the rehearsal runs it; the first place its failures show up is the PR's macOS CI shards, about 70 minutes a
 round when many PRs are queued (see [Flaky tests and slow runners](#flaky-tests-and-slow-runners)). Upstream
-writes those tests against upstream's caches and code, so new ones break on fork differences. #95 hit three:
+writes those tests against upstream's code, so new ones break on fork differences. #95 hit one that still applies:
 
-- `CostUsageClaudeFragmentTests` "save encodes only three changed files…" and the opt-in
-  `CostUsageClaudePersistenceBenchmarkTests` set `cache.usage.version = 4`, upstream's Claude schema. The fork's is
-  6, so they had to say 6.
-- `CostUsageClaudePriceRangeTests` "range rejection preserves golden rows…" expected Claude rows without the
-  fork's `omittedFields` (incomplete streaming entries carry `[.cacheRead, .cacheCreation]` in the fork).
 - Upstream's new `ProcessEnvironmentStorageTests` walks `Sources/` and flagged fork code:
   `MachineSyncTimerInstaller.environment` stored a `[String: String]` without the `@ProcessEnvironment` wrapper.
 
-0.73.0 added two more: `CostUsageClaudeFragmentTests` "decoded cache and persistence identity…" and
-`CostUsageClaudeRowStorageTests` set `version = 4`, and the latter's "row decoding matches synthesized schema"
-compares the decoder against a synthesized row struct that must list the fork's `omit` key. The drift grep misses
-rows built through a `typealias Row = …ClaudeUsageRow`, so also read any new `Row(` in Claude cache tests.
+Claude cache tests pass as upstream wrote them since #137. One exception: `CostUsageClaudeReportContextTests` expects
+the wider window the fork keeps cached (#253).
 
 Before pushing, run the drift check from the merge branch (it reads refs, so the tree can be in any state):
 
@@ -187,16 +171,14 @@ Before pushing, run the drift check from the merge branch (it reads refs, so the
 linux/upstream/merge-rehearsal.sh drift origin/main $TAG
 ```
 
-It prints the fork's and upstream's Claude cache schema versions (warning if upstream has caught up), every line
-upstream added to `Tests/CodexBarTests` since the last merge that sets a cache `version`, names
-`schemaVersion`, builds `ClaudeUsageRow`, or walks `"Sources"`, and every fork
+It prints every line upstream added to `Tests/CodexBarTests` since the last merge that names `"Sources"`, and every fork
 line that declares an environment dictionary without `@ProcessEnvironment`. It exits 1 when it lists anything.
-Not every hit is a bug (a test may pin an old version on purpose); read each, fix the ones that disagree with the
+Not every hit is a bug; read each, fix the ones that disagree with the
 fork, and say in the PR which upstream tests you adjusted and why. The same grep by hand:
 
 ```sh
 base=$(git merge-base origin/main $TAG)
-git diff -U0 $base $TAG -- Tests/CodexBarTests | grep -E '^\+.*(\.version = [0-9]+|schemaVersion|ClaudeUsageRow\(|"Sources")'
+git diff -U0 $base $TAG -- Tests/CodexBarTests | grep -E '^\+.*"Sources"'
 git diff -U0 $base origin/main -- Sources | grep -E '^\+.*(let|var) +\w*[Ee]nv\w* *: *\[String: *String\]' | grep -v '@ProcessEnvironment'
 ```
 

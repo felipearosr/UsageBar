@@ -2,8 +2,9 @@ import Foundation
 
 /// One usage row as a cost scanner priced it.
 ///
-/// Token counts are `nil` when the log doesn't report the field, never `0`. `costUSD` is `nil` when the
-/// scanner couldn't price the row.
+/// Token counts are `nil` when the log doesn't report the field, never `0`. Claude and Pi rows can't
+/// tell a missing field from a zero one, so their zero counts are `nil` too. `costUSD` is `nil` when the scanner
+/// couldn't price the row.
 struct CostUsageObservedRow: Equatable {
     let provider: UsageProvider
     let model: String
@@ -115,19 +116,16 @@ extension CostUsageRowObserver {
                 entryID: entryID))
             return
         }
-        let omitted = row.omittedFields ?? []
-        func reported(_ value: Int, _ field: CostUsageScanner.ClaudeUsageFields) -> Int? {
-            omitted.contains(field) ? nil : value
-        }
+        // The cache row stores a field the log left out as 0, so a reported 0 reads as absent too.
         // Provider-specific by design: this adapter only ever reads Claude transcript cache rows.
         self.observe(CostUsageObservedRow(
             provider: .claude,
             model: row.model,
             timestamp: timestamp,
-            inputTokens: reported(row.input, .input),
-            outputTokens: reported(row.output, .output),
-            cacheReadTokens: reported(row.cacheRead, .cacheRead),
-            cacheCreationTokens: reported(row.cacheCreate, .cacheCreation),
+            inputTokens: SpendLedger.reported(row.input),
+            outputTokens: SpendLedger.reported(row.output),
+            cacheReadTokens: SpendLedger.reported(row.cacheRead),
+            cacheCreationTokens: SpendLedger.reported(row.cacheCreate),
             totalTokens: row.input + row.cacheRead + row.cacheCreate + row.output,
             costUSD: costUSD,
             requests: 1,
@@ -170,33 +168,5 @@ extension CostUsageRowObserver {
             requests: usage.usageSampleCount,
             unpricedRequests: unpricedRequests,
             entryID: entryID))
-    }
-}
-
-// MARK: - Claude omitted usage fields
-
-extension CostUsageScanner {
-    /// Usage fields a Claude log line left out. Encoded as its raw bitmask so identical rows always persist
-    /// identical bytes.
-    struct ClaudeUsageFields: OptionSet, Codable, Hashable {
-        let rawValue: UInt8
-
-        static let input = Self(rawValue: 1 << 0)
-        static let output = Self(rawValue: 1 << 1)
-        static let cacheRead = Self(rawValue: 1 << 2)
-        static let cacheCreation = Self(rawValue: 1 << 3)
-    }
-
-    /// Usage fields missing (or `null`) in a log line's `usage` object; `nil` when every field is present.
-    static func claudeOmittedUsageFields(_ usage: ClaudeJSONObject) -> ClaudeUsageFields? {
-        let usageKeys: [(String, ClaudeUsageFields)] = [
-            ("input_tokens", .input),
-            ("output_tokens", .output),
-            ("cache_read_input_tokens", .cacheRead),
-            ("cache_creation_input_tokens", .cacheCreation),
-        ]
-        let omitted = ClaudeUsageFields(usageKeys.filter { key, _ in usage[key] == nil || usage[key] is NSNull }
-            .map(\.1))
-        return omitted.isEmpty ? nil : omitted
     }
 }
