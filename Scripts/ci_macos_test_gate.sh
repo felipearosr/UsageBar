@@ -57,7 +57,7 @@ classify_path() {
       # UsageBar (fork): fork-owned files the Mac app never builds; their own workflows check them.
       linux_paths=true
       ;;
-    Sources/CodexBarCore/*|Sources/CodexBarCLI/*|TestsLinux/*|TestsPlugin/*)
+    Sources/CodexBarCore/*|Sources/CodexBarCLI/*|TestsLinux/*|TestsPlugin/*|docs/machine-sync-test-vectors/*)
       # UsageBar (fork): the Linux jobs build and test these. macOS runners are too scarce to need one per pull
       # request, so macOS checks them on main after the merge and in the nightly run.
       if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then

@@ -91,11 +91,13 @@ assert_gate false linux-fork-files $'M\t.github/workflows/usagebar-release-scrip
 assert_gate true ci-workflow $'M\t.github/workflows/ci.yml'
 # UsageBar (fork): a pull request leaves shared Swift to the macOS run on main; Mac app code still needs one.
 assert_gate true push-shared-swift $'M\tSources/CodexBarCore/Tool.swift'
+assert_gate true push-sync-vectors $'M\tdocs/machine-sync-test-vectors/vectors.json'
 export GITHUB_EVENT_NAME=pull_request
 assert_gate false pr-shared-core $'M\tSources/CodexBarCore/Tool.swift'
 assert_gate false pr-shared-cli $'M\tSources/CodexBarCLI/CLIEntry.swift' $'M\tlinux/CHANGELOG.md'
 assert_gate false pr-shared-linux-tests $'M\tTestsLinux/ToolTests.swift' $'M\tdocs/cli.md'
 assert_gate false pr-shared-plugin-tests $'M\tTestsPlugin/ToolTests.swift'
+assert_gate false pr-shared-sync-vectors $'M\tdocs/machine-sync-test-vectors/vectors.json'
 assert_gate true pr-mac-app $'M\tSources/CodexBar/App.swift'
 assert_gate true pr-mac-app-with-shared $'M\tSources/CodexBarCore/Tool.swift' $'M\tSources/CodexBar/App.swift'
 assert_gate true pr-shared-to-mac-app $'R100\tSources/CodexBarCore/Tool.swift\tSources/CodexBar/Tool.swift'
