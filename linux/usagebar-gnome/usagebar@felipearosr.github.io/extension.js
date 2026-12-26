@@ -53,6 +53,7 @@ import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
 import {ReportGate} from './reportgate.js';
+import {CostSchedule, isCostTimeout} from './costschedule.js';
 import {SyncMonitor} from './syncmonitor.js';
 import {FakeServe} from './fakeserve.js';
 import {EnrollmentLinkService} from './enrollmentbus.js';
@@ -190,7 +191,6 @@ const SWITCH_STILL_RELOAD_SECS = 60;
 const FETCH_OK_SECS = 55;          // cache hits between serve refreshes
 const FETCH_RETRY_SECS = 10;       // serve starting up / transient failure
 const TICK_SECS = 30;              // countdown re-render while the menu is open
-const COST_TTL_SECS = 120;
 const COST_HISTORY_DAYS = 90;
 const STATUS_TTL_SECS = 900;   // provider status pages refresh slowly
 const STATUS_DAYS = 45;        // incident-count window for the status dot's tooltip
@@ -1815,7 +1815,7 @@ export default class UsageBarExtension extends Extension {
         this._costProviderVersions = new Map();
         this._costOverviewReports = {};
         this._costOverviewCache = new CostOverviewCache(2);
-        this._costFetchedAt = 0;
+        this._costSchedule = new CostSchedule();
         this._costInFlight = false;
         this._status = {};
         this._view = 'providers';
@@ -2821,28 +2821,33 @@ export default class UsageBarExtension extends Extension {
     // skip the per-project breakdown the unscoped /cost builds (unused here,
     // and most of its scan time), and serve runs them concurrently instead
     // of one provider after another. Each report renders as it lands, so a
-    // fast provider's bars don't wait on a slow one's scan.
+    // fast provider's bars don't wait on a slow one's scan. Only providers
+    // that are due are asked (costschedule.js).
     _fetchCost() {
         if (this._costInFlight || !this._rows.length)
             return;
-        if (this._costs && (Date.now() - this._costFetchedAt) / 1000 < COST_TTL_SECS)
+        const now = Date.now();
+        const providers = [...new Set(this._rows.map(r => r.provider))]
+            .filter(provider => this._costSchedule.due(provider, now));
+        if (!providers.length)
             return;
         const generation = this._generation;
-        const providers = [...new Set(this._rows.map(r => r.provider))];
         this._costInFlight = true;
         let pending = providers.length;
-        const done = () => {
+        const done = (provider, {timedOut = false, failed = false} = {}) => {
             if (generation !== this._generation)
                 return;
-            if (--pending === 0) {
+            // Without any cost data yet, serve may just not listen yet: such a
+            // failure isn't recorded, so the next poll asks again.
+            if (timedOut || !failed || this._costs)
+                this._costSchedule.finished(provider, {timedOut, now: Date.now()});
+            if (--pending === 0)
                 this._costInFlight = false;
-                this._costFetchedAt = Date.now();
-            }
         };
         for (const provider of providers) {
             // Never asked of serve: its answer could overwrite the local report.
             if (LOCAL_COST_PROVIDERS.has(provider)) {
-                this._fetchLocalCost(provider).finally(done);
+                this._fetchLocalCost(provider).finally(() => done(provider));
                 continue;
             }
             this._serve.cost({provider, days: COST_HISTORY_DAYS}, (reports, error) => {
@@ -2852,7 +2857,8 @@ export default class UsageBarExtension extends Extension {
                     if (!error) // cost is best-effort
                         this._mergeCosts(reports);
                 } finally {
-                    done();
+                    const report = reports?.find(r => r?.provider === provider);
+                    done(provider, {timedOut: isCostTimeout(report, error), failed: !!error});
                 }
             });
         }
@@ -3566,7 +3572,8 @@ export default class UsageBarExtension extends Extension {
                             modelBreakdowns: [{modelName: 'qa-shared-model', cost: 6, totalTokens: 6000}],
                         }],
                     }]);
-                    this._costFetchedAt = Date.now(); // no refetch replaces it
+                    for (const {provider} of this._rows) // no refetch replaces it
+                        this._costSchedule.finished(provider, {timedOut: false, now: Date.now()});
                     this._indicator._tabButtons.get('providers').emit('clicked', 1);
                     later(300, () => {
                         try {
@@ -3831,7 +3838,7 @@ export default class UsageBarExtension extends Extension {
                 this._settings.reset('chip-display-mode');
                 serveRows([], () => {
                     serve.clear();
-                    this._costFetchedAt = 0; // the canned costs count for nothing
+                    this._costSchedule.reset(); // the canned costs count for nothing
                     this._fetchUsage();
                     done(error);
                 });

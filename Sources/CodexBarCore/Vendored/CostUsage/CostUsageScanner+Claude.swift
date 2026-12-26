@@ -613,6 +613,7 @@ extension CostUsageScanner {
         let forceFullScan: Bool
         let changedPaths: Set<String>
         let pricingResolver: CostUsagePricing.ClaudeResolver
+        let progress: ClaudeScanProgress?
         let checkCancellation: CancellationCheck?
     }
 
@@ -632,6 +633,12 @@ extension CostUsageScanner {
            !state.forceFullScan,
            !state.changedPaths.contains(path)
         {
+            return
+        }
+
+        if let finished = state.progress?.finished(path: path, stamp: stamp) {
+            state.cache.files[path] = finished
+            state.sourceFileIDs[path] = stamp.fileID
             return
         }
 
@@ -667,6 +674,7 @@ extension CostUsageScanner {
             claudeRows: rows)
         state.cache.files[path] = usage
         state.sourceFileIDs[path] = stamp.fileID
+        state.progress?.record(path: path, stamp: stamp, usage: usage)
     }
 
     static func inventoryClaudeRoots(
@@ -748,8 +756,10 @@ extension CostUsageScanner {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let refreshMs = Int64(max(0, options.refreshMinIntervalSeconds) * 1000)
         let windowExpanded = Self.requestedWindowExpandsCache(range: range, cache: cache)
-        let window = Self.prepareClaudeScanWindow(
-            range: range, now: now, scope: .init(reportContext, options: options), cache: &cache)
+        let scope = ClaudeWindowScope(reportContext, options: options)
+        let window = Self.prepareClaudeScanWindow(range: range, now: now, scope: scope, cache: &cache)
+        let progress = Self.claudeScanProgress(cacheURL: cacheURL, window: window, scope: scope, options: options)
+        defer { progress?.flush() }
         // Matching bounds alone cannot prove that legacy partial scans retained each file's narrow-window winner.
         let hasWindowScopedBaseline = priorMemo?.certifiesWindow(reportKey: reportKey, cache: cache) == true
         let needsWindowScopedRebuild = reportContext != nil && !hasWindowScopedBaseline
@@ -799,6 +809,7 @@ extension CostUsageScanner {
                 forceFullScan: forceFullScan,
                 changedPaths: changedPaths,
                 pricingResolver: pricingResolver,
+                progress: progress,
                 checkCancellation: checkCancellation)
 
             for path in inventory.files.keys.sorted() {
@@ -847,6 +858,8 @@ extension CostUsageScanner {
         } else {
             nil
         }
+
+        if committedCacheStamp != nil { progress?.complete(inventory: sourceInventory) }
 
         let finalCacheArtifactStamp = CostUsageClaudeFileStamp.read(at: cacheURL)
         let cacheArtifactIsCurrent = if shouldMutateCache {
