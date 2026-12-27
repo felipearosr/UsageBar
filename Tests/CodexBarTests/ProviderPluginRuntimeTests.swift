@@ -295,7 +295,8 @@ struct ProviderPluginRuntimeTests {
             """),
             transport: ProviderHTTPTransportHandler { request in
                 do {
-                    try await Task.sleep(for: .seconds(5))
+                    // Long enough that a stalled runner cannot finish it before the deadline cancels it.
+                    try await Task.sleep(for: .seconds(300))
                 } catch is CancellationError {
                     await cancellation.markCancelled()
                     throw CancellationError()
@@ -306,7 +307,8 @@ struct ProviderPluginRuntimeTests {
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]))
                 return (Data(#"{"used":1}"#.utf8), response)
-            })
+            },
+            timeout: 300)
 
         do {
             _ = try await runtime.fetchUsage(secrets: ["TEST_KEY": "secret-value"])
