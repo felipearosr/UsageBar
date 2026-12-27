@@ -25,15 +25,20 @@ check_capabilities() {
 check_swift_format() {
   [[ "$(uname -s)" == Linux ]] || return 0
   "${ROOT_DIR}/Scripts/install_lint_tools.sh" swiftformat
-  # Small batches: SwiftFormat queues all its files at once and fails a file whose rule takes over about a second of
-  # wall clock ("rule timed out"), which happens on a busy machine. Parallel batches would race on the cache file.
-  # sed cuts each batch's banner text, not whole lines: parallel output can join a banner to a violation.
+  # One file at a time per CPU. SwiftFormat formats all the files it is given at once, and fails a file when a rule
+  # takes more wall-clock time than its size allows ("rule timed out"), so a busy machine fails big files. --verbose is
+  # its only switch for one file at a time. Parallel batches would race on the cache file.
+  # sed cuts the banner and progress text, not whole lines: parallel output can join it to a violation.
   (
     cd "$ROOT_DIR"
     find Sources Tests -name '*.swift' -print0 \
-      | xargs -0 -n 16 -P "$(nproc)" .build/lint-tools/bin/swiftformat --lint --cache ignore 2>&1 \
+      | xargs -0 -n 16 -P "$(nproc)" .build/lint-tools/bin/swiftformat --lint --verbose --cache ignore 2>&1 \
       | sed -E -e 's/Running SwiftFormat\.\.\.//' \
-        -e 's/\(lint mode - no files will be changed\.\)//' \
+        -e 's/\(lint mode - no files will be changed\.\)//g' \
+        -e 's/-- no changes//g' \
+        -e 's/^Linting [^:]*\.swift$//' \
+        -e 's/^-- rules applied: .*$//' \
+        -e 's/Source input did not pass lint check\.//' \
         -e 's/Reading config file at [^:]*\/\.swiftformat//' \
         -e 's/SwiftFormat completed in [0-9.]+s\.//' \
         -e 's/[0-9]+\/[0-9]+ files require formatting(, [0-9]+ files? skipped)?\.//' \
