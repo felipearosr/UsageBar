@@ -169,11 +169,18 @@ Unauthenticated. Lets a client decide whether to ask the user for an Enrollment 
   "enrollment": "required",
   "maxBlobBytes": 65536,
   "retentionDays": 400,
-  "operator": "Example Sync"
+  "operator": "Example Sync",
+  "features": ["manage-subscription"]
 }
 ```
 
 `enrollment` is one of `none` (open server), `optional`, or `required`. `operator` is display text chosen by the server operator. Clients show it as-is and never interpret it.
+
+`features` lists the optional parts of this protocol that the server supports. A missing field means an empty list. Clients ignore names they don't know, and use an optional part only when its name is listed. They never infer support from the server's address or `operator`.
+
+| Feature | Meaning |
+|---|---|
+| `manage-subscription` | The server answers `POST /v1/groups/{groupId}/manage-link` (§6.9). |
 
 ### 6.3 `POST /v1/groups`
 
@@ -251,9 +258,35 @@ Returns a single envelope with an `ETag` header. It's used for the `retired` rea
 
 ### 6.8 Errors and rate limits
 
-Error body: `{ "error": { "code": "<snake_case>", "message": "<human text>" } }`. Codes used above plus `unauthorized`, `rate_limited` (`429` with `Retry-After`), `unsupported_version` (`400`), `not_found` (`404`, unknown endpoint), and `internal_error` (`500`).
+Error body: `{ "error": { "code": "<snake_case>", "message": "<human text>" } }`. Codes used in this section plus `unauthorized`, `rate_limited` (`429` with `Retry-After`), `unsupported_version` (`400`), `not_found` (`404`, unknown endpoint), and `internal_error` (`500`).
 
 Clients display `message` only as a fallback. They map known codes to their own localized text.
+
+### 6.9 `POST /v1/groups/{groupId}/manage-link` (optional)
+
+Returns a link to a web page where the user can manage the subscription that pays for this Sync Group, for example to add a card or cancel. The page needs no further login. Only servers that sell subscriptions support it, and they list `manage-subscription` in `features` (§6.2). Other servers neither list nor serve it.
+
+Authentication is the same as for every group-scoped request (§6.1). The request has no body, and the server ignores one if sent.
+
+```json
+{ "url": "https://billing.example.com/session/..." }
+```
+
+- `200` returns the link, with `Cache-Control: no-store`. The server creates a new link for each request, and it should expire soon after.
+- `404 group_not_found` as in §6.1. A caller without the group's key never learns whether the group exists or has a subscription.
+- `404 subscription_not_found` when the group exists but no subscription pays for it, for example when the operator issued its Enrollment Token by hand.
+- `502 billing_unavailable` when the server can't reach its payment provider. The client may try again.
+- `404 not_found` when the server doesn't support this endpoint.
+
+The endpoint keeps working after `expiresAt`, for as long as the server keeps the group.
+
+The link gives access to the subscription without a login, so both sides treat it as a secret:
+
+- The server never logs or stores it.
+- The client requests it only when the user asks to manage the subscription. It never logs, caches, or syncs it.
+- The client opens it only if it's an `https` URL.
+
+Any Machine in the group can request the link, because all of them hold the same auth key (§10).
 
 ## 7. Retention
 
@@ -311,7 +344,9 @@ A Sync Server, and anyone who compromises it, **can** see:
 
 It **cannot** see Spend amounts, tokens, providers, models, Machine names, or platforms.
 
-Someone holding the Pairing Link can read and write all of the group's data. There is no per-Machine revocation in v1. If a link leaks, create a new group and re-pair each Machine.
+A manage-link request (§6.9) tells the server nothing new about the group.
+
+Someone holding the Pairing Link can read and write all of the group's data. If the server supports `manage-subscription`, they can also open the subscription's page and do whatever it allows, such as seeing invoices or cancelling. There is no per-Machine revocation in v1. If a link leaks, create a new group and re-pair each Machine.
 
 ## 11. Versioning
 
