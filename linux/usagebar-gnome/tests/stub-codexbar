@@ -43,9 +43,8 @@ STUB_CODEXBAR_CODEX_ACCOUNTS=1 advertises providerAccountRows and answers
 (active) and two managed accounts, one of them failing; plain /usage gets the
 same three rows untagged, as serve sends them.
 STUB_CODEXBAR_CLAUDE_SWAP_ADD=1 (with ACCOUNTS) offers Add account… on Claude
-(kind `claude-swap`, providerAccountAddClaudeSwap on /health). POST
-/accounts/claude-swap/detect (action token required) answers "not installed"
-the first time and installed after that, as if the install offer worked.
+(kind `claude-swap`, providerAccountAddClaudeSwap on /health); the UI smoke's
+fake serve answers POST /accounts/claude-swap/detect.
 `codexbar claude add-account` prints the three steps and "done"; it runs
 nothing, but with an XDG_DATA_HOME of its own it leaves a flag file there
 ($XDG_DATA_HOME/usagebar-stub-claude-added) that makes serve list a third
@@ -167,7 +166,6 @@ ACCOUNT_CAPABILITIES = ["providerAccountRows"] + (
      "providerAccountRemove"]
     if ACTION_TOKEN else []) + (["providerAccountAddClaudeSwap"] if ACTION_TOKEN and CLAUDE_SWAP_ADD else []) + (
     ["providerAccountSwitch"] if ACTION_TOKEN and CLAUDE_SWITCH else [])
-DETECTS = {"count": 0}
 CODEX_ACCOUNT_CAPABILITIES = ["providerAccountRows"] + (
     ["providerAccountKinds", "providerAccountAddCliLogin"] if ACTION_TOKEN else [])
 # The OpenRouter token accounts, in store order. Only ids, labels and which
@@ -548,20 +546,6 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/sync/push" and SYNC:
             self.send_json(200, {"status": "pushed", "uploaded": []})
-        elif path == "/accounts/claude-swap/detect" and CLAUDE_SWAP_ADD:
-            presented = (self.headers.get("X-UsageBar-Action-Token") or "").encode()
-            if not ACTION_TOKEN or not hmac.compare_digest(presented, ACTION_TOKEN.encode()):
-                self.send_json(403, {"error": "missing or wrong action token"})
-                return
-            with LOCK:
-                DETECTS["count"] += 1
-                installed = DETECTS["count"] > 1
-            if installed:
-                self.send_json(200, {"installed": True, "executablePath": "/stub/home/.local/bin/cswap",
-                                     "enabled": True})
-            else:
-                self.send_json(200, {"installed": False, "enabled": False,
-                                     "message": "claude-swap is not installed."})
         elif path in ("/accounts/add", "/accounts/rename", "/accounts/remove") and ACCOUNTS or \
                 path == "/accounts/switch" and CLAUDE_SWITCH:
             length = int(self.headers.get("Content-Length") or 0)

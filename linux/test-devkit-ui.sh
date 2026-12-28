@@ -55,7 +55,7 @@ assert_script="$repo_dir/linux/usagebar-gnome/tests/assert-ui-smoke.mjs"
 source "$repo_dir/linux/reap-serve.sh"
 
 mkdir -p "$artifact_dir"
-rm -f "$result_path" "$screenshot_path" # a reused dir must not pass on a stale result
+rm -f "$result_path" "$screenshot_path" "$artifact_dir/terminal.log" # a reused dir must not pass on a stale result
 glib-compile-schemas "$extension_dir/schemas"
 # A data directory of its own: it holds the extension link, and no logo pack
 # downloaded on this machine (~/.local/share/usagebar/icons) leaks in.

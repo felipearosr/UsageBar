@@ -129,6 +129,7 @@ import {
 } from './logoinstall.js';
 import {providersVerb, readCliVersion, setEnabledVerb, withClaudeOAuth} from './cli.js';
 import {createCliRunner} from './cliprocess.js';
+import {createGnomeHost} from './gnomehost.js';
 import {
     REPLACES_CURRENT_NOTE,
     actionErrorText,
@@ -181,7 +182,6 @@ import {
     watchState,
 } from './terminalwatch.js';
 import {feedHint, suggestFeed} from './statuslinefeed.js';
-import {readFeedStatus} from './statuslinefeedfs.js';
 
 const REQUEST_TIMEOUT_SECS = 120;
 // A claude-swap switch is a credential transaction serve never cancels: its
@@ -1132,23 +1132,6 @@ function buildModelLegend(points, colors, onHoverChange) {
     return legend;
 }
 
-// ---------- serve supervisor ----------
-
-// Provider CLIs (codex, claude, ...) often live outside GNOME Shell's PATH.
-function findLoginBinary(name) {
-    const inPath = GLib.find_program_in_path(name);
-    if (inPath)
-        return inPath;
-    const home = GLib.get_home_dir();
-    for (const dir of [`${home}/.local/bin`, `${home}/.bun/bin`, `${home}/.npm-global/bin`,
-        '/home/linuxbrew/.linuxbrew/bin', '/usr/local/bin']) {
-        const p = `${dir}/${name}`;
-        if (GLib.file_test(p, GLib.FileTest.IS_EXECUTABLE))
-            return p;
-    }
-    return null;
-}
-
 // ---------- subprocess & CLI helpers ----------
 
 const UPSTREAM_URL = 'https://github.com/steipete/CodexBar';
@@ -1289,9 +1272,10 @@ function offsetIn(actor, ancestor) {
 
 const Indicator = GObject.registerClass(
 class UsageBarIndicator extends PanelMenu.Button {
-    _init(dir) {
+    _init(dir, openUri) {
         super._init(0.5, 'UsageBar', false);
         this._dir = dir;
+        this._openUri = openUri;
         this._panelEntries = new Map();
         this._panelIconCache = new LifetimeLookupCache(provider => providerLogo(this._dir, provider));
 
@@ -1755,7 +1739,7 @@ class UsageBarIndicator extends PanelMenu.Button {
         for (const [label, url] of links) {
             const item = new PopupMenu.PopupMenuItem(label);
             item.add_style_class_name('usagebar-footer-item');
-            item.connect('activate', () => Gio.AppInfo.launch_default_for_uri(url, null));
+            item.connect('activate', () => this._openUri(url));
             this._linksSection.addMenuItem(item);
         }
         this._linksSeparator.visible = links.length > 0;
@@ -1854,7 +1838,11 @@ export default class UsageBarExtension extends Extension {
         this._statusTransport = statusTransport;
         this._statusPages = new StatusPages((request, cb) => statusTransport.send(request, cb));
         this._cancellable = new Gio.Cancellable();
-        this._cli = createCliRunner();
+        // The user's files, programs, notifications, links and the CLI are
+        // reached through the host (gnomehost.js); a UI smoke run brings its own.
+        const uiSmokeResult = GLib.getenv('USAGEBAR_UI_SMOKE_RESULT');
+        this._host = uiSmokeResult ? this._scheduleUISmoke(uiSmokeResult) : createGnomeHost();
+        this._cli = this._host.createCli();
         this._renderScheduler = new RenderScheduler(
             callback => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 callback();
@@ -1960,7 +1948,7 @@ export default class UsageBarExtension extends Extension {
                 this._requestRender();
         });
 
-        this._indicator = new Indicator(this.dir);
+        this._indicator = new Indicator(this.dir, uri => this._host.openUri(uri));
         this._indicator.setAppTheme(DISPLAY.appTheme);
         // The shell restyles itself light or dark (GNOME 47+); follow it.
         this._colorSchemeId = St.Settings.get().connect('notify::color-scheme', () => {
@@ -2028,17 +2016,6 @@ export default class UsageBarExtension extends Extension {
             onOpened: () => this._openPrefsPage('sync-link'),
             onActivate: () => this.openPreferences(),
         });
-
-        const uiSmokeResult = GLib.getenv('USAGEBAR_UI_SMOKE_RESULT');
-        if (uiSmokeResult)
-            this._scheduleUISmoke(uiSmokeResult);
-        // Test-only: a stand-in for xdg-terminal-exec, so the UI smoke runs
-        // the add helper without opening a real terminal. Smoke runs only.
-        this._smokeTerminal = uiSmokeResult ? GLib.getenv('USAGEBAR_UI_SMOKE_TERMINAL') : null;
-        // Test-only: in a smoke run the claude-swap install offer never finds
-        // the real uv or pipx, only this stand-in uv (#172).
-        this._uiSmoke = Boolean(uiSmokeResult);
-        this._smokeInstaller = uiSmokeResult ? GLib.getenv('USAGEBAR_UI_SMOKE_UV') : null;
 
         const binary = this._cli.binary;
         if (binary)
@@ -2277,6 +2254,7 @@ export default class UsageBarExtension extends Extension {
         this._cancellable = null;
         this._cli?.close();
         this._cli = null;
+        this._host = null;
         this._serve?.close();
         this._serve = null;
         this._serveTransport?.close();
@@ -2369,7 +2347,7 @@ export default class UsageBarExtension extends Extension {
         const link = (label, url) => ({
             label,
             action: () => {
-                Gio.AppInfo.launch_default_for_uri(url, null);
+                this._host.openUri(url);
                 dialog.close();
             },
         });
@@ -2728,57 +2706,37 @@ export default class UsageBarExtension extends Extension {
     // Claude Code caches Anthropic's current plan label in its account
     // config. Read it after each poll (async, local file, no prompt) and
     // re-render only when it changes.
-    _loadClaudeAccountPlan() {
-        // UI smoke runs over fixtures and must not read the user's Claude config.
-        if (GLib.getenv('USAGEBAR_UI_SMOKE_RESULT') || !this._rows.some(row => row.provider === 'claude'))
+    async _loadClaudeAccountPlan() {
+        if (!this._rows.some(row => row.provider === 'claude'))
             return;
         const generation = this._generation;
+        const cancellable = this._cancellable;
         const env = {CLAUDE_CONFIG_DIR: GLib.getenv('CLAUDE_CONFIG_DIR') ?? ''};
-        const paths = claudeAccountConfigPaths(env, GLib.get_home_dir());
-        const apply = next => {
-            const prev = this._claudeAccountPlan;
-            if (prev?.name === next?.name && prev?.family === next?.family && prev?.email === next?.email)
-                return;
-            this._claudeAccountPlan = next;
-            this._buildAccountCards();
-            this._requestRender();
-        };
         // Missing or unreadable config: drop any label from an earlier read.
-        const tryPath = index => {
-            if (index >= paths.length) {
-                apply(null);
+        let next = null;
+        for (const path of claudeAccountConfigPaths(env, GLib.get_home_dir())) {
+            const read = await this._host.readTextFile(path, cancellable);
+            if (generation !== this._generation || !this._indicator || cancellable.is_cancelled())
                 return;
-            }
-            Gio.File.new_for_path(paths[index]).load_contents_async(this._cancellable, (file, res) => {
-                if (generation !== this._generation || !this._indicator)
-                    return;
-                let bytes;
-                try {
-                    [, bytes] = file.load_contents_finish(res);
-                } catch (e) {
-                    if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                        return;
-                    if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                        tryPath(index + 1);
-                    else
-                        apply(null);
-                    return;
-                }
-                apply(parseClaudeAccountPlan(new TextDecoder().decode(bytes)));
-            });
-        };
-        tryPath(0);
+            if (read.missing)
+                continue;
+            if (!read.error)
+                next = parseClaudeAccountPlan(read.text);
+            break;
+        }
+        const prev = this._claudeAccountPlan;
+        if (prev?.name === next?.name && prev?.family === next?.family && prev?.email === next?.email)
+            return;
+        this._claudeAccountPlan = next;
+        this._buildAccountCards();
+        this._requestRender();
     }
 
     _notify(title, body) {
-        Main.notify(title, body);
-        if (this._settings.get_boolean('notify-sound')) {
-            global.display.get_sound_player()
-                .play_from_theme('dialog-warning', 'UsageBar alert', null);
-        }
+        this._host.notify(title, body, {sound: this._settings.get_boolean('notify-sound')});
     }
 
-    // Quota decisions are pure; only notification presentation lives here.
+    // Quota decisions are pure (notify.js).
     _maybeNotify() {
         if (!this._settings.get_boolean('notify-enabled'))
             return;
@@ -2952,6 +2910,7 @@ export default class UsageBarExtension extends Extension {
         this._renderScheduler?.request();
     }
 
+    // Starts the UI smoke and returns the host it runs the extension with.
     _scheduleUISmoke(resultPath) {
         const generation = this._generation;
         // A fake serve in front of the CLI under test (fakeserve.js): the
@@ -2960,9 +2919,26 @@ export default class UsageBarExtension extends Extension {
         const serveTransport = this._serveTransport;
         const serve = new FakeServe((request, cb) => serveTransport.send(request, cb));
         this._connectServe(serve.client({port: () => this._supervisor?.port}));
+        // The run's host: none of the user's files, stand-ins for the terminal
+        // and uv (nothing else is ever found), and no notification or link
+        // leaves the run.
+        const notified = []; // titles
+        const opened = []; // links
+        const standIns = {
+            'xdg-terminal-exec': GLib.getenv('USAGEBAR_UI_SMOKE_TERMINAL'),
+            uv: GLib.getenv('USAGEBAR_UI_SMOKE_UV'),
+        };
         // The missing-CLI state, also on a machine that has a CLI.
-        if (GLib.getenv('USAGEBAR_UI_SMOKE_NO_CLI') === '1')
-            this._cli = createCliRunner({find: () => null});
+        const noCli = GLib.getenv('USAGEBAR_UI_SMOKE_NO_CLI') === '1';
+        const host = {
+            readTextFile: () => Promise.resolve({missing: true}),
+            feedStatus: () => null,
+            cliConfig: () => null,
+            findProgram: name => standIns[name] || null,
+            notify: title => notified.push(title),
+            openUri: uri => opened.push(uri),
+            createCli: () => createCliRunner(noCli ? {find: () => null} : {}),
+        };
         // The run's assertions so far, and whether its result is out.
         let progress = [];
         let finished = false;
@@ -3662,9 +3638,8 @@ export default class UsageBarExtension extends Extension {
                 // popover even with one Machine, data that isn't greyed, and
                 // one notification however often it's read.
                 const expiryStep = () => {
-                    const titles = [];
-                    const notify = this._notify;
-                    this._notify = title => titles.push(title);
+                    const before = notified.length;
+                    let titles;
                     this._settings.reset('notified-sync-expiry');
                     const {status} = this._sync.payload;
                     const expiresAt = new Date(Date.now() + 47 * 3600 * 1000).toISOString();
@@ -3674,7 +3649,7 @@ export default class UsageBarExtension extends Extension {
                                 ...status, expiresAt, generatedAt, machines: status.machines.slice(0, 1),
                             }});
                     } finally {
-                        this._notify = notify;
+                        titles = notified.slice(before);
                         this._settings.reset('notified-sync-expiry');
                     }
                     later(200, () => {
@@ -4014,8 +3989,6 @@ export default class UsageBarExtension extends Extension {
         // Run with USAGEBAR_UI_SMOKE_NO_CLI=1: the popover shows
         // the install empty state, and its button opens the install page.
         const missingCliSmoke = assertions => {
-            const opened = [];
-            this._uriLauncher = uri => opened.push(uri);
             this._indicator.menu.open();
             later(400, () => {
                 try {
@@ -4041,12 +4014,9 @@ export default class UsageBarExtension extends Extension {
                             finish(assertions);
                         } catch (error) {
                             finish(assertions, error);
-                        } finally {
-                            this._uriLauncher = null;
                         }
                     });
                 } catch (error) {
-                    this._uriLauncher = null;
                     finish(assertions, error);
                 }
             });
@@ -4530,13 +4500,10 @@ export default class UsageBarExtension extends Extension {
         // Personal (failing key) and Spare (12%). The panel chip follows the
         // active account, then the one with most headroom; notifications
         // name each account (by ordinal with Hide Personal Info) and don't
-        // repeat. Notifications are recorded, not shown.
+        // repeat.
         const iconSourceSmoke = assertions => {
             const chipPercent = () => this._indicator._panelEntries.get('openrouter')?.state.percent ?? null;
-            const titles = [];
-            const notify = this._notify;
             const restore = () => {
-                this._notify = notify;
                 for (const key of ['panel-icon-source', 'hide-personal-info',
                     'notify-session-thresholds', 'notify-weekly-thresholds'])
                     this._settings.reset(key);
@@ -4565,14 +4532,15 @@ export default class UsageBarExtension extends Extension {
                     try {
                         assertions.push(assertion('most headroom picks the account with the lowest percent',
                             chipPercent() === 12, {actual: chipPercent()}));
-                        this._notify = title => titles.push(title);
+                        const before = notified.length;
                         this._settings.set_boolean('hide-personal-info', true);
                         this._settings.set_value('notify-session-thresholds', new GLib.Variant('ai', [10]));
                         this._settings.set_value('notify-weekly-thresholds', new GLib.Variant('ai', [10]));
                         this._notified = new Map();
                         this._maybeNotify();
-                        const first = [...titles];
+                        const first = notified.slice(before);
                         this._maybeNotify();
+                        const titles = notified.slice(before);
                         const openrouter = first.filter(title => title.startsWith('OpenRouter'));
                         assertions.push(assertion('each account crossing notifies once, by ordinal',
                             openrouter.length === 2 &&
@@ -4731,27 +4699,33 @@ export default class UsageBarExtension extends Extension {
         // after the Claude card, through the stand-in terminal
         // (USAGEBAR_UI_SMOKE_TERMINAL, which exits at once) and stand-in uv
         // (USAGEBAR_UI_SMOKE_UV): Add account… detects claude-swap, which the
-        // stub reports missing the first time, so the install offer shows.
+        // fake serve reports missing the first time, so the install offer shows.
         // Install runs the stand-in uv; its marker's status 0 detects again.
         // The next Add account… runs the stub's `claude add-account`, which
         // adds a third slot, and its marker refreshes the card.
         const claudeSwapAddSmoke = assertions => {
-            const launched = [];
-            let detects = 0;
-            const runInTerminal = this._runInTerminal;
-            const detectClaudeSwap = this._detectClaudeSwap;
-            this._runInTerminal = (argv, onExit) => {
-                launched.push(argv);
-                return runInTerminal.call(this, argv, onExit);
-            };
-            this._detectClaudeSwap = cb => {
-                detects += 1;
-                return detectClaudeSwap.call(this, cb);
-            };
-            const done = (error = null) => {
-                this._runInTerminal = runInTerminal;
-                this._detectClaudeSwap = detectClaudeSwap;
-                finish(assertions, error);
+            const detects = () => serve.requests
+                .filter(request => request === 'POST /accounts/claude-swap/detect').length;
+            const tokens = []; // the action token each detect came with
+            serve.answer('POST /accounts/claude-swap/detect', ({headers}) => {
+                tokens.push(headers?.['X-UsageBar-Action-Token'] ?? null);
+                return detects() > 1
+                    ? {installed: true, enabled: true, executablePath: '/stub/home/.local/bin/cswap'}
+                    : {installed: false, enabled: false, message: 'claude-swap is not installed.'};
+            });
+            const done = (error = null) => finish(assertions, error);
+            // The argvs run in the stand-in terminal, from the log it writes.
+            const terminalLog = GLib.build_filenamev([GLib.path_get_dirname(resultPath), 'terminal.log']);
+            GLib.unlink(terminalLog); // from an earlier run in the same directory
+            const launched = () => {
+                if (!GLib.file_test(terminalLog, GLib.FileTest.EXISTS))
+                    return [];
+                const [, bytes] = GLib.file_get_contents(terminalLog);
+                return new TextDecoder().decode(bytes).split('\x1e').slice(0, -1).map(run => {
+                    const args = run.split('\x1f').slice(0, -1);
+                    // holdOpenArgv: sh -c <script> usagebar-login <marker> <argv…>
+                    return args.slice(args.indexOf('usagebar-login') + 2);
+                });
             };
             const slots = () => this._accountCards?.get('claude')?.accounts.length ?? 0;
             let action;
@@ -4785,13 +4759,15 @@ export default class UsageBarExtension extends Extension {
                         return;
                     }
                     // Detect #1 chose the offer; #2 comes from the installer's marker.
-                    waitFor(() => detects >= 2, () => {
-                        const install = launched[0] ?? [];
+                    waitFor(() => detects() >= 2, () => {
+                        const install = launched()[0] ?? [];
                         assertions.push(assertion('Install runs uv as a fixed argv',
                             install[0] === GLib.getenv('USAGEBAR_UI_SMOKE_UV') &&
                             install.slice(1).join(' ') === 'tool install claude-swap', {argv: install}));
-                        assertions.push(assertion('the installer\'s marker runs detect again', detects >= 2,
-                            {detects}));
+                        assertions.push(assertion('the installer\'s marker runs detect again', detects() >= 2,
+                            {detects: detects()}));
+                        assertions.push(assertion('every detect carries the action token',
+                            tokens.every(token => token && token === this._supervisor?.actionToken)));
                         assertions.push(assertion('the offer closed', !this._accountDialog));
                         const before = slots();
                         later(500, () => {
@@ -4802,14 +4778,14 @@ export default class UsageBarExtension extends Extension {
                                 return;
                             }
                             waitFor(() => slots() > before, () => {
-                                const helper = launched[1] ?? [];
+                                const helper = launched()[1] ?? [];
                                 assertions.push(assertion('installed opens codexbar claude add-account',
                                     helper[0] === this._binary && helper.slice(1).join(' ') === 'claude add-account',
                                     {argv: helper}));
                                 assertions.push(assertion('the helper\'s marker refreshes the card with the new slot',
                                     slots() === before + 1, {before, after: slots()}));
                                 assertions.push(assertion('nothing logs out',
-                                    !launched.some(argv => argv.some(part => /logout/i.test(part)))));
+                                    !launched().some(argv => argv.some(part => /logout/i.test(part)))));
                                 try {
                                     this._indicator.menu.open();
                                     this._selectedProvider = 'claude';
@@ -5218,6 +5194,8 @@ export default class UsageBarExtension extends Extension {
                 finish(assertions, error);
             }
         };
+
+        return host;
     }
 
     _costOverview(rangeDays = 30) {
@@ -5425,9 +5403,7 @@ export default class UsageBarExtension extends Extension {
     }
 
     _openInstallPage() {
-        // The UI smoke swaps the launcher so it can check the URL offline.
-        const launch = this._uriLauncher ?? (uri => Gio.AppInfo.launch_default_for_uri(uri, null));
-        launch(INSTALL_URL);
+        this._host.openUri(INSTALL_URL);
         this._indicator?.menu.close();
     }
 
@@ -7441,7 +7417,7 @@ export default class UsageBarExtension extends Extension {
         if (url) {
             banner.connect('clicked', () => {
                 this._indicator?.menu.close();
-                Gio.AppInfo.launch_default_for_uri(url, null);
+                this._host.openUri(url);
             });
         }
         return banner;
@@ -7890,21 +7866,11 @@ export default class UsageBarExtension extends Extension {
     }
 
     // The statusLine feed's health (statuslinefeed.js), read from local files
-    // at most every 30 s; null in UI smoke runs, which must not read the
-    // user's config.
+    // at most every 30 s; null when they can't be read.
     _claudeFeedHealth() {
-        if (GLib.getenv('USAGEBAR_UI_SMOKE_RESULT'))
-            return null;
         const now = Date.now();
-        if (!this._feedHealthCache || now - this._feedHealthCache.at > 30000) {
-            let health = null;
-            try {
-                health = readFeedStatus().health;
-            } catch {
-                // unreadable files: no hint
-            }
-            this._feedHealthCache = {at: now, health};
-        }
+        if (!this._feedHealthCache || now - this._feedHealthCache.at > 30000)
+            this._feedHealthCache = {at: now, health: this._host.feedStatus()?.health ?? null};
         return this._feedHealthCache.health;
     }
 
@@ -8035,7 +8001,7 @@ export default class UsageBarExtension extends Extension {
 
     _launchLogin(provider, argv) {
         const name = PROVIDER_META[provider]?.name ?? provider;
-        const bin = findLoginBinary(argv[0]);
+        const bin = this._host.findProgram(argv[0]);
         if (!bin) {
             this._notify('UsageBar', `\`${argv[0]}\` not found. Install it, then run \`${argv.join(' ')}\` to log in to ${name}.`);
             return;
@@ -8473,16 +8439,7 @@ export default class UsageBarExtension extends Extension {
     // claude-swap's configuration (enabled, executable) from the CLI's
     // config.json, or null when it can't be read.
     _claudeSwapConfigKey() {
-        // UI smoke runs over fixtures and must not read the user's config.
-        if (GLib.getenv('USAGEBAR_UI_SMOKE_RESULT'))
-            return null;
-        try {
-            const path = GLib.build_filenamev([GLib.get_user_config_dir(), 'codexbar', 'config.json']);
-            const [, bytes] = GLib.file_get_contents(path);
-            return claudeSwapConfigKey(JSON.parse(new TextDecoder().decode(bytes)));
-        } catch {
-            return null;
-        }
+        return claudeSwapConfigKey(this._host.cliConfig());
     }
 
     // The config changed: a switch started under another claude-swap
@@ -8717,16 +8674,8 @@ export default class UsageBarExtension extends Extension {
         this._runClaudeSwapTerminal('add', argv, 'add a Claude account');
     }
 
-    // uv or pipx as found on this machine. The UI smoke never finds the real
-    // ones: it names a stand-in uv (USAGEBAR_UI_SMOKE_UV) or finds none.
-    _findInstaller(name) {
-        if (this._uiSmoke)
-            return name === 'uv' ? this._smokeInstaller || null : null;
-        return findLoginBinary(name);
-    }
-
     _offerClaudeSwapInstall(action) {
-        const argv = installArgv(name => this._findInstaller(name));
+        const argv = installArgv(name => this._host.findProgram(name));
         const dialog = this._openAccountDialog({
             title: 'Install claude-swap',
             description: installOfferText(argv),
@@ -8779,10 +8728,7 @@ export default class UsageBarExtension extends Extension {
     // the terminal can't be started.
     _runInTerminal(argv, onExit) {
         const marker = this._newTerminalMarker();
-        const smokeTerminal = this._smokeTerminal;
-        const command = terminalArgv(argv, p => smokeTerminal
-            ? (p === 'xdg-terminal-exec' ? smokeTerminal : null)
-            : GLib.find_program_in_path(p), marker);
+        const command = terminalArgv(argv, name => this._host.findProgram(name, {pathOnly: true}), marker);
         if (!command)
             return false;
         this._indicator?.menu.close();
