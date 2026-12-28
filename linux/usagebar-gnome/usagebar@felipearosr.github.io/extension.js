@@ -30,12 +30,9 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {notificationTitle, planNotifications} from './notify.js';
 import {planExpiryNotification} from './syncexpiry.js';
 import {
-    ACCOUNT_ROWS_CAPABILITY,
     accountsRenderKey,
     agoText,
     buildCards,
-    forgetAccount,
-    mergeStale,
     notificationRows,
     panelRows,
     primaryRows,
@@ -51,9 +48,9 @@ import {readServeMemory} from './servememoryfs.js';
 import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
-import {ReportGate} from './reportgate.js';
 import {CostSchedule, isCostTimeout} from './costschedule.js';
 import {SyncMonitor} from './syncmonitor.js';
+import {UsageMonitor} from './usagemonitor.js';
 import {EnrollmentLinkService} from './enrollmentbus.js';
 import {panelPlacement} from './panelposition.js';
 import {PROVIDER_META} from './providermeta.js';
@@ -135,15 +132,11 @@ import {
     cliLoginArgv,
     keyAccountActions,
     keyFormError,
-    readAccounts,
-    readKinds,
     removeRequest,
     renameFormError,
     renameRequest,
     rowActions,
     soleAccount,
-    wantsAccounts,
-    wantsKinds,
 } from './accountactions.js';
 import {
     claudeSwapConfigKey,
@@ -186,8 +179,6 @@ const REQUEST_TIMEOUT_SECS = 120;
 // card reloads this long after that.
 const SWITCH_TIMEOUT_SECS = 600;
 const SWITCH_STILL_RELOAD_SECS = 60;
-const FETCH_OK_SECS = 55;          // cache hits between serve refreshes
-const FETCH_RETRY_SECS = 10;       // serve starting up / transient failure
 const TICK_SECS = 30;              // countdown re-render while the menu is open
 const COST_HISTORY_DAYS = 90;
 const STATUS_TTL_SECS = 900;   // provider status pages refresh slowly
@@ -1793,17 +1784,10 @@ export default class UsageBarExtension extends Extension {
     _start(createHost) {
         const generation = this._generation;
         this._rows = [];
-        // Every /usage row as served (one per Provider Account), and the
-        // provider cards built from them (accounts.js). _rows keeps one row
-        // per card for the panel, overview, issues and notifications.
-        this._usageRows = [];
+        // The provider cards built from the /usage rows (accounts.js). _rows
+        // keeps one row per card for the panel, overview, issues and
+        // notifications; `_usage` holds the rows as served.
         this._accountCards = new Map();
-        // Provider → its key accounts as GET /accounts listed them, for the
-        // cards whose one row doesn't name its account.
-        this._accountLists = new Map();
-        this._accountListsRound = 0;
-        // Accounts removed while the current /usage fetch is out.
-        this._removedAccounts = [];
         this._names = {};
         this._namesVersion = 0;
         this._selectedProvider = null;
@@ -1828,11 +1812,7 @@ export default class UsageBarExtension extends Extension {
         this._costInFlight = false;
         this._status = {};
         this._view = 'providers';
-        // The first /usage after serve starts waits for /health (reportgate.js).
-        this._reportGate = new ReportGate();
         this._machinesRenderKey = null;
-        this._lastFetchAt = 0;
-        this._fetchId = 0;
         this._tickId = 0;
         this._popupDirty = true;
         this._popupView = null;
@@ -1960,7 +1940,7 @@ export default class UsageBarExtension extends Extension {
             if (key === 'panel-position' && this._indicator)
                 this._moveIndicator();
             // Labels live in the cards: rebuild them from the last rows.
-            if (key === 'hide-personal-info' && this._usageRows)
+            if (key === 'hide-personal-info')
                 this._buildAccountCards();
             // Settings, or this extension's own download, installed or
             // removed the logo pack.
@@ -1982,7 +1962,7 @@ export default class UsageBarExtension extends Extension {
             });
         });
         this._indicator._settingsItem.connect('activate', () => this.openPreferences());
-        this._indicator._refreshButton.connect('clicked', () => this._fetchUsage());
+        this._indicator._refreshButton.connect('clicked', () => this._refreshUsage());
         this._indicator._tabButtons.get('providers').connect('clicked', () => {
             this._view = 'providers';
             this._render();
@@ -2024,7 +2004,7 @@ export default class UsageBarExtension extends Extension {
                 this._checkForCli();
                 this._sync?.tick();
                 if (this._settings.get_boolean('refresh-on-open'))
-                    this._fetchUsage();
+                    this._refreshUsage();
                 this._fetchCost();
                 this._fetchStatus();
                 this._render();
@@ -2120,7 +2100,7 @@ export default class UsageBarExtension extends Extension {
                             return GLib.SOURCE_REMOVE;
                         this._loadDisplayNames();
                         this._claudeSwapConfigChanged();
-                        this._fetchUsage();
+                        this._usage.refresh();
                         return GLib.SOURCE_REMOVE;
                     });
             });
@@ -2134,13 +2114,8 @@ export default class UsageBarExtension extends Extension {
                     return;
                 if (status)
                     this._indicator.setStatus(status);
-                if (port) {
-                    // A restarted serve may be a different CLI: ask again.
-                    this._sync.reset();
-                    this._reportGate.reset();
-                    this._clearReportGateTimers();
-                    this._scheduleFetch(2);
-                }
+                if (port)
+                    this._usage.serveRestarted();
             }, {
                 pickPort: () => {
                     const listener = Gio.SocketListener.new();
@@ -2193,6 +2168,7 @@ export default class UsageBarExtension extends Extension {
                 // Serve goes on with a switch after its POST timed out here.
                 busy: () => !!this._serve?.actionPending || isBusy(this._accountSwitch),
             }, REQUEST_TIMEOUT_SECS);
+        this._usage.start();
         this._supervisor.start();
     }
 
@@ -2233,22 +2209,10 @@ export default class UsageBarExtension extends Extension {
         this._accountDialog = null;
         this._issueSince = null;
         this._settings = null;
-        if (this._fetchId) {
-            GLib.source_remove(this._fetchId);
-            this._fetchId = 0;
-        }
-        this._clearReportGateTimers();
-        this._fetchInFlight = false;
-        this._retryInFlight = false;
+        this._usage?.stop();
+        this._usage = null;
         this._costInFlight = false;
-        this._usageRefetchQueued = false;
-        this._accountKindsInFlight = false;
-        this._accountKinds = null;
-        this._accountLists = new Map();
-        this._accountListsRound = 0;
-        this._removedAccounts = [];
         this._accountSwitch = idleSwitch();
-        this._usageWaiters = [];
         if (this._tickId) {
             GLib.source_remove(this._tickId);
             this._tickId = 0;
@@ -2294,7 +2258,6 @@ export default class UsageBarExtension extends Extension {
         this._indicator?.destroy();
         this._indicator = null;
         this._rows = [];
-        this._usageRows = [];
         this._accountCards = new Map();
         this._claudeAccountPlan = null;
         // Keep this plain quota memo (strings and numbers/booleans, no actors,
@@ -2446,11 +2409,14 @@ export default class UsageBarExtension extends Extension {
     // ----- Machine Sync -----
     //
     // syncmonitor.js holds the state and decides what to ask serve; the views
-    // read it from `_sync`.
+    // read it from `_sync`. usagemonitor.js does the same for /usage and the
+    // Provider Accounts, in `_usage`.
 
-    // The serve client every request goes through, and the Machine Sync state
-    // read through it.
+    // The serve client every request goes through, and the Machine Sync and
+    // usage state read through it. Connecting another one ends the usage
+    // monitor before it.
     _connectServe(serve) {
+        this._usage?.stop();
         let sync = null;
         const current = act => (...args) => {
             if (this._sync === sync)
@@ -2459,7 +2425,7 @@ export default class UsageBarExtension extends Extension {
         sync = new SyncMonitor({
             serve,
             tabVisible: () => this._machinesTabVisible(),
-            onHealth: current(ok => this._healthAnswered(ok)),
+            onHealth: current(ok => this._usage.healthAnswered(ok)),
             onChange: current(() => {
                 this._maybeNotifySyncExpiry();
                 this._requestRender();
@@ -2470,74 +2436,36 @@ export default class UsageBarExtension extends Extension {
         });
         this._serve = serve;
         this._sync = sync;
-    }
-
-    // Does this serve answer /usage?accounts=all? Only its /health capability
-    // report says so; without one, cards stay single-account.
-    _accountRowsSupported() {
-        return !!this._sync?.report?.capabilities.has(ACCOUNT_ROWS_CAPABILITY);
-    }
-
-    // /usage goes through the report gate only while no capability report
-    // is known at all, so the first poll asks for the right rows once
-    // instead of plain rows now and account rows a moment later.
-    _usageGated() {
-        const sync = this._sync;
-        return !!sync && !sync.reportChecked && !sync.report && !this._reportGate.released &&
-            this._serve.running;
-    }
-
-    // Runs the report gate's actions (reportgate.js).
-    _runReportGate(actions) {
-        for (const action of actions) {
-            switch (action.type) {
-            case 'health':
-                this._sync.fetchReport();
-                break;
-            case 'window':
-                this._reportWindowId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, action.ms, () => {
-                    this._reportWindowId = 0;
-                    this._runReportGate(this._reportGate.windowClosed(Date.now()));
+        this._usage = new UsageMonitor({
+            serve,
+            sync,
+            // The regular polls may wake up together with other timers; the
+            // short waits are exact.
+            addTimeout: (secs, cb) => {
+                const run = () => {
+                    cb();
                     return GLib.SOURCE_REMOVE;
-                });
-                break;
-            case 'retry':
-                this._reportRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, action.ms, () => {
-                    this._reportRetryId = 0;
-                    this._runReportGate(this._reportGate.retryDue(Date.now()));
-                    return GLib.SOURCE_REMOVE;
-                });
-                break;
-            case 'cancelTimers':
-                this._clearReportGateTimers();
-                break;
-            case 'usage':
-                this._fetchUsage();
-                break;
-            }
-        }
-    }
-
-    _clearReportGateTimers() {
-        for (const key of ['_reportWindowId', '_reportRetryId']) {
-            if (this[key]) {
-                GLib.source_remove(this[key]);
-                this[key] = 0;
-            }
-        }
-    }
-
-    // /health answered (ok) or failed; a report it carried is in `_sync`.
-    _healthAnswered(ok) {
-        if (ok && wantsKinds(this._accountCapabilities()))
-            this._fetchAccountKinds();
-        // After a failure (serve not listening yet) a waiting /usage keeps
-        // waiting and the gate retries; otherwise the next tick asks again.
-        this._runReportGate(this._reportGate.healthResult(ok, Date.now()));
-        // The report landed after a plain /usage went out (the gate's window
-        // closed first): ask for account rows now, not at the next poll.
-        if (ok && this._accountRowsSupported() && !this._usageAccountRows && !this._fetchInFlight)
-            this._fetchUsage();
+                };
+                return secs > 2
+                    ? GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, secs, run)
+                    : GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(secs * 1000), run);
+            },
+            removeTimeout: id => GLib.source_remove(id),
+            // The refresh loop also drives Machine Sync pushes and reads.
+            onPoll: () => sync.tick(),
+            onUsage: () => this._usageArrived(),
+            onAccounts: () => {
+                this._publishAccountAdders();
+                this._requestRender();
+            },
+            onError: error => {
+                this._indicator.setStatus(`usage fetch failed: ${error.message}`);
+                this._requestRender();
+            },
+        });
+        // Before the CLI is found, _startCli starts it.
+        if (this._supervisor)
+            this._usage.start();
     }
 
     // Synced spend of another Machine the Providers tab follows
@@ -2595,125 +2523,39 @@ export default class UsageBarExtension extends Extension {
         return !!(this._indicator?.menu.isOpen && this._view === 'machines' && this._sync?.paired);
     }
 
-    _scheduleFetch(secs) {
-        if (this._fetchId)
-            GLib.source_remove(this._fetchId);
-        const generation = this._generation;
-        this._fetchId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, secs, () => {
-            this._fetchId = 0;
-            if (generation !== this._generation)
-                return GLib.SOURCE_REMOVE;
-            // The refresh loop also drives Machine Sync pushes and reads.
-            this._sync?.tick();
-            this._fetchUsage();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _fetchUsage() {
-        if (this._cliMissing) {
+    // The refresh button and opening the menu; without a CLI, look for one.
+    _refreshUsage() {
+        if (this._cliMissing)
             this._checkForCli();
-            return;
-        }
-        if (this._fetchInFlight)
-            return;
-        if (this._usageGated()) {
-            this._runReportGate(this._reportGate.request(Date.now()));
-            return;
-        }
-        const generation = this._generation;
-        this._fetchInFlight = true;
-        // Account rows only once serve advertised them.
-        const accountRows = this._accountRowsSupported();
-        this._serve.usage({accountRows}, (rows, error) => {
-            if (generation !== this._generation || !this._indicator)
-                return;
-            this._fetchInFlight = false;
-            this._retryInFlight = false;
-            // Only this fetch may predate them, whether it worked or not.
-            const removed = this._removedAccounts.splice(0);
-            let failure = error;
-            if (!failure) {
-                // Rows that can't be applied count as a failed fetch: polling
-                // and whoever waits for this refresh must go on.
-                try {
-                    this._applyUsage(rows, accountRows, removed);
-                } catch (e) {
-                    console.error(e, 'usagebar: usage update failed');
-                    failure = e;
-                }
-            }
-            if (failure) {
-                this._indicator.setStatus(`usage fetch failed: ${failure.message}`);
-                this._scheduleFetch(FETCH_RETRY_SECS);
-            }
-            this._requestRender();
-            // An account was added, renamed or removed while this fetch
-            // was out: its answer may predate the change.
-            if (this._usageRefetchQueued) {
-                this._usageRefetchQueued = false;
-                this._fetchUsage();
-            } else {
-                this._flushUsageWaiters();
-            }
-        });
+        else
+            this._usage.refresh();
     }
 
-    _applyUsage(rows, accountRows, removed = []) {
-        this._usageAccountRows = accountRows;
-        this._usageRows = mergeStale(this._usageRows ?? [], rows);
-        // Accounts removed while this fetch was out may be in its answer.
-        for (const {provider, id, sole} of removed)
-            this._usageRows = forgetAccount(this._usageRows, provider, id, {sole});
+    // New rows are in `_usage.state`. Throwing counts as a failed fetch.
+    _usageArrived() {
         this._buildAccountCards();
-        this._fetchAccountLists();
         this._loadClaudeAccountPlan();
-        this._lastFetchAt = Date.now();
         this._trackIssueSince(this._rows);
         this._indicator.setStatus('');
-        // The report came in while this fetch was out: ask for account rows
-        // now.
-        this._scheduleFetch(!accountRows && this._accountRowsSupported() ? 1 : FETCH_OK_SECS);
         this._maybeNotify();
         this._publishWindowCatalog();
         // Warm the cost scan in the background so the chart is ready before
         // the menu opens (a cold scan takes tens of seconds). TTL-gated, so
         // this is a no-op most polls.
         this._fetchCost();
-    }
-
-    // Calls `done` once a /usage fetch that started after now has landed
-    // (or failed). A fetch already out may predate the change, so it asks
-    // again when that one lands.
-    _whenUsageRefreshed(done) {
-        (this._usageWaiters ??= []).push(done);
-        if (this._fetchInFlight) {
-            this._usageRefetchQueued = true;
-            return;
-        }
-        this._fetchUsage();
-        // No fetch started (no CLI, or still waiting for /health): nothing to wait for.
-        if (!this._fetchInFlight)
-            this._flushUsageWaiters();
-    }
-
-    _flushUsageWaiters() {
-        const waiters = this._usageWaiters ?? [];
-        this._usageWaiters = [];
-        for (const done of waiters)
-            done();
+        this._requestRender();
     }
 
     // Cards and the popover's rows from the merged /usage rows. With Hide
     // Personal Info on, every row they hold is a scrubbed copy (accounts.js);
-    // _usageRows keeps the raw rows so turning it off restores the labels.
+    // the monitor keeps the raw rows, so turning it off restores the labels.
     _buildAccountCards() {
         // Claude Code's plan label goes on the account row it belongs to
         // (matched by email) before the cards split rows into accounts, so
         // each account panel names its own plan.
-        const usageRows = applyClaudeAccountPlan(this._usageRows ?? [], this._claudeAccountPlan);
+        const usageRows = applyClaudeAccountPlan(this._usage.state.rows, this._claudeAccountPlan);
         const cards = buildCards(usageRows, {
-            accountRows: !!this._usageAccountRows,
+            accountRows: this._usage.state.accountRows,
             hidePersonalInfo: DISPLAY.hidePersonalInfo,
         });
         this._accountCards = new Map(cards.filter(card => card.multi)
@@ -3052,8 +2894,9 @@ export default class UsageBarExtension extends Extension {
         const cards = metricCards(rows, this._accountCards);
         this._indicator._setPanelText(chipRows.map(row => this._chipFor(row, cards)));
 
+        const {lastFetchAt} = this._usage.state;
         this._indicator.setUpdated(this._cliMissing ? ''
-            : this._lastFetchAt ? `updated ${agoText((Date.now() - this._lastFetchAt) / 1000)}`
+            : lastFetchAt ? `updated ${agoText((Date.now() - lastFetchAt) / 1000)}`
                 : 'fetching…');
 
         const machines = machinesView(this._sync?.payload, {
@@ -3699,7 +3542,7 @@ export default class UsageBarExtension extends Extension {
             localDateKey(),
             timeBucket,
             // The error banner's Retry button shows the busy state.
-            !!this._retryInFlight,
+            this._usage.state.retrying,
         ].join('|');
     }
 
@@ -5427,7 +5270,8 @@ export default class UsageBarExtension extends Extension {
             style_class: 'usagebar-issues-title',
             y_align: Clutter.ActorAlign.CENTER,
         }));
-        const checked = this._lastFetchAt ? ` · last check ${formatAge(this._lastFetchAt)}` : '';
+        const {lastFetchAt} = this._usage.state;
+        const checked = lastFetchAt ? ` · last check ${formatAge(lastFetchAt)}` : '';
         header.add_child(new St.Label({
             text: `${summary.total} issue${summary.total === 1 ? '' : 's'}${checked}`,
             style_class: 'usagebar-dim usagebar-issues-count',
@@ -5470,9 +5314,7 @@ export default class UsageBarExtension extends Extension {
             label: 'Retry all',
             action: () => {
                 dialog.close();
-                this._retryInFlight = true;
-                if (!this._fetchInFlight)
-                    this._fetchUsage();
+                this._usage.retry();
             },
         });
         dialog.addButton({
@@ -5521,9 +5363,7 @@ export default class UsageBarExtension extends Extension {
             // Serve has no per-provider refresh; this refreshes them all.
             head.add_child(button('Retry now', false, () => {
                 dialog.close();
-                this._retryInFlight = true;
-                if (!this._fetchInFlight)
-                    this._fetchUsage();
+                this._usage.retry();
             }));
         }
         card.add_child(head);
@@ -5689,26 +5529,23 @@ export default class UsageBarExtension extends Extension {
 
     // Retry re-runs the header refresh (a usage fetch). Serve has no
     // per-provider forced refresh, so this refreshes every provider. The busy
-    // flag lives on the extension so re-rendered cards keep the busy state,
-    // and _fetchUsage's in-flight guard stops overlapping fetches.
+    // flag lives in the monitor, so re-rendered cards keep the busy state, and
+    // a fetch already out answers the retry.
     _buildRetryButton() {
+        const {retrying} = this._usage.state;
         const button = new St.Button({
-            label: this._retryInFlight ? 'Retrying…' : 'Retry',
+            label: retrying ? 'Retrying…' : 'Retry',
             style_class: 'usagebar-issue-btn',
             can_focus: true,
-            reactive: !this._retryInFlight,
+            reactive: !retrying,
             y_align: Clutter.ActorAlign.CENTER,
         });
         button.connect('clicked', () => {
-            if (this._retryInFlight)
+            if (this._usage.state.retrying)
                 return;
-            this._retryInFlight = true;
             button.label = 'Retrying…';
             button.reactive = false;
-            // A poll already in flight answers the retry; its completion
-            // clears the flag and re-renders.
-            if (!this._fetchInFlight)
-                this._fetchUsage();
+            this._usage.retry();
         });
         return button;
     }
@@ -5739,7 +5576,7 @@ export default class UsageBarExtension extends Extension {
         }
         try {
             // Refreshes when the login command ends (terminalwatch.js).
-            if (!this._runInTerminal([bin, ...argv.slice(1)], () => this._fetchUsage())) {
+            if (!this._runInTerminal([bin, ...argv.slice(1)], () => this._usage.refreshAfterChange())) {
                 console.warn(`usagebar: no terminal found to run ${argv.join(' ')}`);
                 this._notify('UsageBar',
                     `No terminal found. Run \`${argv.join(' ')}\` in a terminal to log in to ${name}.`);
@@ -6141,7 +5978,7 @@ export default class UsageBarExtension extends Extension {
             this._switchStillId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, SWITCH_STILL_RELOAD_SECS, () => {
                 this._switchStillId = 0;
                 if (this._indicator)
-                    this._whenUsageRefreshed(reloaded);
+                    this._usage.refreshAfterChange().then(reloaded);
                 return GLib.SOURCE_REMOVE;
             });
         };
@@ -6151,7 +5988,7 @@ export default class UsageBarExtension extends Extension {
                 return;
             this._accountSwitch = next;
             this._requestRender();
-            this._whenUsageRefreshed(reloaded);
+            this._usage.refreshAfterChange().then(reloaded);
         };
         const actionToken = this._supervisor?.actionToken;
         if (!actionToken) {
@@ -6195,15 +6032,16 @@ export default class UsageBarExtension extends Extension {
     }
 
     _addAccountAction(provider) {
-        return addAction(provider, {kinds: this._accountKinds, capabilities: this._accountCapabilities()});
+        return addAction(provider, {kinds: this._usage.state.accountKinds, capabilities: this._accountCapabilities()});
     }
 
     // Settings' Providers page offers Add account… for these providers
     // (account-add-providers); the popover doesn't. Writes only on change.
     _publishAccountAdders() {
-        if (!this._settings || !this._accountKinds)
+        const {accountKinds} = this._usage.state;
+        if (!this._settings || !accountKinds)
             return;
-        const providers = [...this._accountKinds.keys()]
+        const providers = [...accountKinds.keys()]
             .filter(provider => this._addAccountAction(provider))
             .sort();
         const prev = this._settings.get_strv('account-add-providers');
@@ -6234,7 +6072,7 @@ export default class UsageBarExtension extends Extension {
             this._soleAccount(row),
             this._addAccountAction(provider)?.kind ?? null,
             keyAccountActions(provider,
-                {kinds: this._accountKinds, capabilities: this._accountCapabilities()}),
+                {kinds: this._usage.state.accountKinds, capabilities: this._accountCapabilities()}),
             this._addAccountAction(provider)?.replacesCurrent ?? false,
         ]);
     }
@@ -6243,48 +6081,7 @@ export default class UsageBarExtension extends Extension {
     // (accountactions.js soleAccount).
     _soleAccount(row) {
         return soleAccount(row, !!this._accountCards?.get(row.provider)?.multi,
-            this._accountLists.get(row.provider), {hidePersonalInfo: DISPLAY.hidePersonalInfo});
-    }
-
-    // GET /accounts for each single-account card that could offer rename or
-    // remove, after every /usage, kinds report and account change. Only the
-    // latest round counts: an earlier one may predate a change.
-    _fetchAccountLists() {
-        const round = ++this._accountListsRound;
-        const options = {kinds: this._accountKinds, capabilities: this._accountCapabilities()};
-        for (const row of this._rows ?? []) {
-            const provider = row.provider;
-            if (!wantsAccounts(row, !!this._accountCards?.get(provider)?.multi, options))
-                continue;
-            this._serve.accounts(provider, (payload, error) => {
-                if (round !== this._accountListsRound)
-                    return;
-                if (error) {
-                    console.warn(`usagebar: accounts of ${provider} unavailable: ${error.message}`);
-                    return;
-                }
-                this._accountLists.set(provider, readAccounts(payload));
-                this._requestRender();
-            });
-        }
-    }
-
-    // GET /accounts/kinds, after each capability report that advertises it.
-    _fetchAccountKinds() {
-        if (this._accountKindsInFlight)
-            return;
-        this._accountKindsInFlight = true;
-        this._serve.accountKinds((payload, error) => {
-            this._accountKindsInFlight = false;
-            if (error) {
-                console.warn(`usagebar: account kinds unavailable: ${error.message}`);
-                return;
-            }
-            this._accountKinds = readKinds(payload);
-            this._publishAccountAdders();
-            this._fetchAccountLists();
-            this._requestRender();
-        });
+            this._usage.state.accountLists.get(row.provider), {hidePersonalInfo: DISPLAY.hidePersonalInfo});
     }
 
     _buildAddAccountButton(action) {
@@ -6301,7 +6098,7 @@ export default class UsageBarExtension extends Extension {
     // Rename and remove for one key account, where serve allows them.
     _addAccountActionButtons(head, provider, account) {
         const allowed = rowActions(account,
-            {provider, kinds: this._accountKinds, capabilities: this._accountCapabilities()});
+            {provider, kinds: this._usage.state.accountKinds, capabilities: this._accountCapabilities()});
         if (allowed.rename) {
             head.add_child(this._accountIconButton('document-edit-symbolic', 'Rename',
                 () => this._showRenameAccountDialog(provider, account)));
@@ -6377,9 +6174,9 @@ export default class UsageBarExtension extends Extension {
         if (next.notice)
             this._notify('UsageBar', next.notice);
         if (next.detect)
-            this._detectClaudeSwap(() => this._refreshAfterAccountChange());
+            this._detectClaudeSwap(() => this._usage.refreshAfterChange());
         else if (next.refresh)
-            this._refreshAfterAccountChange();
+            this._usage.refreshAfterChange();
     }
 
     // Runs a claude-swap argv in a terminal through _runInTerminal (marker
@@ -6438,7 +6235,7 @@ export default class UsageBarExtension extends Extension {
                 const notice = addExitNotice(status, name);
                 if (notice)
                     this._notify('UsageBar', notice);
-                this._refreshAfterAccountChange();
+                this._usage.refreshAfterChange();
             });
             if (!opened) {
                 console.warn(`usagebar: no terminal found to run ${argv.join(' ')}`);
@@ -6530,19 +6327,6 @@ export default class UsageBarExtension extends Extension {
         this._terminalWatches = null;
     }
 
-    // A refresh after an account changed. A fetch already out may have read
-    // the old config, so it asks again when it lands.
-    _refreshAfterAccountChange() {
-        // `replacesCurrent` depends on how many accounts a provider has.
-        if (wantsKinds(this._accountCapabilities()))
-            this._fetchAccountKinds();
-        this._fetchAccountLists();
-        if (this._fetchInFlight)
-            this._usageRefetchQueued = true;
-        else
-            this._fetchUsage();
-    }
-
     // One modal for every account action: title, description, the given
     // fields, an error line, then Cancel and one primary button. `submit`
     // gets {fields, fail, done}; the dialog stays open on failure.
@@ -6594,7 +6378,7 @@ export default class UsageBarExtension extends Extension {
                 entry.text = '';
             if (this._accountDialog === dialog)
                 dialog.close();
-            this._refreshAfterAccountChange();
+            this._usage.refreshAfterChange();
             // Back to the provider the action was for.
             if (provider && this._indicator) {
                 this._selectedProvider = provider;
@@ -6712,11 +6496,7 @@ export default class UsageBarExtension extends Extension {
                 this._sendAccountRequest(removeRequest({provider, accountId: account.id}), {
                     fail,
                     done: () => {
-                        // Never let a later provider error bring it back.
-                        this._usageRows = forgetAccount(this._usageRows, provider, account.id, {sole});
-                        if (this._fetchInFlight)
-                            this._removedAccounts.push({provider, id: account.id, sole});
-                        this._accountLists.delete(provider);
+                        this._usage.accountRemoved(provider, account.id, {sole});
                         done();
                     },
                 });
