@@ -274,6 +274,10 @@ download as its last pass, clicking Not now and then Download.
   provider at a time. A failed refresh keeps the last report that had days.
   OpenCode Go's cost is read on this computer, by a reader `extension.js`
   gives it. Tested in `tests/usagemonitor.test.mjs`.
+- `usagebar@felipearosr.github.io/spendview.js`: Spend arithmetic from the cost
+  reports, for a given day: the overview across providers for a range, a card's
+  cost KPIs, the trend chart's daily series and whether a report is priced.
+  Tested in `tests/spendview.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does
   not ship.

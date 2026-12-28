@@ -24,11 +24,12 @@ import {colorHex} from './panelmetrics.js';
 import {PANEL_POSITIONS, panelPlacement} from './panelposition.js';
 import {PROVIDER_META} from './providermeta.js';
 import {buildCostDateRange} from './renderstate.js';
+import {chartPoints, TREND_CHART_DAYS} from './spendview.js';
 
 // Starts the UI smoke and returns the host it runs the extension with.
 // helpers: what the checks compare against, from extension.js.
 export function startUISmoke(extension, resultPath, helpers) {
-    const {COST_HISTORY_DAYS, TREND_CHART_DAYS, appThemeIsLight, chartPoints, localDateKey, panelBox} = helpers;
+    const {COST_HISTORY_DAYS, appThemeIsLight, localDateKey, panelBox} = helpers;
     const generation = extension._generation;
     // A fake serve in front of the CLI under test (fakeserve.js): the
     // steps below give it canned answers, everything else goes to the
@@ -2199,8 +2200,8 @@ export function startUISmoke(extension, resultPath, helpers) {
                 })),
             };
             assertions.push(assertion('mini trend chart caps at 30 days',
-                chartPoints(trendReport).length === TREND_CHART_DAYS,
-                {actual: chartPoints(trendReport).length}));
+                chartPoints(trendReport, localDateKey()).length === TREND_CHART_DAYS,
+                {actual: chartPoints(trendReport, localDateKey()).length}));
             const reports = providers.map((provider, providerIndex) => ({
                 provider,
                 source: 'qa-fixture',
