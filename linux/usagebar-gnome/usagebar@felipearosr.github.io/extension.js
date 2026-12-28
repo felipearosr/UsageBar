@@ -119,6 +119,7 @@ import {
     logoPackDir,
     logoPackVersion,
 } from './logoinstall.js';
+import {cliConfig} from './cliconfigfs.js';
 import {providersVerb, readCliVersion, setEnabledVerb, withClaudeOAuth} from './cli.js';
 import {createGnomeHost} from './gnomehost.js';
 import {
@@ -1784,29 +1785,22 @@ export default class UsageBarExtension extends Extension {
         // `codexbar config enable`, hand edits alike. Serve re-reads the
         // config per request, so a fresh fetch is all it takes; display
         // names may be new too. Debounced: writers fire several events.
-        try {
-            this._configMonitor = Gio.File.new_for_path(GLib.build_filenamev(
-                [GLib.get_user_config_dir(), 'codexbar', 'config.json']))
-                .monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, null);
-            this._configMonitor.connect('changed', () => {
-                if (generation !== this._generation || !this._indicator)
-                    return;
-                if (this._configDebounceId)
-                    GLib.source_remove(this._configDebounceId);
-                this._configDebounceId = GLib.timeout_add_seconds(
-                    GLib.PRIORITY_DEFAULT, 1, () => {
-                        this._configDebounceId = 0;
-                        if (generation !== this._generation || !this._indicator)
-                            return GLib.SOURCE_REMOVE;
-                        this._loadDisplayNames();
-                        this._claudeSwapConfigChanged();
-                        this._usage.refresh();
+        this._stopConfigWatch = cliConfig.watch(() => {
+            if (generation !== this._generation || !this._indicator)
+                return;
+            if (this._configDebounceId)
+                GLib.source_remove(this._configDebounceId);
+            this._configDebounceId = GLib.timeout_add_seconds(
+                GLib.PRIORITY_DEFAULT, 1, () => {
+                    this._configDebounceId = 0;
+                    if (generation !== this._generation || !this._indicator)
                         return GLib.SOURCE_REMOVE;
-                    });
-            });
-        } catch {
-            // no monitor — the regular poll still picks changes up
-        }
+                    this._loadDisplayNames();
+                    this._claudeSwapConfigChanged();
+                    this._usage.refresh();
+                    return GLib.SOURCE_REMOVE;
+                });
+        });
 
         this._supervisor = new ServeSupervisor(binary,
             this._settings.get_int('refresh-interval-secs'), (port, status) => {
@@ -1929,8 +1923,8 @@ export default class UsageBarExtension extends Extension {
             GLib.source_remove(this._configDebounceId);
             this._configDebounceId = 0;
         }
-        this._configMonitor?.cancel();
-        this._configMonitor = null;
+        this._stopConfigWatch?.();
+        this._stopConfigWatch = null;
         this._stopTerminalWatches();
         this._cancellable?.cancel();
         this._cancellable = null;
@@ -2054,14 +2048,12 @@ export default class UsageBarExtension extends Extension {
         if (settings.get_boolean('providers-bootstrapped'))
             return;
         const home = GLib.get_home_dir();
-        const configPath = GLib.build_filenamev(
-            [GLib.get_user_config_dir(), 'codexbar', 'config.json']);
         const credentials = {
             claude: `${GLib.getenv('CLAUDE_CONFIG_DIR') ?? `${home}/.claude`}/.credentials.json`,
             codex: `${GLib.getenv('CODEX_HOME') ?? `${home}/.codex`}/auth.json`,
         };
         try {
-            if (!GLib.file_test(configPath, GLib.FileTest.EXISTS)) {
+            if (!cliConfig.exists()) {
                 for (const [provider, path] of Object.entries(credentials)) {
                     if (!GLib.file_test(path, GLib.FileTest.EXISTS))
                         continue;
@@ -2070,16 +2062,8 @@ export default class UsageBarExtension extends Extension {
                         throw new Error(result.message);
                 }
             }
-            if (GLib.file_test(configPath, GLib.FileTest.EXISTS)) {
-                const [, bytes] = GLib.file_get_contents(configPath);
-                const next = withClaudeOAuth(JSON.parse(new TextDecoder().decode(bytes)));
-                // 0600 like the CLI: the config can hold API keys.
-                if (next) {
-                    GLib.file_set_contents_full(configPath,
-                        new TextEncoder().encode(`${JSON.stringify(next, null, 2)}\n`),
-                        GLib.FileSetContentsFlags.CONSISTENT, 0o600);
-                }
-            }
+            if (cliConfig.exists())
+                cliConfig.updateProvider('claude', withClaudeOAuth);
             settings.set_boolean('providers-bootstrapped', true);
         } catch (e) {
             console.warn(`usagebar: provider setup failed: ${e.message}`);

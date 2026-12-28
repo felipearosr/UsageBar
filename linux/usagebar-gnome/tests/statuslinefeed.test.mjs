@@ -34,15 +34,12 @@ test('feedEnabled reads only the claude entry', () => {
 });
 
 test('withStatusLineFeed sets and removes the flag, keeping the rest', () => {
-    const on = withStatusLineFeed(config(), true);
-    assert.deepEqual(on.providers[1], {id: 'claude', enabled: true, source: 'oauth', statusLineFeed: true});
-    assert.deepEqual(on.providers[0], {id: 'codex', enabled: true});
-    assert.equal(on.version, 1);
+    const entry = {id: 'claude', enabled: true, source: 'oauth'};
+    const on = withStatusLineFeed(entry, true);
+    assert.deepEqual(on, {...entry, statusLineFeed: true});
     assert.equal(withStatusLineFeed(on, true), null);
-    const off = withStatusLineFeed(on, false);
-    assert.equal('statusLineFeed' in off.providers[1], false);
-    assert.equal(withStatusLineFeed({providers: [{id: 'codex'}]}, true), null);
-    assert.equal(withStatusLineFeed({}, true), null);
+    assert.deepEqual(withStatusLineFeed(on, false), entry);
+    assert.equal(withStatusLineFeed(entry, false), null);
 });
 
 test('statusLineState tells none, ours and the user\'s own apart', () => {
