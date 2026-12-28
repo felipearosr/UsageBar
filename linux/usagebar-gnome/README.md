@@ -266,6 +266,11 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/syncmonitor.js`: the Machine Sync state and
   tick: when to ask `/health`, read the status, push, and what a failure
   keeps on screen. Tested in `tests/syncmonitor.test.mjs`.
+- `usagebar@felipearosr.github.io/usagemonitor.js`: when to ask serve for
+  `/usage` and the Provider Account kinds and lists, and whether an answer
+  still counts: the poll timer, the first `/usage` waiting for `/health`, one
+  fetch at a time, stale rows, removed accounts and the refresh after an
+  account change. Tested in `tests/usagemonitor.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does
   not ship.
@@ -287,10 +292,9 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/statusfeeds.js`: provider status pages,
   their parsing and a fetcher with its own connections. Tested in
   `tests/statusfeeds.test.mjs`.
-- `usagebar@felipearosr.github.io/extension.js` — everything: serve
-  supervisor (Gio.Subprocess), fetch scheduling, stale-merge (port of the
-  Rust `merge_stale`), panel indicator + popover UI (St widgets), quota
-  notifications.
+- `usagebar@felipearosr.github.io/extension.js` — everything else: starts
+  serve (Gio.Subprocess), cost polling, panel indicator + popover UI (St
+  widgets), quota notifications.
 - `usagebar@felipearosr.github.io/logopack.js` — the provider logo pack:
   where it is downloaded from, its checks, and what the popover card and
   Settings row offer (pure; tested in `tests/logopack.test.mjs`).

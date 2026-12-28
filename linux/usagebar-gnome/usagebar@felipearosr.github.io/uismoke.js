@@ -35,7 +35,9 @@ export function startUISmoke(extension, resultPath, helpers) {
     // real one, and `requests` lists all that was sent since the start.
     const serveTransport = extension._serveTransport;
     const serve = new FakeServe((request, cb) => serveTransport.send(request, cb));
-    extension._connectServe(serve.client({port: () => extension._supervisor?.port}));
+    const connectLive = () =>
+        extension._connectServe(serve.client({port: () => extension._supervisor?.port}));
+    connectLive();
     // The run's host: none of the user's files, stand-ins for the terminal
     // and uv (nothing else is ever found), and no notification or link
     // leaves the run.
@@ -211,23 +213,30 @@ export function startUISmoke(extension, resultPath, helpers) {
         }
         return out;
     };
+    // Calls back once a /usage asked for now has landed, or with an error
+    // after 10 s; a fetch already out lands first. While /usage still waits
+    // for /health, and until `arrived` says so, it asks again.
+    const afterUsage = (then, arrived = () => extension._usage.state.lastFetchAt > 0, attempt = 0) => {
+        extension._usage.refreshAfterChange().then(() => later(0, () => {
+            if (arrived())
+                then();
+            else if (attempt < 100)
+                later(100, () => afterUsage(then, arrived, attempt + 1));
+            else
+                then(new Error('the /usage rows never arrived'));
+        }));
+    };
     // Has serve answer /usage with `rows` until serve.clear(), and calls
-    // back once the extension shows them. A fetch that was already out
-    // lands first.
-    const serveRows = (rows, then, attempt = 0) => {
+    // back once the extension shows them.
+    const serveRows = (rows, then) => {
         const wanted = rows.map(row => row.provider).join();
         serve.answer('GET /usage', rows);
         serve.answer('GET /cost', []);
-        if (!extension._fetchInFlight)
-            extension._fetchUsage();
-        if (!extension._fetchInFlight && extension._usageRows?.map(row => row.provider).join() === wanted) {
-            extension._render();
-            then();
-        } else if (attempt < 100) {
-            later(100, () => serveRows(rows, then, attempt + 1));
-        } else {
-            then(new Error(`the rows served never arrived: ${wanted}`));
-        }
+        afterUsage(error => {
+            if (!error)
+                extension._render();
+            then(error);
+        }, () => extension._usage.state.rows.map(row => row.provider).join() === wanted);
     };
 
     // Machines tab against canned GET /sync/status answers: two Machines
@@ -266,10 +275,9 @@ export function startUISmoke(extension, resultPath, helpers) {
             daily: [{date: today, providers: daily}],
         });
         extension._indicator._closeCostPanel();
-        // A client and a Machine Sync state of their own, so an answer the
-        // live ones still wait for changes nothing here; they come back at
-        // the end.
-        const live = {serve: extension._serve, sync: extension._sync};
+        // A client, Machine Sync state and usage monitor of their own, so an
+        // answer the live ones still wait for changes nothing here; new live
+        // ones follow at the end.
         const setSync = answer => {
             serve.answer('GET /sync/status', answer);
             extension._sync.tick();
@@ -740,11 +748,10 @@ export function startUISmoke(extension, resultPath, helpers) {
                                 !summary.some(text => text.includes('Machines')), {summary}));
                             extension._indicator.menu.close();
                             serve.clear();
-                            extension._serve = live.serve;
-                            extension._sync = live.sync;
+                            connectLive();
                             extension._spendScope = null;
                             setCosts(liveCosts);
-                            done();
+                            afterUsage(done);
                         } catch (error) {
                             done(error);
                         }
@@ -931,7 +938,7 @@ export function startUISmoke(extension, resultPath, helpers) {
             serveRows([], () => {
                 serve.clear();
                 extension._costSchedule.reset(); // the canned costs count for nothing
-                extension._fetchUsage();
+                extension._usage.refresh();
                 done(error);
             });
         };
@@ -1070,11 +1077,7 @@ export function startUISmoke(extension, resultPath, helpers) {
         };
         // Opening refetches from the CLI; install the fixtures after that
         // has landed.
-        const installRows = (attempt = 0) => {
-            if (extension._fetchInFlight && attempt < 50) {
-                later(100, () => installRows(attempt + 1));
-                return;
-            }
+        const installRows = () => {
             extension._rows = [
                 // Pace splits both bars: the session over pace, the week under.
                 {provider: 'claude', usage: {primary: {usedPercent: 42}, secondary: {usedPercent: 18},
@@ -1100,7 +1103,7 @@ export function startUISmoke(extension, resultPath, helpers) {
             extension._render();
             later(300, () => allTab());
         };
-        later(500, () => installRows());
+        afterUsage(error => error ? done_(error) : installRows());
     };
 
     // Run with USAGEBAR_UI_SMOKE_NO_CLI=1: the popover shows
@@ -1239,14 +1242,16 @@ export function startUISmoke(extension, resultPath, helpers) {
     const accountsSmoke = assertions => {
         let waited = 0;
         const ready = () => {
-            if ((!extension._accountCards?.get('openrouter')?.multi || !extension._accountKinds) && waited < 15000) {
+            const {accountKinds} = extension._usage.state;
+            if ((!extension._accountCards?.get('openrouter')?.multi || !accountKinds) && waited < 15000) {
                 waited += 250;
                 later(250, ready);
                 return;
             }
             try {
                 assertions.push(assertion('usage was asked for account rows',
-                    extension._usageAccountRows === true, {actual: String(extension._usageAccountRows)}));
+                    extension._usage.state.accountRows === true,
+                    {actual: String(extension._usage.state.accountRows)}));
                 assertions.push(assertion('one overview row per provider',
                     extension._rows.filter(row => row.provider === 'openrouter').length === 1,
                     {actual: extension._rows.map(row => row.provider)}));
@@ -2000,7 +2005,7 @@ export function startUISmoke(extension, resultPath, helpers) {
         const switchErrors = () => descendants(box())
             .filter(actor => hasClass(actor, 'usagebar-account-switch-error')).map(label => label.text);
         // From serve's rows: a lone slot has no entry in _accountCards.
-        const activeId = () => (extension._usageRows ?? [])
+        const activeId = () => extension._usage.state.rows
             .find(row => row.provider === 'claude' && row.active)?.accountId ?? null;
         const progressing = () => texts().some(text =>
             text === 'Switching account…' || text === 'Refreshing account status…');
