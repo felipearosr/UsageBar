@@ -226,17 +226,19 @@ export function startUISmoke(extension, resultPath, helpers) {
                 then(new Error('the /usage rows never arrived'));
         }));
     };
-    // Has serve answer /usage with `rows` until serve.clear(), and calls
-    // back once the extension shows them.
-    const serveRows = (rows, then) => {
+    // Has serve answer /usage with `rows` and /cost with `reports` until
+    // serve.clear(), and calls back once the extension shows them. Reports
+    // need a newly connected monitor: it has asked for no cost yet.
+    const serveRows = (rows, then, reports = []) => {
         const wanted = rows.map(row => row.provider).join();
         serve.answer('GET /usage', rows);
-        serve.answer('GET /cost', []);
+        serve.answerCosts(reports);
         afterUsage(error => {
             if (!error)
                 extension._render();
             then(error);
-        }, () => extension._usage.state.rows.map(row => row.provider).join() === wanted);
+        }, () => extension._usage.state.rows.map(row => row.provider).join() === wanted &&
+            reports.every(report => extension._usage.state.costs.some(cost => cost.provider === report.provider)));
     };
 
     // Machines tab against canned GET /sync/status answers: two Machines
@@ -285,6 +287,7 @@ export function startUISmoke(extension, resultPath, helpers) {
         };
         serve.answer('GET /health', {status: 'ok', capabilities: ['machineSync']});
         serve.answer('POST /sync/push', {status: 'pushed', uploaded: []});
+        serve.answer('GET /usage', []);
         // The canned answers need no serve, so they also come while the
         // real one is restarting and has no port.
         extension._connectServe(serve.client({port: () => extension._supervisor?.port || 1}));
@@ -409,15 +412,6 @@ export function startUISmoke(extension, resultPath, helpers) {
                         });
                     });
                 });
-            };
-            // This Machine's local cost report: the same $6 qa-laptop
-            // synced, so the All Machines total is $10, not $16.
-            const liveCosts = extension._costs;
-            const setCosts = costs => {
-                extension._costs = costs;
-                extension._costVersion++;
-                extension._costOverviewReports = {};
-                extension._costOverviewCache.clear();
             };
             // The dashboard's own Machine scope switch, with the All
             // Machines dashboard open: picking qa-desk redraws it and the
@@ -662,19 +656,13 @@ export function startUISmoke(extension, resultPath, helpers) {
                     });
                 });
             };
-            const scopeStep = next => {
-                setCosts([{
-                    provider: 'claude',
-                    source: 'qa-fixture',
-                    last30DaysCostUSD: 6,
-                    totals: {totalCost: 6},
-                    daily: [{
-                        date: today, totalCost: 6, totalTokens: 6000, inputTokens: 4800, outputTokens: 1200,
-                        modelBreakdowns: [{modelName: 'qa-shared-model', cost: 6, totalTokens: 6000}],
-                    }],
-                }]);
-                for (const {provider} of extension._rows) // no refetch replaces it
-                    extension._costSchedule.finished(provider, {timedOut: false, now: Date.now()});
+            // This Machine's local cost report: the same $6 qa-laptop
+            // synced, so the All Machines total is $10, not $16.
+            const scopeStep = next => serveRows([{provider: 'claude', usage: {primary: {usedPercent: 40}}}], error => {
+                if (error) {
+                    done(error);
+                    return;
+                }
                 extension._indicator._tabButtons.get('providers').emit('clicked', 1);
                 later(300, () => {
                     try {
@@ -716,7 +704,16 @@ export function startUISmoke(extension, resultPath, helpers) {
                         })));
                     });
                 });
-            };
+            }, [{
+                provider: 'claude',
+                source: 'qa-fixture',
+                last30DaysCostUSD: 6,
+                totals: {totalCost: 6},
+                daily: [{
+                    date: today, totalCost: 6, totalTokens: 6000, inputTokens: 4800, outputTokens: 1200,
+                    modelBreakdowns: [{modelName: 'qa-shared-model', cost: 6, totalTokens: 6000}],
+                }],
+            }]);
             const staleStep = () => {
                 setSync({...extension._sync.payload, error: "Couldn't reach the Sync Server", reason: 'network'});
                 later(200, () => {
@@ -750,7 +747,6 @@ export function startUISmoke(extension, resultPath, helpers) {
                             serve.clear();
                             connectLive();
                             extension._spendScope = null;
-                            setCosts(liveCosts);
                             afterUsage(done);
                         } catch (error) {
                             done(error);
@@ -937,7 +933,7 @@ export function startUISmoke(extension, resultPath, helpers) {
             extension._settings.reset('chip-display-mode');
             serveRows([], () => {
                 serve.clear();
-                extension._costSchedule.reset(); // the canned costs count for nothing
+                connectLive(); // the canned costs count for nothing
                 extension._usage.refresh();
                 done(error);
             });
@@ -1004,7 +1000,6 @@ export function startUISmoke(extension, resultPath, helpers) {
             extension._render();
             done(error);
         };
-        const fixtureCosts = extension._costs;
         extension._indicator._closeCostPanel();
         extension._indicator.menu.open();
         const allTab = () => {
@@ -1092,12 +1087,6 @@ export function startUISmoke(extension, resultPath, helpers) {
                 {provider: 'opencodego', usage: {primary: {usedPercent: 12}, loginMethod: 'API key'}},
                 {provider: 'alibabatokenplan', usage: {primary: {usedPercent: 95}}},
             ];
-            if (extension._costs !== fixtureCosts) {
-                extension._costs = fixtureCosts;
-                extension._costVersion++;
-                extension._costOverviewReports = {};
-                extension._costOverviewCache.clear();
-            }
             extension._view = 'providers';
             extension._selectedProvider = null;
             extension._render();
@@ -2109,8 +2098,6 @@ export function startUISmoke(extension, resultPath, helpers) {
         });
         extension._indicator.menu.open();
         step(500, () => {
-            // After the menu opened: the open menu's status-page checks
-            // would otherwise go out for these providers.
             serveRows([
                 {provider: 'claude', usage: {primary: {usedPercent: 42}}},
                 {provider: 'codex', usage: {primary: {usedPercent: 73}}},
@@ -2190,7 +2177,7 @@ export function startUISmoke(extension, resultPath, helpers) {
     const costSmoke = assertions => {
         try {
             const dates = buildCostDateRange(COST_HISTORY_DAYS);
-            const providers = ['claude', 'codex', 'opencodego', 'gemini', 'cursor'];
+            const providers = ['claude', 'codex', 'copilot', 'gemini', 'cursor'];
             const compact = extension._buildCompactRow({
                 provider: 'claude',
                 usage: {primary: {usedPercent: 25}},
@@ -2214,7 +2201,7 @@ export function startUISmoke(extension, resultPath, helpers) {
             assertions.push(assertion('mini trend chart caps at 30 days',
                 chartPoints(trendReport).length === TREND_CHART_DAYS,
                 {actual: chartPoints(trendReport).length}));
-            extension._costs = providers.map((provider, providerIndex) => ({
+            const reports = providers.map((provider, providerIndex) => ({
                 provider,
                 source: 'qa-fixture',
                 totals: {totalCost: 1},
@@ -2236,89 +2223,95 @@ export function startUISmoke(extension, resultPath, helpers) {
                     };
                 }),
             }));
-            extension._costVersion++;
-            extension._costOverviewReports = {};
-            extension._costOverviewCache.clear();
-            const overview = extension._costOverview(30);
-            extension._showCostPanel(extension._indicator, overview, 30);
-
-            later(500, () => {
-                try {
-                    const refs = extension._indicator._costPanel.child?._usagebarSmoke;
-                    // The app theme the run picked (system unless set).
-                    const system = extension._settings.get_string('app-theme') === 'system';
-                    assertions.push(assertion('app theme is applied to the popover',
-                        extension._indicator.menu.box.has_style_class_name('usagebar-theme-system') === system));
-                    assertions.push(assertion('app theme is applied to the cost panel',
-                        extension._indicator._costPanel.has_style_class_name('usagebar-theme-system') === system));
-                    // The light palette for `light`, and for `auto` or
-                    // `system` on a light shell.
-                    const light = appThemeIsLight(extension._settings.get_string('app-theme'),
-                        Main.getStyleVariant?.());
-                    assertions.push(assertion('light palette follows the shell style',
-                        [
-                            extension._indicator.menu.box,
-                            extension._indicator._scopeListHost,
-                            extension._indicator._costPanel,
-                        ]
-                            .every(actor => actor.has_style_class_name('usagebar-light') === light),
-                        {light, variant: Main.getStyleVariant?.() ?? null}));
-                    assertions.push(painted('cost panel is painted', refs?.panel));
-                    assertions.push(painted('dashboard header is painted', refs?.header));
-                    assertions.push(painted('day filter group is painted', refs?.rangeSwitch));
-                    for (const days of [1, 7, 30, 90])
-                        assertions.push(painted(`${days}-day filter is painted`, refs?.rangeButtons.get(days)));
-                    assertions.push(painted('Cost tab is painted', refs?.metricButtons.get('cost')));
-                    assertions.push(painted('Tokens tab is painted', refs?.metricButtons.get('tokens')));
-                    assertions.push(painted('Model tab is painted', refs?.modelButton));
-                    assertions.push(painted('Day tab is painted', refs?.dayButton));
-                    assertions.push(...markAssertions('cost dashboard',
-                        extension._indicator._costPanel, []));
-                    assertions.push(assertion('chart is capped at four providers',
-                        refs?.chartProviderCount === 4,
-                        {actual: refs?.chartProviderCount ?? null}));
-
-                    refs.metricButtons.get('tokens').emit('clicked', 1);
-                    refs.dayButton.emit('clicked', 1);
-                    later(150, () => {
-                        try {
-                            assertions.push(assertion('Tokens tab changes the chart',
-                                refs.chartTitle.text === 'Daily tokens',
-                                {actual: refs.chartTitle.text}));
-                            assertions.push(assertion('Day tab changes the breakdown',
-                                refs.dayTable.visible && !refs.modelTable.visible));
-                            refs.rangeButtons.get(7).emit('clicked', 1);
-                            later(250, () => {
-                                try {
-                                    const next = extension._indicator._costPanel.child?._usagebarSmoke;
-                                    assertions.push(assertion('7-day filter changes the range',
-                                        extension._indicator._costPanel._usagebarRangeDays === 7));
-                                    assertions.push(painted('selected 7-day filter remains painted',
-                                        next?.rangeButtons.get(7)));
-                                    popoverSmoke(assertions, error => {
-                                        if (error) {
-                                            finish(assertions, error);
-                                            return;
-                                        }
-                                        // The final screenshot is of the dashboard.
-                                        extension._showCostPanel(extension._indicator, extension._costOverview(30), 30);
-                                        later(400, () => finish(assertions));
-                                    });
-                                } catch (error) {
-                                    finish(assertions, error);
-                                }
-                            });
-                        } catch (error) {
-                            finish(assertions, error);
-                        }
-                    });
-                } catch (error) {
+            connectLive();
+            serveRows(providers.map(provider => ({provider, usage: {primary: {usedPercent: 40}}})), error => {
+                if (error)
                     finish(assertions, error);
-                }
-            });
+                else
+                    dashboardSmoke(assertions);
+            }, reports);
         } catch (error) {
             finish(assertions, error);
         }
+    };
+
+    // The cost dashboard over the reports costSmoke gave serve.
+    const dashboardSmoke = assertions => {
+        extension._showCostPanel(extension._indicator, extension._costOverview(30), 30);
+        later(500, () => {
+            try {
+                const refs = extension._indicator._costPanel.child?._usagebarSmoke;
+                // The app theme the run picked (system unless set).
+                const system = extension._settings.get_string('app-theme') === 'system';
+                assertions.push(assertion('app theme is applied to the popover',
+                    extension._indicator.menu.box.has_style_class_name('usagebar-theme-system') === system));
+                assertions.push(assertion('app theme is applied to the cost panel',
+                    extension._indicator._costPanel.has_style_class_name('usagebar-theme-system') === system));
+                // The light palette for `light`, and for `auto` or
+                // `system` on a light shell.
+                const light = appThemeIsLight(extension._settings.get_string('app-theme'),
+                    Main.getStyleVariant?.());
+                assertions.push(assertion('light palette follows the shell style',
+                    [
+                        extension._indicator.menu.box,
+                        extension._indicator._scopeListHost,
+                        extension._indicator._costPanel,
+                    ]
+                        .every(actor => actor.has_style_class_name('usagebar-light') === light),
+                    {light, variant: Main.getStyleVariant?.() ?? null}));
+                assertions.push(painted('cost panel is painted', refs?.panel));
+                assertions.push(painted('dashboard header is painted', refs?.header));
+                assertions.push(painted('day filter group is painted', refs?.rangeSwitch));
+                for (const days of [1, 7, 30, 90])
+                    assertions.push(painted(`${days}-day filter is painted`, refs?.rangeButtons.get(days)));
+                assertions.push(painted('Cost tab is painted', refs?.metricButtons.get('cost')));
+                assertions.push(painted('Tokens tab is painted', refs?.metricButtons.get('tokens')));
+                assertions.push(painted('Model tab is painted', refs?.modelButton));
+                assertions.push(painted('Day tab is painted', refs?.dayButton));
+                assertions.push(...markAssertions('cost dashboard',
+                    extension._indicator._costPanel, []));
+                assertions.push(assertion('chart is capped at four providers',
+                    refs?.chartProviderCount === 4,
+                    {actual: refs?.chartProviderCount ?? null}));
+
+                refs.metricButtons.get('tokens').emit('clicked', 1);
+                refs.dayButton.emit('clicked', 1);
+                later(150, () => {
+                    try {
+                        assertions.push(assertion('Tokens tab changes the chart',
+                            refs.chartTitle.text === 'Daily tokens',
+                            {actual: refs.chartTitle.text}));
+                        assertions.push(assertion('Day tab changes the breakdown',
+                            refs.dayTable.visible && !refs.modelTable.visible));
+                        refs.rangeButtons.get(7).emit('clicked', 1);
+                        later(250, () => {
+                            try {
+                                const next = extension._indicator._costPanel.child?._usagebarSmoke;
+                                assertions.push(assertion('7-day filter changes the range',
+                                    extension._indicator._costPanel._usagebarRangeDays === 7));
+                                assertions.push(painted('selected 7-day filter remains painted',
+                                    next?.rangeButtons.get(7)));
+                                popoverSmoke(assertions, error => {
+                                    if (error) {
+                                        finish(assertions, error);
+                                        return;
+                                    }
+                                    // The final screenshot is of the dashboard.
+                                    extension._showCostPanel(extension._indicator, extension._costOverview(30), 30);
+                                    later(400, () => finish(assertions));
+                                });
+                            } catch (error) {
+                                finish(assertions, error);
+                            }
+                        });
+                    } catch (error) {
+                        finish(assertions, error);
+                    }
+                });
+            } catch (error) {
+                finish(assertions, error);
+            }
+        });
     };
 
     return host;

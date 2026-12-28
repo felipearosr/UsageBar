@@ -10,6 +10,7 @@ const PLAIN = 'GET /usage';
 const ROWS = 'GET /usage?accounts=all';
 const KINDS = 'GET /accounts/kinds';
 const LIST = 'GET /accounts?provider=openrouter';
+const COST = 'GET /cost';
 const START = Date.parse('2026-09-24T12:00:00Z');
 const PERSONAL = 'token:11111111-1111-1111-1111-111111111111';
 const WORK = 'token:22222222-2222-2222-2222-222222222222';
@@ -29,9 +30,10 @@ const row = (accountId = undefined) => ({provider: 'openrouter', accountId, usag
 
 // A UsageMonitor on a real ServeClient and SyncMonitor over a FakeServe that
 // answers at once. Time stands still until advance(), which runs due timers.
-function harness({health = NO_ROWS, hooks = {}, start = true} = {}) {
-    const fake = new FakeServe();
-    const h = {fake, now: START, timers: new Map(), log: [], errors: []};
+// real: what the FakeServe asks for everything not canned.
+function harness({health = NO_ROWS, hooks = {}, start = true, localCosts = {}, real = null} = {}) {
+    const fake = new FakeServe(real);
+    const h = {fake, now: START, timers: new Map(), log: [], errors: [], changed: []};
     let lastId = 0;
     fake.answer(HEALTH, health);
     fake.answer(PLAIN, () => [row()]);
@@ -59,6 +61,11 @@ function harness({health = NO_ROWS, hooks = {}, start = true} = {}) {
             h.errors.push(args[0].message);
             hook('error')(...args);
         },
+        onCosts: providers => {
+            h.changed.push(providers);
+            hook('costs')(providers);
+        },
+        localCosts,
     });
     h.advance = secs => {
         const end = h.now + secs * 1000;
@@ -72,12 +79,16 @@ function harness({health = NO_ROWS, hooks = {}, start = true} = {}) {
         }
         h.now = end;
     };
-    // The requests `act` sends, without Machine Sync's own.
-    h.sent = act => {
+    const requests = act => {
         const before = fake.requests.length;
         act();
-        return fake.requests.slice(before).filter(request => !request.includes('/sync/'));
+        return fake.requests.slice(before);
     };
+    // The requests `act` sends, without Machine Sync's own and those for cost.
+    h.sent = act => requests(act).filter(request => !request.includes('/sync/') && !request.startsWith(COST));
+    // The providers whose cost `act` asks serve for.
+    h.asked = act => requests(act).filter(request => request.startsWith(COST))
+        .map(request => decodeURIComponent(/provider=([^&]*)/.exec(request)[1]));
     // Seconds until each timer that is set.
     h.due = () => [...h.timers.values()].map(timer => (timer.at - h.now) / 1000);
     // Serve is up and the first /usage has landed.
@@ -478,5 +489,433 @@ test('stop() inside any callback ends everything there', async () => {
         assert.equal(h.log.at(-1), name);
         assert.deepEqual(h.due(), [], name);
         assert.equal(await settled(h.monitor.refreshAfterChange()), false);
+    }
+});
+
+// ---------- Cost ----------
+
+const MINUTE = 60;
+const TIMED_OUT = {code: 1, message: 'claude cost refresh timed out', kind: 'provider'};
+
+const cost = (provider, totalCost = 1) => ({provider, daily: [{date: '2026-09-24', totalCost}]});
+const costKey = provider => `${COST}?provider=${provider}&days=90`;
+const timeOut = (h, key = COST) => h.fake.answer(key, {error: 'busy'}, {status: 504});
+const refreshCosts = h => h.asked(() => h.monitor.refreshCosts());
+const nextTurn = () => new Promise(setImmediate);
+
+// A harness whose /usage has a row for each of `providers`.
+function costHarness(providers, options = {}) {
+    const h = harness(options);
+    h.fake.answer(PLAIN, () => providers.map(provider => ({provider, usage: usage(20)})));
+    return h;
+}
+
+// The next /usage never lands, so only refreshCosts() asks for cost.
+function stopPolls(h) {
+    h.fake.hold(PLAIN);
+}
+
+// `providers` are asked again exactly `secs` from now, and nothing before.
+function assertNextAsked(h, providers, secs, message) {
+    assert.deepEqual(h.asked(() => {
+        h.monitor.refreshCosts();
+        h.advance(secs - 0.5);
+        h.monitor.refreshCosts();
+    }), [], message);
+    h.now += 500; // not advance(): a poll due right now would ask first
+    assert.deepEqual(refreshCosts(h), providers, message);
+}
+
+test('cost is asked right after /usage, and again after 2 minutes', () => {
+    // Two Provider Accounts of a provider are one request.
+    const h = costHarness(['claude', 'codex', 'claude']);
+    h.fake.answerCosts([cost('claude')]);
+    h.poll();
+    assert.deepEqual(h.fake.requests.slice(-3), [PLAIN, costKey('claude'), costKey('codex')]);
+    assert.deepEqual(h.monitor.state.costs, [cost('claude')]);
+    assertNextAsked(h, ['claude', 'codex'], 2 * MINUTE);
+    assertNextAsked(h, ['claude', 'codex'], 2 * MINUTE);
+});
+
+test('polling alone asks for cost at the first /usage after 2 minutes', () => {
+    const h = costHarness(['claude']);
+    h.fake.answerCosts([]);
+    h.poll();
+    assert.deepEqual([1, 2, 3].map(() => h.asked(() => h.advance(55))), [[], [], ['claude']]);
+});
+
+test('no cost is asked before start(), without rows or after a failed /usage', () => {
+    const idle = costHarness(['claude'], {start: false});
+    assert.deepEqual(refreshCosts(idle), []);
+    const h = costHarness([]);
+    assert.deepEqual(h.asked(() => h.poll()), []);
+    assert.deepEqual(refreshCosts(h), []);
+    h.fake.fail(PLAIN);
+    assert.deepEqual(h.asked(() => h.advance(55)), []);
+});
+
+test('timeouts in a row wait 4, 8, then 10 minutes, and a success starts again', () => {
+    const h = costHarness(['claude']);
+    timeOut(h);
+    h.poll();
+    for (const minutes of [4, 8, 10, 10])
+        assertNextAsked(h, ['claude'], minutes * MINUTE);
+    h.fake.answerCosts([]);
+    assertNextAsked(h, ['claude'], 10 * MINUTE);
+    timeOut(h);
+    assertNextAsked(h, ['claude'], 2 * MINUTE);
+    assertNextAsked(h, ['claude'], 4 * MINUTE);
+});
+
+test('timeouts of one provider do not delay another', () => {
+    const h = costHarness(['claude', 'codex']);
+    h.fake.answerCosts([]);
+    timeOut(h, costKey('claude'));
+    assert.deepEqual(h.asked(() => h.poll()), ['claude', 'codex']);
+    assertNextAsked(h, ['codex'], 2 * MINUTE);
+    assertNextAsked(h, ['codex'], 2 * MINUTE);
+    assert.deepEqual(refreshCosts(h), ['claude']);
+    assertNextAsked(h, ['codex'], 2 * MINUTE);
+});
+
+test('providers that timed out are asked one at a time, after the working ones', () => {
+    const h = costHarness(['claude', 'codex', 'gemini']);
+    h.fake.answerCosts([]);
+    // Claude's scan took all the time; Codex's never started.
+    timeOut(h, costKey('claude'));
+    timeOut(h, costKey('codex'));
+    h.fake.hold(costKey('codex'));
+    assert.deepEqual(h.asked(() => h.poll()), ['claude', 'codex', 'gemini']);
+    h.advance(1);
+    h.fake.release(costKey('codex'));
+    stopPolls(h);
+    h.advance(300);
+    assert.deepEqual(refreshCosts(h), ['gemini']);
+    assert.deepEqual(refreshCosts(h), ['claude']);
+    h.fake.answer(costKey('codex'), []);
+    assert.deepEqual(refreshCosts(h), ['codex']);
+    assert.deepEqual(refreshCosts(h), []);
+    timeOut(h, costKey('codex'));
+    h.advance(2 * MINUTE);
+    assert.deepEqual(refreshCosts(h), ['codex', 'gemini']);
+    // Fewest timeouts first, however long the other has waited.
+    h.advance(8 * MINUTE);
+    assert.deepEqual(refreshCosts(h), ['codex']);
+    assert.deepEqual(refreshCosts(h), ['claude']);
+    assert.deepEqual(refreshCosts(h), ['gemini']);
+    assert.deepEqual(refreshCosts(h), []);
+});
+
+test('a provider that timed out gets its turn while others are due at every poll', () => {
+    const h = costHarness(['claude', 'codex', 'copilot', 'gemini']);
+    h.fake.answerCosts([]);
+    timeOut(h, costKey('claude'));
+    // The quick ones answer one poll apart. Until Claude gets a turn, each
+    // later poll finds another of them due.
+    h.fake.hold(costKey('copilot'));
+    h.fake.hold(costKey('gemini'));
+    h.poll();
+    const timedOutAt = h.now;
+    for (const provider of ['copilot', 'gemini']) {
+        assert.deepEqual(h.asked(() => h.advance(55)), []);
+        h.fake.release(costKey(provider));
+    }
+    const turns = [];
+    while (h.now - timedOutAt < 20 * MINUTE * 1000) {
+        const asked = h.asked(() => h.advance(55));
+        if (!turns.length)
+            assert.equal(asked.length, 1);
+        if (asked.includes('claude')) {
+            assert.deepEqual(asked, ['claude']);
+            turns.push((h.now - timedOutAt) / 1000);
+        }
+    }
+    // Due after 240 s, then 480 s later, and asked at most 120 s and one poll after that.
+    assert.equal(turns.length, 2);
+    assert.ok(turns[0] <= 240 + 175, `first at ${turns[0]} s`);
+    assert.ok(turns[1] - turns[0] <= 480 + 175, `second after ${turns[1] - turns[0]} s`);
+});
+
+test('a clock set back makes a provider due', () => {
+    const h = costHarness(['claude']);
+    timeOut(h);
+    h.poll();
+    assert.deepEqual(refreshCosts(h), []);
+    h.now -= 1;
+    assert.deepEqual(refreshCosts(h), ['claude']);
+});
+
+test('what counts as a timeout', () => {
+    const answers = (...reports) => h => h.fake.answer(COST, reports);
+    const claude = fields => answers({provider: 'claude', ...fields});
+    const cases = [
+        ['HTTP 504', h => timeOut(h), true],
+        ['HTTP 500', h => h.fake.answer(COST, {error: 'busy'}, {status: 500}), false],
+        ['no connection', h => h.fake.fail(COST), false],
+        ['a refresh without a last good report', claude({error: TIMED_OUT}), true],
+        ['a refresh with one', claude({daily: [{totalCost: 1}], refreshError: TIMED_OUT}), true],
+        ['no report', answers(), false],
+        ['a null report', answers(null), false],
+        ['a string', answers('timed out'), false],
+        ['a list', answers([]), false],
+        ['an empty report', answers({}), false],
+        ['a report without a provider', answers({error: TIMED_OUT}), false],
+        ['another provider’s report', answers({provider: 'codex', error: TIMED_OUT}), false],
+        ['no days', claude({daily: []}), false],
+        ['a null error', claude({error: null}), false],
+        ['an error that is a string', claude({error: 'timed out'}), false],
+        ['an error without a message', claude({error: {}}), false],
+        ['a message that is a number', claude({error: {message: 504}}), false],
+        ['"timed out" not at the end', claude({error: {message: 'timed out reading, then failed'}}), false],
+        ['another refresh error', claude({refreshError: {message: 'no logs'}}), false],
+    ];
+    for (const [name, arrange, timedOut] of cases) {
+        const h = costHarness(['claude']);
+        h.fake.answerCosts([]); // data first: every later failure is recorded
+        h.poll();
+        arrange(h);
+        assertNextAsked(h, ['claude'], 2 * MINUTE, name);
+        assertNextAsked(h, ['claude'], (timedOut ? 4 : 2) * MINUTE, name);
+    }
+});
+
+test('a failure before any cost data is asked again at the next poll', () => {
+    const h = costHarness(['claude']);
+    h.fake.fail(COST);
+    assert.deepEqual(h.asked(() => h.poll()), ['claude']);
+    assert.deepEqual(h.asked(() => h.advance(55)), ['claude']);
+    assert.deepEqual(h.monitor.state.costs, []);
+});
+
+test('a failure after any answer, even an empty one, waits 2 minutes', () => {
+    const h = costHarness(['claude']);
+    h.fake.answerCosts([]);
+    h.poll();
+    h.fake.fail(COST);
+    assertNextAsked(h, ['claude'], 2 * MINUTE);
+    assertNextAsked(h, ['claude'], 2 * MINUTE);
+});
+
+test('a request that ran out of time before any cost data waits 4 minutes', () => {
+    const real = (_request, cb) => cb(null, Object.assign(new Error('No answer.'), {timedOut: true}));
+    const h = costHarness(['claude'], {real});
+    assert.deepEqual(h.asked(() => h.poll()), ['claude']);
+    assertNextAsked(h, ['claude'], 4 * MINUTE);
+});
+
+test('a failed refresh keeps the last report that had days', () => {
+    const h = costHarness(['claude']);
+    h.fake.answerCosts([cost('claude')]);
+    h.poll();
+    h.fake.answerCosts([{provider: 'claude', daily: [], error: {message: 'no logs'}}]);
+    assertNextAsked(h, ['claude'], 2 * MINUTE);
+    assert.deepEqual(h.monitor.state.costs, [cost('claude')]);
+    assert.deepEqual(h.changed, [['claude']]);
+});
+
+test('a failed report shows when there was none with days', () => {
+    const h = costHarness(['claude']);
+    const failed = message => ({provider: 'claude', error: {message}});
+    for (const message of ['no logs', 'no access']) {
+        h.fake.answerCosts([failed(message)]);
+        if (message === 'no logs')
+            h.poll();
+        else
+            assertNextAsked(h, ['claude'], 2 * MINUTE);
+        assert.deepEqual(h.monitor.state.costs, [failed(message)]);
+    }
+});
+
+test('state.costs is a new array only when a report changed', () => {
+    const h = costHarness(['claude', 'codex']);
+    h.fake.answerCosts([cost('claude'), cost('codex')]);
+    h.poll();
+    const {costs} = h.monitor.state;
+    assert.deepEqual(h.changed, [['claude'], ['codex']]);
+    h.changed.length = 0;
+    assertNextAsked(h, ['claude', 'codex'], 2 * MINUTE);
+    h.fake.answerCosts([]);
+    assertNextAsked(h, ['claude', 'codex'], 2 * MINUTE);
+    assert.equal(h.monitor.state.costs, costs);
+    assert.deepEqual(h.changed, []);
+    h.fake.answerCosts([cost('claude'), cost('codex', 2)]);
+    assertNextAsked(h, ['claude', 'codex'], 2 * MINUTE);
+    assert.notEqual(h.monitor.state.costs, costs);
+    assert.deepEqual(h.monitor.state.costs, [cost('claude'), cost('codex', 2)]);
+    assert.deepEqual(costs, [cost('claude'), cost('codex')]);
+    assert.deepEqual(h.changed, [['codex']]);
+});
+
+test('an answer with several reports gives one onCosts, without the odd ones', () => {
+    const h = costHarness(['claude']);
+    h.fake.answer(COST, [null, 'odd', {daily: []}, {provider: 7}, cost('claude'), cost('codex')]);
+    h.poll();
+    assert.deepEqual(h.changed, [['claude', 'codex']]);
+    assert.deepEqual(h.monitor.state.costs, [cost('claude'), cost('codex')]);
+});
+
+test('reports are applied one at a time, with one round out', () => {
+    const h = costHarness(['claude', 'codex']);
+    h.fake.answerCosts([cost('claude'), cost('codex')]);
+    h.fake.hold(costKey('claude'));
+    h.fake.hold(costKey('codex'));
+    h.poll();
+    h.fake.release(costKey('codex'));
+    assert.deepEqual(h.monitor.state.costs, [cost('codex')]);
+    // Codex is due again by then, but Claude's request is still out.
+    assert.deepEqual(h.asked(() => h.advance(3 * MINUTE)), []);
+    assert.deepEqual(refreshCosts(h), []);
+    h.fake.release(costKey('claude'));
+    assert.deepEqual(h.monitor.state.costs, [cost('codex'), cost('claude')]);
+    assert.deepEqual(h.changed, [['codex'], ['claude']]);
+    assert.deepEqual(refreshCosts(h), ['codex']);
+});
+
+test('a cost round that is out when serve restarts stays out, and counts', () => {
+    const h = costHarness(['claude']);
+    h.fake.answerCosts([cost('claude')]);
+    h.fake.hold(COST);
+    h.poll();
+    h.serve.serveRestarted();
+    assert.deepEqual(h.asked(() => h.poll()), []);
+    h.fake.release(COST);
+    assert.deepEqual(h.monitor.state.costs, [cost('claude')]);
+    assertNextAsked(h, ['claude'], 2 * MINUTE);
+});
+
+test('the round has ended when its last onCosts runs', () => {
+    const h = costHarness(['claude', 'codex'], {hooks: {costs: ({monitor}) => monitor.refreshCosts()}});
+    h.fake.answerCosts([cost('codex')]);
+    timeOut(h, costKey('claude'));
+    h.poll();
+    stopPolls(h);
+    h.advance(4 * MINUTE);
+    h.fake.answerCosts([cost('codex', 2)]);
+    assert.deepEqual(refreshCosts(h), ['codex', 'claude']);
+});
+
+test('a local provider is read here and never asked of serve', async () => {
+    let reads = 0;
+    const h = costHarness(['local', 'constructor'], {localCosts: {
+        local: async () => cost('local', ++reads),
+    }});
+    h.fake.answer(COST, []);
+    // An odd id is not mistaken for a local one.
+    assert.deepEqual(h.asked(() => h.poll()), ['constructor']);
+    await nextTurn();
+    assert.deepEqual(h.monitor.state.costs, [cost('local', 1)]);
+    assert.deepEqual(h.changed, [['local']]);
+    assertNextAsked(h, ['constructor'], 2 * MINUTE);
+    await nextTurn();
+    assert.deepEqual(h.monitor.state.costs, [cost('local', 2)]);
+});
+
+test('a local provider with nothing to read, or that fails, waits 2 minutes', async t => {
+    const [warned] = muted(t, 'warn');
+    const readers = [
+        async () => null,
+        async () => {
+            throw new Error('no database, timed out');
+        },
+        () => {
+            throw new Error('no python');
+        },
+    ];
+    for (const read of readers) {
+        let reads = 0;
+        const h = costHarness(['local'], {localCosts: {
+            local: () => {
+                reads++;
+                return read();
+            },
+        }});
+        h.poll();
+        await nextTurn();
+        stopPolls(h);
+        h.advance(2 * MINUTE - 0.5);
+        h.monitor.refreshCosts();
+        assert.equal(reads, 1);
+        h.advance(0.5);
+        h.monitor.refreshCosts();
+        assert.equal(reads, 2);
+        await nextTurn();
+        assert.deepEqual([h.monitor.state.costs, h.changed], [[], []]);
+    }
+    assert.deepEqual([...new Set(warned.calls.map(call => call.arguments[0]))], [
+        'usagebar: local local cost failed: no database, timed out',
+        'usagebar: local local cost failed: no python',
+    ]);
+});
+
+test('a local report is cost data, nothing to read is not', async () => {
+    for (const [report, asked] of [[cost('local'), []], [null, ['claude']]]) {
+        const h = costHarness(['local', 'claude'], {localCosts: {local: async () => report}});
+        h.fake.fail(COST);
+        h.poll();
+        await nextTurn();
+        // Claude's first failure came before the local report.
+        assert.deepEqual(h.asked(() => h.advance(55)), ['claude']);
+        assert.deepEqual(h.asked(() => h.advance(55)), asked);
+    }
+});
+
+test('stop() while a cost round is out drops its answers', async t => {
+    const [warned] = muted(t, 'warn');
+    const ends = [];
+    const pending = () => new Promise((resolve, reject) => ends.push({resolve, reject}));
+    const h = costHarness(['claude', 'local', 'other'], {localCosts: {local: pending, other: pending}});
+    h.fake.answerCosts([cost('claude')]);
+    h.fake.hold(COST);
+    h.poll();
+    const {costs} = h.monitor.state;
+    h.monitor.stop();
+    assert.deepEqual(h.asked(() => {
+        h.fake.release(COST);
+        h.advance(3 * MINUTE);
+        h.monitor.refreshCosts();
+    }), []);
+    ends[0].resolve(cost('local'));
+    ends[1].reject(new Error('cancelled'));
+    await nextTurn();
+    assert.equal(h.monitor.state.costs, costs);
+    assert.deepEqual([costs, h.changed, warned.callCount(), ends.length], [[], [], 0, 2]);
+});
+
+test('stop() inside onCosts sends no more of the round', async () => {
+    let reads = 0;
+    const h = costHarness(['claude', 'codex', 'local'], {
+        hooks: {costs: ({monitor}) => monitor.stop()},
+        localCosts: {local: async () => cost('local', ++reads)},
+    });
+    h.fake.answerCosts([cost('claude'), cost('codex')]);
+    assert.deepEqual(h.asked(() => h.poll()), ['claude']);
+    await nextTurn();
+    assert.deepEqual([h.monitor.state.costs, h.changed, reads], [[cost('claude')], [['claude']], 0]);
+    assert.deepEqual(h.due(), []);
+});
+
+test('a throwing onCosts stops neither the round nor polling', t => {
+    const h = costHarness(['claude', 'codex'], {hooks: {
+        costs: () => {
+            throw new Error('render bug');
+        },
+    }});
+    const [logged] = muted(t, 'error');
+    h.fake.answerCosts([cost('claude'), cost('codex')]);
+    assert.deepEqual(h.asked(() => h.poll()), ['claude', 'codex']);
+    assert.equal(logged.callCount(), 2);
+    assert.equal(h.monitor.state.costs.length, 2);
+    assert.deepEqual([h.errors, h.due()], [[], [55]]);
+    assertNextAsked(h, ['claude', 'codex'], 2 * MINUTE);
+});
+
+test('an onUsage that throws or stops the monitor asks for no cost', t => {
+    muted(t, 'error');
+    const fail = () => {
+        throw new Error('render bug');
+    };
+    for (const usageHook of [fail, ({monitor}) => monitor.stop()]) {
+        const h = costHarness(['claude'], {hooks: {usage: usageHook}});
+        assert.deepEqual(h.asked(() => h.poll()), []);
     }
 });

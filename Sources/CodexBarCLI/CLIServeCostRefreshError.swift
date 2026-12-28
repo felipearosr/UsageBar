@@ -3,7 +3,7 @@ import Foundation
 /// UsageBar: serve answers a failed cost refresh with the last good rows and drops the error, so a client could not
 /// tell that its request timed out and kept asking at the normal rate. Such a row now carries the error of the failed
 /// refresh as `refreshError`, an object with at least `message` (#254). The GNOME extension waits longer when that
-/// message ends with "timed out" (costschedule.js).
+/// message ends with "timed out" (usagemonitor.js).
 extension CLIServeResponseCache {
     static func forkCostItem(_ lastGood: [String: Any], refreshError: Any?) -> [String: Any] {
         var item = lastGood

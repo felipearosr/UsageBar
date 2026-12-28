@@ -1,5 +1,6 @@
 // The Quota rows of /usage, each provider's key Provider Accounts and the kinds
-// of account it can add, plus when to ask serve for them again.
+// of account it can add and each provider's cost, plus when to ask serve for
+// them again.
 //
 // On the first poll after serve (re)starts, with no capability report known
 // yet, /usage waits for /health so it asks for the right rows once
@@ -8,6 +9,10 @@
 // a good /health or the end of that window lets /usage go. A failed /health
 // (serve reports its port before it listens, so the first ones are often
 // refused) is retried while the window is open; retries never move it.
+//
+// Cost has no timer of its own: after each /usage that landed, and whenever
+// refreshCosts() is called, the providers that are due (CostSchedule) are asked
+// in one round. No other round starts until every request of it has ended.
 //
 // `serve` is a ServeClient and `sync` the SyncMonitor on it, whose onHealth
 // calls healthAnswered(). The clock and the timers belong to the caller, so
@@ -25,6 +30,66 @@ const POLL_UPGRADE_SECS = 1; // the answer was plain, but serve has account rows
 const POLL_RETRY_SECS = 10; // serve starting up / transient failure
 const REPORT_WAIT_SECS = 2;
 const REPORT_RETRY_SECS = 0.25;
+export const COST_HISTORY_DAYS = 90; // how far back cost goes; /cost?days= takes it
+const COST_TTL_SECS = 120;
+const COST_RETRY_MAX_SECS = 600;
+
+function saysTimedOut(error) {
+    return typeof error?.message === 'string' && error.message.endsWith('timed out');
+}
+
+// Takes one provider's /cost report and the ServeError (serveclient.js), either
+// may be null. `refreshError` comes with the last good report, which serve
+// sends again when the refresh failed.
+function isCostTimeout(report, error) {
+    return error?.timedOut === true || error?.status === 504 ||
+        saysTimedOut(report?.error) || saysTimedOut(report?.refreshError);
+}
+
+// When to ask serve for each provider's cost again. A cost scan that timed out
+// is heavy, and asking for it every two minutes keeps the disk busy most of the
+// time, so repeated timeouts wait longer and longer. serve keeps what a cut off
+// scan has read, so the wait stays short enough for a long history to get done.
+// Each provider has its own wait: one slow scan must not hold back the others.
+// The caller passes `now` in ms.
+class CostSchedule {
+    constructor() {
+        this._last = new Map(); // provider → {at, timeouts}, timeouts in a row
+    }
+
+    due(provider, now) {
+        const last = this._last.get(provider);
+        // A clock set back would otherwise block the provider until it catches up.
+        if (!last || now < last.at)
+            return true;
+        const delaySecs = Math.min(COST_TTL_SECS * 2 ** last.timeouts, COST_RETRY_MAX_SECS);
+        return now - last.at >= delaySecs * 1000;
+    }
+
+    // The providers to ask now. serve scans one provider's logs at a time and the
+    // others' time runs out while they wait, so a provider that timed out isn't
+    // asked together with others. The ones that work go first, but only until it
+    // has been due for a while: some of them may be due at every poll. Of several
+    // that timed out, the one with the fewest timeouts goes first: it may only
+    // have waited for another.
+    next(providers, now) {
+        const due = providers.filter(provider => this.due(provider, now));
+        const timeouts = provider => this._last.get(provider)?.timeouts ?? 0;
+        const working = due.filter(provider => timeouts(provider) === 0);
+        const overdue = due.filter(provider => timeouts(provider) > 0 &&
+            this.due(provider, now - COST_TTL_SECS * 1000));
+        if (working.length && !overdue.length)
+            return working;
+        return (overdue.length ? overdue : due).sort((a, b) => timeouts(a) - timeouts(b) ||
+            this._last.get(a).at - this._last.get(b).at).slice(0, 1);
+    }
+
+    // The provider's request ended, with an answer or a failure.
+    finished(provider, {timedOut, now}) {
+        const timeouts = timedOut ? (this._last.get(provider)?.timeouts ?? 0) + 1 : 0;
+        this._last.set(provider, {at: now, timeouts});
+    }
+}
 
 export class UsageMonitor {
     // addTimeout(secs, cb)  runs cb once after `secs` (fractions allowed);
@@ -34,7 +99,11 @@ export class UsageMonitor {
     // onUsage()             new rows are in `state`; throwing makes the fetch
     //                       count as failed
     // onAccounts()          `state` has new account lists or kinds
-    // onError(error)        a fetch failed
+    // onError(error)        a /usage fetch failed
+    // onCosts(providers)    these providers' reports in `state.costs` changed
+    // localCosts            provider → () => Promise<report or null>, for the
+    //                       providers whose cost is read on this computer and
+    //                       never asked of serve; null: nothing to read
     constructor({
         serve,
         sync,
@@ -45,6 +114,8 @@ export class UsageMonitor {
         onUsage = () => {},
         onAccounts = () => {},
         onError = () => {},
+        onCosts = () => {},
+        localCosts = {},
     }) {
         this._serve = serve;
         this._sync = sync;
@@ -55,6 +126,8 @@ export class UsageMonitor {
         this._onUsage = onUsage;
         this._onAccounts = onAccounts;
         this._onError = onError;
+        this._onCosts = onCosts;
+        this._localCosts = localCosts;
         this._started = false;
         this._stopped = false; // for good, like a closed ServeClient
         this._pollId = 0;
@@ -71,6 +144,9 @@ export class UsageMonitor {
         this._cards = [];
         this._listsRound = 0;
         this._kindsInFlight = false;
+        this._costSchedule = new CostSchedule();
+        this._costsPending = 0; // requests of the cost round that is out
+        this._costsAnswered = false; // has any cost data come in yet?
         // Only the monitor writes it.
         this.state = {
             rows: [], // merged /usage rows, labels as served
@@ -79,6 +155,7 @@ export class UsageMonitor {
             accountKinds: null, // readKinds(), or null before the first answer
             retrying: false, // a fetch the user asked for hasn't landed yet
             lastFetchAt: 0,
+            costs: [], // one /cost report per provider; a new array on change
         };
     }
 
@@ -162,6 +239,31 @@ export class UsageMonitor {
         this.state.rows = forgetAccount(this.state.rows, provider, id, {sole});
         this._fetch?.removed.push({provider, id, sole});
         this.state.accountLists.delete(provider);
+    }
+
+    // Asks for the cost of the providers that are due, unless a round is out.
+    //
+    // One /cost?provider= request per provider, in parallel. Scoped requests
+    // skip the per-project breakdown the unscoped /cost builds (unused here,
+    // and most of its scan time), and serve runs them concurrently instead
+    // of one provider after another. Each report is applied as it lands, so a
+    // fast provider's bars don't wait on a slow one's scan.
+    refreshCosts() {
+        if (!this._running || this._costsPending)
+            return;
+        const providers = this._costSchedule.next(
+            [...new Set(this.state.rows.map(row => row.provider))], this._now());
+        this._costsPending = providers.length;
+        for (const provider of providers) {
+            // Never asked of serve: its answer could overwrite the local report.
+            if (Object.hasOwn(this._localCosts, provider))
+                this._readLocalCost(provider);
+            else
+                this._fetchCost(provider);
+            // The answer may have come at once, and its callback stopped this.
+            if (this._stopped)
+                return;
+        }
     }
 
     get _running() {
@@ -287,6 +389,8 @@ export class UsageMonitor {
                 return;
             // Before the next fetch: a later change must not delay these.
             settle(fetch.waiting);
+            if (!failure)
+                this.refreshCosts();
             // Serve may have restarted meanwhile: then this waits for /health.
             if (this._next.length)
                 this.refresh();
@@ -360,6 +464,70 @@ export class UsageMonitor {
             if (!this._stopped)
                 callConsumer(this._onAccounts, []);
         });
+    }
+
+    // ----- Cost -----
+
+    _fetchCost(provider) {
+        this._serve.cost({provider, days: COST_HISTORY_DAYS}, (reports, error) => {
+            if (this._stopped)
+                return;
+            if (!error)
+                this._costsAnswered = true;
+            const report = reports?.find(r => r?.provider === provider);
+            const timedOut = isCostTimeout(report, error);
+            // Without any cost data yet, serve may just not listen yet: such a
+            // failure isn't recorded, so the next poll asks again.
+            const recorded = timedOut || this._costsAnswered;
+            this._costEnded(provider, reports ?? [], {timedOut, recorded});
+        });
+    }
+
+    async _readLocalCost(provider) {
+        let report = null;
+        try {
+            report = await this._localCosts[provider]();
+        } catch (e) {
+            if (!this._stopped)
+                console.warn(`usagebar: ${provider} local cost failed: ${e?.message ?? e}`);
+        }
+        if (this._stopped)
+            return;
+        if (report)
+            this._costsAnswered = true;
+        this._costEnded(provider, report ? [report] : []);
+    }
+
+    // One request of the round ended, with these reports.
+    _costEnded(provider, reports, {timedOut = false, recorded = true} = {}) {
+        const changed = this._mergeCosts(reports);
+        if (recorded)
+            this._costSchedule.finished(provider, {timedOut, now: this._now()});
+        this._costsPending--;
+        if (changed.length)
+            callConsumer(this._onCosts, [changed]);
+    }
+
+    // Returns the providers whose report changed.
+    _mergeCosts(reports) {
+        const before = new Map(this.state.costs.map(report => [report.provider, report]));
+        const merged = new Map(before);
+        for (const report of reports) {
+            if (typeof report?.provider !== 'string')
+                continue;
+            // A refresh that failed (e.g. a scan timeout) keeps the last
+            // report that had days rather than dropping its spend to zero.
+            if (report.error && !report.daily?.length && merged.get(report.provider)?.daily?.length)
+                continue;
+            merged.set(report.provider, report);
+        }
+        const changed = [...merged.keys()].filter(provider => {
+            const [old, report] = [before.get(provider), merged.get(provider)];
+            return old !== report && JSON.stringify(old) !== JSON.stringify(report);
+        });
+        if (changed.length)
+            this.state.costs = [...merged.values()];
+        return changed;
     }
 }
 
