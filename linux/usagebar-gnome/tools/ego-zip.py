@@ -120,11 +120,12 @@ def cut_smoke_loader(name, text):
     """text without the UI smoke block. Only extension.js has one, exactly once."""
     markers = list(SMOKE_MARKER_LINE_RE.finditer(text))
     if name != 'extension.js':
-        if markers:
-            raise SystemExit(f'ego-zip: {name}:{line_of(text, markers[0].start())}: '
-                             f'"{markers[0].group(1)}" belongs in extension.js only')
+        if SMOKE_MARKER in text:
+            raise SystemExit(f'ego-zip: {name}:{line_of(text, text.index(SMOKE_MARKER))}: '
+                             f'"{SMOKE_MARKER}" belongs in extension.js only')
         return text
-    if [m.group(1) for m in markers] != [SMOKE_BEGIN, SMOKE_END]:
+    # A marker beside code is none of the two lines, but still one too many.
+    if [m.group(1) for m in markers] != [SMOKE_BEGIN, SMOKE_END] or text.count(SMOKE_MARKER) != 2:
         found = ', '.join(f'"{m.group(1)}" on line {line_of(text, m.start())}' for m in markers) or 'none'
         raise SystemExit(f'ego-zip: {name}: needs exactly one "{SMOKE_BEGIN}" line followed by '
                          f'one "{SMOKE_END}" line; found {found}')

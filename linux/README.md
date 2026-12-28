@@ -248,7 +248,8 @@ gh workflow run release-usagebar.yml -R felipearosr/UsageBar --ref main
 linux/release/verify-assets.sh <(linux/release/resolve-version.sh) <downloaded-assets-dir>
 ```
 
-The verifier works the same on a downloaded release. Its tests, and the CLI
+The verifier works the same on a downloaded release, run from that release's tag
+(its lint rules change over time). Its tests, and the CLI
 smoke test's, run in PR CI
 ([`usagebar-release-scripts.yml`](../.github/workflows/usagebar-release-scripts.yml)).
 

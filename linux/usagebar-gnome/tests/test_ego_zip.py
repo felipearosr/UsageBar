@@ -251,6 +251,7 @@ class ShippedModulesTests(unittest.TestCase):
             'only end': self.LOAD + self.END,
             'reversed': self.END + self.LOAD + self.BEGIN,
             'not on its own line': self.LOAD.rstrip() + self.BEGIN + self.END,
+            'a third one beside code': pair + self.LOAD.rstrip() + self.BEGIN,
         }
         for case, block in cases.items():
             with self.subTest(case), self.assertRaises(SystemExit) as raised:

@@ -6626,6 +6626,7 @@ export default class UsageBarExtension extends Extension {
         confirm = dialog.addButton({label: confirmLabel, action: run, default: true});
         if (destructive)
             confirm.add_style_class_name('usagebar-account-destructive');
+        // The UI smoke clicks it.
         dialog.usagebarConfirm = confirm;
         dialog.open();
         const first = Object.values(entries)[0];

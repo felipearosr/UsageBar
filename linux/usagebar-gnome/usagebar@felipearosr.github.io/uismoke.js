@@ -76,7 +76,8 @@ export function startUISmoke(extension, resultPath, helpers) {
     // laid out: on a loaded host no frame may have passed by then. It
     // waits at most 5 s more, so a check that needs the layout still runs
     // and reports what is missing. Chain steps rather than start two
-    // timers together: a late first one leaves the second no frame.
+    // timers together: a late first one leaves the second no frame. One still
+    // pending when the extension is disabled does nothing.
     const later = (delay, callback, waits = 0) => {
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             if (!finished && generation === extension._generation && extension._indicator) {
