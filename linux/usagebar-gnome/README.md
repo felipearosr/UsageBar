@@ -288,6 +288,9 @@ download as its last pass, clicking Not now and then Download.
   and Claude's own label from Claude Code's account config
   (`oauthAccount.planDisplayName`) for the matching account (pure; tested in
   `tests/planlabel.test.mjs`).
+- `usagebar@felipearosr.github.io/providerview.js` — the key that decides when
+  an open provider detail is rebuilt: everything its card draws from the row
+  (pure; tested in `tests/providerview.test.mjs`).
 - `usagebar@felipearosr.github.io/authlogin.js` — which provider errors are
   auth failures, each provider's login command, and the terminal launcher
   order for the error banner's "Log in" button (pure; tested in
