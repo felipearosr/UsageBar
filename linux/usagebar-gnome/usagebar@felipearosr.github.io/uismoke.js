@@ -1242,7 +1242,8 @@ export function startUISmoke(extension, resultPath, helpers) {
     const accountsSmoke = assertions => {
         let waited = 0;
         const ready = () => {
-            if ((!extension._accountCards?.get('openrouter')?.multi || !extension._usage.state.accountKinds) && waited < 15000) {
+            const {accountKinds} = extension._usage.state;
+            if ((!extension._accountCards?.get('openrouter')?.multi || !accountKinds) && waited < 15000) {
                 waited += 250;
                 later(250, ready);
                 return;

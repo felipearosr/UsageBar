@@ -2412,9 +2412,8 @@ export default class UsageBarExtension extends Extension {
     // read it from `_sync`. usagemonitor.js does the same for /usage and the
     // Provider Accounts, in `_usage`.
 
-    // The serve client every request goes through, and the Machine Sync and
-    // usage state read through it. Connecting another one ends the usage
-    // monitor before it.
+    // The serve client every request goes through, and the two monitors that
+    // read through it. Connecting another one ends the usage monitor before it.
     _connectServe(serve) {
         this._usage?.stop();
         let sync = null;
@@ -2522,6 +2521,8 @@ export default class UsageBarExtension extends Extension {
     _machinesTabVisible() {
         return !!(this._indicator?.menu.isOpen && this._view === 'machines' && this._sync?.paired);
     }
+
+    // ----- /usage -----
 
     // The refresh button and opening the menu; without a CLI, look for one.
     _refreshUsage() {

@@ -14,6 +14,8 @@ const START = Date.parse('2026-09-24T12:00:00Z');
 const PERSONAL = 'token:11111111-1111-1111-1111-111111111111';
 const WORK = 'token:22222222-2222-2222-2222-222222222222';
 const SPARE = 'token:33333333-3333-3333-3333-333333333333';
+// An older CLI: with no report to keep, a restart waits again.
+const NO_REPORT = {status: 'ok'};
 const NO_ROWS = {status: 'ok', capabilities: []};
 const WITH_ROWS = {status: 'ok', capabilities: ['providerAccountRows']};
 const WITH_ACCOUNTS = {
@@ -368,6 +370,44 @@ test('a restarted serve is asked for /health and /usage again', () => {
     assert.deepEqual(h.sent(() => h.advance(2)), [HEALTH]);
     assert.deepEqual(h.sent(() => h.advance(1.999)), []);
     assert.deepEqual(h.sent(() => h.advance(0.001)), [PLAIN]);
+});
+
+test('a restart waits for /health again after an earlier one let /usage go', () => {
+    const h = harness({health: NO_REPORT});
+    h.poll();
+    h.fake.hold(HEALTH);
+    assert.deepEqual(h.sent(() => h.poll()), [HEALTH]);
+    assert.deepEqual(h.sent(() => h.fake.release(HEALTH)), [PLAIN]);
+});
+
+test('a /health that fails while no /usage waits does not skip the wait', () => {
+    const h = harness();
+    h.fake.fail(HEALTH);
+    h.monitor.serveRestarted();
+    h.sync.tick(); // the menu was opened before the first poll
+    assert.deepEqual(h.due(), [2]);
+    assert.deepEqual(h.sent(() => h.advance(2)), [HEALTH]);
+});
+
+test('a restart keeps the last report, so /usage does not wait', () => {
+    const h = harness({health: WITH_ROWS});
+    h.poll();
+    h.fake.hold(HEALTH);
+    assert.deepEqual(h.sent(() => h.poll()), [ROWS]);
+});
+
+test('a change queued behind a fetch waits for a restarted serve', async () => {
+    const h = harness({health: NO_REPORT});
+    h.poll();
+    h.fake.hold(PLAIN);
+    h.monitor.refresh();
+    h.monitor.serveRestarted();
+    h.fake.hold(HEALTH);
+    const refreshed = h.monitor.refreshAfterChange();
+    assert.deepEqual(h.sent(() => h.fake.release(PLAIN)), [HEALTH]);
+    assert.equal(await settled(refreshed), false);
+    assert.deepEqual(h.sent(() => h.fake.release(HEALTH)), [PLAIN]);
+    assert.equal(await settled(refreshed), true);
 });
 
 test('a fetch that is out when serve restarts stays out', () => {

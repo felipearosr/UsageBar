@@ -1,5 +1,5 @@
-// Usage as the popover sees it: the /usage rows, each provider's key accounts
-// and the kinds of account it can add, plus when to ask serve for them again.
+// The Quota rows of /usage, each provider's key Provider Accounts and the kinds
+// of account it can add, plus when to ask serve for them again.
 //
 // On the first poll after serve (re)starts, with no capability report known
 // yet, /usage waits for /health so it asks for the right rows once
@@ -66,9 +66,12 @@ export class UsageMonitor {
         // settles and the accounts removed since it went out.
         this._fetch = null;
         this._next = []; // promises only a fetch that hasn't started can settle
-        this._cards = []; // from the last fetch that landed
+        // From the last fetch that landed, only to tell which ones need their
+        // account listed; the extension builds the cards it shows.
+        this._cards = [];
         this._listsRound = 0;
         this._kindsInFlight = false;
+        // Only the monitor writes it.
         this.state = {
             rows: [], // merged /usage rows, labels as served
             accountRows: false, // did the last good /usage ask for account rows?
@@ -146,7 +149,10 @@ export class UsageMonitor {
         if (wantsKinds(this._capabilities))
             this._fetchKinds();
         this._fetchLists();
-        this._fetchNext();
+        this.refresh();
+        // None could start (still waiting for /health): nothing to wait for.
+        if (!this._stopped && !this._fetch)
+            settle(this._next.splice(0));
         return refreshed;
     }
 
@@ -281,7 +287,9 @@ export class UsageMonitor {
                 return;
             // Before the next fetch: a later change must not delay these.
             settle(fetch.waiting);
-            this._fetchNext();
+            // Serve may have restarted meanwhile: then this waits for /health.
+            if (this._next.length)
+                this.refresh();
         });
     }
 
@@ -302,17 +310,6 @@ export class UsageMonitor {
         // Not callConsumer: a listener that throws is a failed fetch.
         if (!this._stopped)
             this._onUsage();
-    }
-
-    // Starts the fetch that refreshAfterChange() promises wait for. While one
-    // is out they keep waiting, and its landing calls this again.
-    _fetchNext() {
-        if (!this._next.length)
-            return;
-        this.refresh();
-        // None could start (still waiting for /health): nothing to wait for.
-        if (this._running && !this._fetch)
-            settle(this._next.splice(0));
     }
 
     // ----- Accounts -----
