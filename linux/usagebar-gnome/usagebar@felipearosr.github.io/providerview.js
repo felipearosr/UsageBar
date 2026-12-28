@@ -1,10 +1,10 @@
-// Pure view helpers for the provider detail.
+// Pure view helpers for the provider detail: no gi:// imports, so node can test them.
 
 import {extraWindowsOf, feedBadge, paceOf} from './payload.js';
 
-// Everything in a row that its detail card draws, as one string: an open
-// detail is rebuilt when this changes. What the card draws from the row
-// belongs here, or it only shows up at the next countdown step.
+// What the detail card draws from a row, as one string: an open detail is
+// rebuilt when this changes. Anything the card starts to draw from the row
+// must be added here, or it only shows up at the next countdown step.
 export function detailPayloadKey(row) {
     const usage = row.usage ?? {};
     const windowKey = window => window ? {
