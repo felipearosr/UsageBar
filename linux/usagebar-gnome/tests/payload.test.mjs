@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {antigravityOverviewExtras, extraWindowsOf, feedBadge, isLongWindow, isStaleSource, isStatusLineSource, paceOf,
-    paceSplitOf, quotaWindowsOf, resetSecs, windowLabel, windowsOf, worstPercent, worstWindow}
+import {antigravityOverviewExtras, extraWindowsOf, feedBadge, isLongWindow, isStaleSource, isStatusLineSource,
+    overviewResetWindows, paceOf, paceSplitOf, quotaWindowsOf, resetSecs, unknownExtrasOf, windowLabel, windowsOf,
+    worstPercent, worstWindow}
     from '../usagebar@felipearosr.github.io/payload.js';
 
 const NOW = Date.parse('2026-10-12T12:00:00Z');
@@ -133,6 +134,7 @@ test('an Antigravity window with unknown usage is left out', () => {
     unknown.usageKnown = false;
     unknown.window.usedPercent = 0;
     assert.deepEqual(extraWindowsOf(row), known);
+    assert.deepEqual(unknownExtrasOf(row), [unknown]);
     assert.deepEqual(quotaWindowsOf(row), known.map(x => x.window));
     // With none known, the row has no Quota, rather than falling back to the slots.
     for (const x of known)
@@ -168,11 +170,23 @@ test('Antigravity extras split by family, by id first and then by title', () => 
     assert.deepEqual(antigravityOverviewExtras(row, false), [thirdParty, otherTitle, bare]);
 });
 
+test('an All-tab reset text reads only the Antigravity family shown', () => {
+    const row = antigravityRow();
+    const windows = row.usage.extraRateWindows.map(x => x.window);
+    assert.deepEqual(overviewResetWindows(row, true), windows.slice(0, 2));
+    assert.deepEqual(overviewResetWindows(row, false), windows.slice(2));
+    const {primary, secondary} = row.usage;
+    row.usage.extraRateWindows = [];
+    assert.deepEqual(overviewResetWindows(row, false), [primary, secondary]);
+    assert.deepEqual(overviewResetWindows({provider: 'fixture', usage: {primary}}, false), [primary]);
+});
+
 test('other providers ignore usageKnown and Antigravity\'s id prefix', () => {
     const row = {...antigravityRow(), provider: 'fixture'};
     const {primary, secondary, extraRateWindows} = row.usage;
     extraRateWindows[0].usageKnown = false;
     assert.deepEqual(windowsOf(row), [{w: primary, slot: 0}, {w: secondary, slot: 1}]);
     assert.deepEqual(extraWindowsOf(row), extraRateWindows);
+    assert.deepEqual(unknownExtrasOf(row), []);
     assert.deepEqual(quotaWindowsOf(row), [primary, secondary]);
 });

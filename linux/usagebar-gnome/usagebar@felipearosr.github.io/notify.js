@@ -1,5 +1,5 @@
 import {
-    extraWindowsOf, hasAccountId, isLongWindow, paceOf, primaryRow, windowLabel, windowsOf,
+    extraWindowsOf, hasAccountId, isLongWindow, paceOf, primaryRow, unknownExtrasOf, windowLabel, windowsOf,
 } from './payload.js';
 
 const EXPIRY_GRACE_MS = 3600000;
@@ -156,6 +156,15 @@ export function planNotifications({rows, memo, sessionThresholds, weeklyThreshol
                 .filter(x => x.window.usedPercent !== null && x.window.usedPercent !== undefined)
                 .map(x => ({w: x.window, label: x.title ?? x.id, pace: null})),
         ];
+        // A window without a reading this time announces nothing, but keeps
+        // what it announced: it may come back in the same cycle.
+        for (const x of unknownExtrasOf(row)) {
+            const prefix = `${owner}:${x.title ?? x.id}:`;
+            for (const [key, value] of working) {
+                if (key.startsWith(prefix) && !(cycleResetAt(key) < now - EXPIRY_GRACE_MS))
+                    seen.set(key, value);
+            }
+        }
         for (const {w, label, pace} of wins) {
             const cycle = `${owner}:${label}:${w.resetsAt ?? ''}`;
             const crossed = (isLongWindow(w, now) ? weeklyThresholds : sessionThresholds)

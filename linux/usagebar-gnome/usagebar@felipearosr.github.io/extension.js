@@ -40,8 +40,8 @@ import {
 import {ordinalLabel} from './accountlabels.js';
 import {chipExtras, colorHex, defaultColor, metricCards, metricCatalog, readMetrics} from './panelmetrics.js';
 import {
-    antigravityOverviewExtras, extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, quotaWindowsOf,
-    resetSecs, windowLabel, windowsOf, worstPercent, worstWindow,
+    antigravityOverviewExtras, extraWindowsOf, feedBadge, isStatusLineSource, overviewResetWindows, paceOf,
+    paceSplitOf, resetSecs, windowLabel, windowsOf, worstPercent, worstWindow,
 } from './payload.js';
 import {limitedArgv} from './servelimit.js';
 import {readServeMemory} from './servememoryfs.js';
@@ -482,9 +482,9 @@ function resetText(w) {
     return w.resetDescription ? T.resetsDesc(w.resetDescription) : '';
 }
 
-// The first reset a row's windows report, as resetText words it ('' for none).
+// The first reset the windows of an All-tab row report, as resetText words it ('' for none).
 function firstResetText(row) {
-    for (const w of quotaWindowsOf(row)) {
+    for (const w of overviewResetWindows(row, DISPLAY.antigravityOverviewGemini !== false)) {
         const rt = resetText(w);
         if (rt)
             return rt;
@@ -495,7 +495,7 @@ function firstResetText(row) {
 // resetText without the "Resets" words, for the end of a multi-account card's
 // account line: "5d 2h", "Thu 14:00".
 function shortResetText(row) {
-    for (const w of quotaWindowsOf(row)) {
+    for (const w of overviewResetWindows(row, DISPLAY.antigravityOverviewGemini !== false)) {
         const secs = resetSecs(w);
         if (secs === null) {
             if (w.resetDescription)

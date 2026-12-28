@@ -313,3 +313,21 @@ test('Antigravity\'s named windows announce once each, without repeats from prim
         ['Gemini weekly', 84], ['Claude/GPT 5-hour', 88], ['Claude/GPT weekly', 82]]);
     assert.deepEqual(plan([antigravity], first.memo).notifications, []);
 });
+
+test('an Antigravity window that is unknown for a poll does not announce its cycle again', () => {
+    const antigravity = (window, known = {}) => ({provider: 'antigravity', usage: {extraRateWindows: [{
+        id: 'antigravity-quota-summary-gemini-5h', title: 'Gemini 5-hour',
+        window: {windowMinutes: 300, ...window}, ...known}]}});
+    const row = antigravity({usedPercent: 84, resetsAt: RESET});
+    const first = plan([row]);
+    assert.equal(first.notifications.length, 1);
+    for (const resetsAt of [RESET, undefined]) {
+        const unknown = plan([antigravity({usedPercent: 0, resetsAt}, {usageKnown: false})], first.memo);
+        assert.deepEqual(unknown.notifications, []);
+        assert.deepEqual(plan([row], unknown.memo).notifications, []);
+    }
+    // Once the cycle is over, the unknown window no longer holds its entry.
+    const later = plan([antigravity({usedPercent: 0}, {usageKnown: false})], first.memo,
+        {now: Date.parse(RESET) + 2 * 3600000});
+    assert.equal(later.memo.size, 0);
+});
