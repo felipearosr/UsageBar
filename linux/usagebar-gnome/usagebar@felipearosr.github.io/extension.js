@@ -48,9 +48,8 @@ import {readServeMemory} from './servememoryfs.js';
 import {ServeSupervisor} from './servesupervisor.js';
 import {ServeClient} from './serveclient.js';
 import {HttpTransport} from './httptransport.js';
-import {CostSchedule, isCostTimeout} from './costschedule.js';
 import {SyncMonitor} from './syncmonitor.js';
-import {UsageMonitor} from './usagemonitor.js';
+import {COST_HISTORY_DAYS, UsageMonitor} from './usagemonitor.js';
 import {EnrollmentLinkService} from './enrollmentbus.js';
 import {panelPlacement} from './panelposition.js';
 import {PROVIDER_META} from './providermeta.js';
@@ -180,7 +179,6 @@ const REQUEST_TIMEOUT_SECS = 120;
 const SWITCH_TIMEOUT_SECS = 600;
 const SWITCH_STILL_RELOAD_SECS = 60;
 const TICK_SECS = 30;              // countdown re-render while the menu is open
-const COST_HISTORY_DAYS = 90;
 const STATUS_TTL_SECS = 900;   // provider status pages refresh slowly
 const STATUS_DAYS = 45;        // incident-count window for the status dot's tooltip
 const BAR_WIDTH = 320;
@@ -755,7 +753,6 @@ function chartTooltipText(point) {
 // OpenCode Go the same report shape is built from there (read-only, last
 // historyDays local days). Needs python3's stdlib sqlite3 only.
 
-const LOCAL_COST_PROVIDERS = new Set(['opencodego']);
 const OPENCODE_GO_COST_PY = `
 import datetime, json, sqlite3, sys
 path, days = sys.argv[1], int(sys.argv[2])
@@ -926,10 +923,6 @@ function smoothPath(cr, pts, top, bot) {
             p2[0] - (p3[0] - p1[0]) / 6, c(p2[1] - (p3[1] - p1[1]) / 6),
             p2[0], p2[1]);
     }
-}
-
-function isPricedCostReport(report) {
-    return typeof (report?.last30DaysCostUSD ?? report?.totals?.totalCost) === 'number';
 }
 
 // Cross-provider rollup of every priced cost report: total, per-provider
@@ -1799,7 +1792,6 @@ export default class UsageBarExtension extends Extension {
         // time the menu opens.
         this._spendScope = null;
         this._notified ??= new Map();
-        this._costs = null;
         // The cost reports of the spend row and dashboard, by scope; the
         // revision changes whenever they do (see _costReports).
         this._costReportsMemo = null;
@@ -1808,8 +1800,6 @@ export default class UsageBarExtension extends Extension {
         this._costProviderVersions = new Map();
         this._costOverviewReports = {};
         this._costOverviewCache = new CostOverviewCache(2);
-        this._costSchedule = new CostSchedule();
-        this._costInFlight = false;
         this._status = {};
         this._view = 'providers';
         this._machinesRenderKey = null;
@@ -2005,7 +1995,7 @@ export default class UsageBarExtension extends Extension {
                 this._sync?.tick();
                 if (this._settings.get_boolean('refresh-on-open'))
                     this._refreshUsage();
-                this._fetchCost();
+                this._usage.refreshCosts();
                 this._fetchStatus();
                 this._render();
             }
@@ -2211,7 +2201,6 @@ export default class UsageBarExtension extends Extension {
         this._settings = null;
         this._usage?.stop();
         this._usage = null;
-        this._costInFlight = false;
         this._accountSwitch = idleSwitch();
         if (this._tickId) {
             GLib.source_remove(this._tickId);
@@ -2262,7 +2251,6 @@ export default class UsageBarExtension extends Extension {
         this._claudeAccountPlan = null;
         // Keep this plain quota memo (strings and numbers/booleans, no actors,
         // signals or sources) across screen locks. The planner prunes old cycles.
-        this._costs = null;
         this._costReportsMemo = null;
         this._costOverviewReports = null;
         this._costProviderVersions?.clear();
@@ -2409,8 +2397,8 @@ export default class UsageBarExtension extends Extension {
     // ----- Machine Sync -----
     //
     // syncmonitor.js holds the state and decides what to ask serve; the views
-    // read it from `_sync`. usagemonitor.js does the same for /usage and the
-    // Provider Accounts, in `_usage`.
+    // read it from `_sync`. usagemonitor.js does the same for /usage, the
+    // Provider Accounts and the cost reports, in `_usage`.
 
     // The serve client every request goes through, and the two monitors that
     // read through it. Connecting another one ends the usage monitor before it.
@@ -2450,6 +2438,7 @@ export default class UsageBarExtension extends Extension {
                     : GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(secs * 1000), run);
             },
             removeTimeout: id => GLib.source_remove(id),
+            localCosts: {opencodego: () => this._readOpenCodeGoCost()},
             // The refresh loop also drives Machine Sync pushes and reads.
             onPoll: () => sync.tick(),
             onUsage: () => this._usageArrived(),
@@ -2457,6 +2446,7 @@ export default class UsageBarExtension extends Extension {
                 this._publishAccountAdders();
                 this._requestRender();
             },
+            onCosts: providers => this._costsArrived(providers),
             onError: error => {
                 this._indicator.setStatus(`usage fetch failed: ${error.message}`);
                 this._requestRender();
@@ -2506,13 +2496,14 @@ export default class UsageBarExtension extends Extension {
     _costReports() {
         const payload = this._sync?.payload;
         const scope = !this._spendScope ? 'all' : this._spendScope;
+        const {costs} = this._usage.state;
         const memo = this._costReportsMemo;
-        if (memo?.costs === this._costs && memo.payload === payload && memo.scope === scope)
+        if (memo?.costs === costs && memo.payload === payload && memo.scope === scope)
             return memo.value;
-        const value = scopedCostReports(this._costs, payload, scope);
+        const value = scopedCostReports(costs, payload, scope);
         if (!memo || memo.value.reports !== value.reports || memo.value.scope !== value.scope)
             this._costReportsRev++;
-        this._costReportsMemo = {costs: this._costs, payload, scope, value};
+        this._costReportsMemo = {costs, payload, scope, value};
         if (scope !== 'all' && scope !== 'this' && value.scope === 'all')
             this._spendScope = null; // that Machine left the Sync Group
         return value;
@@ -2540,10 +2531,6 @@ export default class UsageBarExtension extends Extension {
         this._indicator.setStatus('');
         this._maybeNotify();
         this._publishWindowCatalog();
-        // Warm the cost scan in the background so the chart is ready before
-        // the menu opens (a cold scan takes tens of seconds). TTL-gated, so
-        // this is a no-op most polls.
-        this._fetchCost();
         this._requestRender();
     }
 
@@ -2638,100 +2625,24 @@ export default class UsageBarExtension extends Extension {
         this._notify(notification.title, notification.body);
     }
 
-    // One /cost?provider= request per provider, in parallel. Scoped requests
-    // skip the per-project breakdown the unscoped /cost builds (unused here,
-    // and most of its scan time), and serve runs them concurrently instead
-    // of one provider after another. Each report renders as it lands, so a
-    // fast provider's bars don't wait on a slow one's scan. Only providers
-    // that are due are asked (costschedule.js).
-    _fetchCost() {
-        if (this._costInFlight || !this._rows.length)
-            return;
-        const providers = this._costSchedule.next(
-            [...new Set(this._rows.map(r => r.provider))], Date.now());
-        if (!providers.length)
-            return;
-        const generation = this._generation;
-        this._costInFlight = true;
-        let pending = providers.length;
-        const done = (provider, {timedOut = false, failed = false} = {}) => {
-            if (generation !== this._generation)
-                return;
-            // Without any cost data yet, serve may just not listen yet: such a
-            // failure isn't recorded, so the next poll asks again.
-            if (timedOut || !failed || this._costs)
-                this._costSchedule.finished(provider, {timedOut, now: Date.now()});
-            if (--pending === 0)
-                this._costInFlight = false;
-        };
-        for (const provider of providers) {
-            // Never asked of serve: its answer could overwrite the local report.
-            if (LOCAL_COST_PROVIDERS.has(provider)) {
-                this._fetchLocalCost(provider).finally(() => done(provider));
-                continue;
-            }
-            this._serve.cost({provider, days: COST_HISTORY_DAYS}, (reports, error) => {
-                if (generation !== this._generation || !this._indicator)
-                    return; // disabled while in flight
-                try {
-                    if (!error) // cost is best-effort
-                        this._mergeCosts(reports);
-                } finally {
-                    const report = reports?.find(r => r?.provider === provider);
-                    done(provider, {timedOut: isCostTimeout(report, error), failed: !!error});
-                }
-            });
-        }
-    }
-
-    _mergeCosts(reports, generation = this._generation) {
-        if (generation !== this._generation || !this._indicator)
-            return;
-        this._costProviderVersions ??= new Map();
-        const next = [...(this._costs ?? [])];
-        let overviewChanged = false;
-        for (const report of reports) {
-            const i = next.findIndex(c => c.provider === report.provider);
-            const previous = i >= 0 ? next[i] : null;
-            // A refresh that failed (e.g. a scan timeout) keeps the last
-            // report that had days rather than dropping its spend to zero.
-            if (report?.error && !report.daily?.length && previous?.daily?.length)
-                continue;
-            if (i >= 0)
-                next[i] = report;
-            else
-                next.push(report);
-            if (previous !== report) {
-                this._costProviderVersions.set(
-                    report.provider,
-                    (this._costProviderVersions.get(report.provider) ?? 0) + 1);
-                overviewChanged = overviewChanged || isPricedCostReport(previous) ||
-                    isPricedCostReport(report);
-            }
-        }
-        this._costs = next;
-        if (overviewChanged) {
-            this._costVersion++;
-            this._costOverviewReports = {};
-        }
+    // `providers` have a new report in `_usage.state.costs`.
+    _costsArrived(providers) {
+        for (const provider of providers)
+            this._costProviderVersions.set(provider, (this._costProviderVersions.get(provider) ?? 0) + 1);
+        this._costVersion++;
+        this._costOverviewReports = {};
         this._costOverview(); // prepare the small aggregation off the click path
         this._publishModelCatalog();
         this._requestRender();
     }
 
-    // Resolves either way — cost is best-effort.
-    _fetchLocalCost(provider) {
-        const generation = this._generation;
+    // OpenCode Go's cost report, or null without an OpenCode history.
+    async _readOpenCodeGoCost() {
         const db = GLib.build_filenamev([GLib.get_user_data_dir(), 'opencode', 'opencode.db']);
         if (!GLib.file_test(db, GLib.FileTest.EXISTS))
-            return Promise.resolve();
-        return runAsync(['python3', '-c', OPENCODE_GO_COST_PY, db, String(COST_HISTORY_DAYS)],
-            this._cancellable)
-            .then(out => this._mergeCosts([JSON.parse(out)], generation))
-            .catch(e => {
-                if (generation === this._generation && !this._cancellable?.is_cancelled())
-                    console.warn(`usagebar: ${provider} local cost failed: ${e.message}`);
-            });
+            return null;
+        return JSON.parse(await runAsync(['python3', '-c', OPENCODE_GO_COST_PY, db, String(COST_HISTORY_DAYS)],
+            this._cancellable));
     }
 
     // Incident history for the status strips, straight from each provider's
@@ -2774,7 +2685,7 @@ export default class UsageBarExtension extends Extension {
 
     _costOverview(rangeDays = 30) {
         const {scope, reports} = this._costReports();
-        if (scope === 'this' && !this._costs)
+        if (scope === 'this' && !this._usage.state.costs.length)
             return null;
         if (!this._costOverviewCache)
             return costOverview(reports, rangeDays);
@@ -4406,7 +4317,7 @@ export default class UsageBarExtension extends Extension {
         // This Machine's part of each provider's cost, to grey the rest.
         const localCost = new Map();
         if (notice.stale && allScope) {
-            for (const p of costOverview(this._costs ?? [], rangeDays)?.providers ?? [])
+            for (const p of costOverview(this._usage.state.costs, rangeDays)?.providers ?? [])
                 localCost.set(p.provider, p.cost);
         }
         const localTotal = [...localCost.values()].reduce((sum, cost) => sum + cost, 0);
@@ -5095,7 +5006,7 @@ export default class UsageBarExtension extends Extension {
         if (!this._settings)
             return;
         const encoded = encodeCatalog(modelCatalog({
-            reports: this._costs ?? [],
+            reports: this._usage.state.costs,
             syncStatus: this._sync?.payload?.status,
             previous: DISPLAY.knownModels,
         }));
@@ -5725,7 +5636,7 @@ export default class UsageBarExtension extends Extension {
         const report = showCost
             ? cardCostReport(
                 this._costReports().reports.find(c => c.provider === row.provider),
-                (this._costs ?? []).find(c => c.provider === row.provider),
+                this._usage.state.costs.find(c => c.provider === row.provider),
                 {historyDays: COST_HISTORY_DAYS, today: localDateKey()})
             : null;
 

@@ -253,9 +253,6 @@ download as its last pass, clicking Not now and then Download.
   memory files when serve is stuck at that limit: almost no file cache left and
   constant refaults for two minutes. Tested in `tests/servememory.test.mjs`.
   `servememoryfs.js` reads the files.
-- `usagebar@felipearosr.github.io/costschedule.js`: when to ask serve for a
-  provider's cost again: every 2 minutes, or after timeouts in a row 4, 8, then
-  10 minutes later, one such provider at a time. Tested in `tests/costschedule.test.mjs`.
 - `usagebar@felipearosr.github.io/serveclient.js`: the only module that
   builds serve URLs: one method per route, request sharing (`inflight.js`)
   and typed errors, over an injected transport. Tested in
@@ -267,10 +264,15 @@ download as its last pass, clicking Not now and then Download.
   tick: when to ask `/health`, read the status, push, and what a failure
   keeps on screen. Tested in `tests/syncmonitor.test.mjs`.
 - `usagebar@felipearosr.github.io/usagemonitor.js`: when to ask serve for
-  `/usage` and the Provider Account kinds and lists, and whether an answer
-  still counts: the poll timer, the first `/usage` waiting for `/health`, one
-  fetch at a time, stale rows, removed accounts and the refresh after an
-  account change. Tested in `tests/usagemonitor.test.mjs`.
+  `/usage`, the Provider Account kinds and lists and the cost reports, and
+  whether an answer still counts: the poll timer, the first `/usage` waiting
+  for `/health`, one fetch at a time, stale rows, removed accounts and the
+  refresh after an account change. It polls cost after each `/usage` and when
+  the popover opens: one `/cost` request per provider that is due, every
+  2 minutes, or after timeouts in a row 4, 8, then 10 minutes later, one such
+  provider at a time. A failed refresh keeps the last report that had days.
+  OpenCode Go's cost is read on this computer, by a reader `extension.js`
+  gives it. Tested in `tests/usagemonitor.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does
   not ship.
@@ -293,8 +295,8 @@ download as its last pass, clicking Not now and then Download.
   their parsing and a fetcher with its own connections. Tested in
   `tests/statusfeeds.test.mjs`.
 - `usagebar@felipearosr.github.io/extension.js` — everything else: starts
-  serve (Gio.Subprocess), cost polling, panel indicator + popover UI (St
-  widgets), quota notifications.
+  serve (Gio.Subprocess), reads OpenCode Go's cost, panel indicator + popover
+  UI (St widgets), quota notifications.
 - `usagebar@felipearosr.github.io/logopack.js` — the provider logo pack:
   where it is downloaded from, its checks, and what the popover card and
   Settings row offer (pure; tested in `tests/logopack.test.mjs`).

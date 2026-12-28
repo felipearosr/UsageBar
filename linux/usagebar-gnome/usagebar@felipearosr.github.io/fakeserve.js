@@ -26,6 +26,15 @@ export class FakeServe {
         }));
     }
 
+    // GET /cost answers with the asked provider's own report, [] without one.
+    answerCosts(reports) {
+        this.answer('GET /cost', ({url}) => {
+            // GJS has no URLSearchParams.
+            const provider = decodeURIComponent(/[?&]provider=([^&]*)/.exec(url)?.[1] ?? '');
+            return reports.filter(report => report.provider === provider);
+        });
+    }
+
     // No HTTP answer at all, as when serve is down.
     fail(key, message = 'Connection refused') {
         this._answers.set(key, (_request, cb) => cb(null, new Error(message)));
