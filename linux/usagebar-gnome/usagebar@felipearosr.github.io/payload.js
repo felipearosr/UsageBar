@@ -11,9 +11,24 @@ export function resetSecs(w, now = Date.now()) {
     return Number.isNaN(at) ? null : (at - now) / 1000;
 }
 
+// Antigravity's named Quota windows (Gemini and Claude/GPT, 5-hour and weekly)
+// arrive as extras whose ids start with this.
+const ANTIGRAVITY_SUMMARY_PREFIX = 'antigravity-quota-summary-';
+
+function isAntigravitySummary(x) {
+    return typeof x?.id === 'string' && x.id.startsWith(ANTIGRAVITY_SUMMARY_PREFIX);
+}
+
+function hasAntigravitySummary(row) {
+    return row.provider === 'antigravity' && (row.usage?.extraRateWindows ?? []).some(isAntigravitySummary);
+}
+
 export function windowsOf(row) {
     const u = row.usage;
     if (!u)
+        return [];
+    // Primary and secondary only repeat two of the named windows here.
+    if (hasAntigravitySummary(row))
         return [];
     return [u.primary, u.secondary, u.tertiary]
         .map((w, slot) => ({w, slot}))
@@ -58,7 +73,33 @@ export function isStaleSource(row) {
 }
 
 export function extraWindowsOf(row) {
-    return (row.usage?.extraRateWindows ?? []).filter(x => x?.window);
+    // Antigravity sends a window it has no reading for as 0% with usageKnown false.
+    return (row.usage?.extraRateWindows ?? [])
+        .filter(x => x?.window && !(row.provider === 'antigravity' && x.usageKnown === false));
+}
+
+// The windows that stand for the row's own Quota: the standard slots, or
+// Antigravity's named windows when it sends them. Other extras never count.
+export function quotaWindowsOf(row) {
+    if (!hasAntigravitySummary(row))
+        return windowsOf(row).map(({w}) => w);
+    return extraWindowsOf(row).filter(isAntigravitySummary).map(x => x.window)
+        .filter(w => w.usedPercent !== null && w.usedPercent !== undefined);
+}
+
+// The id names the model family; the title decides only when the id does not.
+function isGeminiWindow({id, title}) {
+    const key = String(id ?? '').toLowerCase();
+    if (key.includes('gemini'))
+        return true;
+    if (key.includes('3p') || key.includes('third-party'))
+        return false;
+    return String(title ?? '').toLowerCase().includes('gemini');
+}
+
+// An Antigravity row's extras of one family: Gemini, or everything else.
+export function antigravityOverviewExtras(row, gemini) {
+    return extraWindowsOf(row).filter(x => isGeminiWindow(x) === Boolean(gemini));
 }
 
 export function isLongWindow(w, now = Date.now()) {
