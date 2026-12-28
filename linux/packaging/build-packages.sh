@@ -46,7 +46,9 @@ install -Dm 0644 "$repo/linux/packaging/io.github.felipearosr.UsageBar.desktop" 
 ext="$root/usr/share/gnome-shell/extensions/$uuid"
 mkdir -p "$ext"
 src="$repo/linux/usagebar-gnome/$uuid"
-cp -R "$src"/*.js "$src"/stylesheet.css "$src"/metadata.json "$src"/icons "$ext/"
+# The same JavaScript as the extensions.gnome.org ZIP: without the UI smoke.
+python3 "$repo/linux/usagebar-gnome/tools/ego-zip.py" modules --out "$ext" >&2
+cp -R "$src"/stylesheet.css "$src"/metadata.json "$src"/icons "$ext/"
 mkdir -p "$ext/schemas"
 cp "$src"/schemas/*.gschema.xml "$ext/schemas/"
 glib-compile-schemas --strict "$ext/schemas"

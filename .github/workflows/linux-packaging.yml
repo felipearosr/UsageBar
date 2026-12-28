@@ -2,17 +2,22 @@ name: Linux packaging
 
 # Fast checks for linux/packaging: shellcheck, and the container smoke tests
 # run against a stand-in CLI tarball (tests/make-fake-tarball.sh). The real
-# CLI goes through the same tests in release-usagebar.yml.
+# CLI goes through the same tests in release-usagebar.yml. The full packages
+# (extension and CLI) are built from that tarball too, to check their files.
 
 on:
   pull_request:
     paths:
       - 'linux/packaging/**'
+      - 'linux/usagebar-gnome/tools/ego-zip.py'
+      - 'linux/usagebar-gnome/usagebar@felipearosr.github.io/*.js'
       - '.github/workflows/linux-packaging.yml'
   push:
     branches: [main]
     paths:
       - 'linux/packaging/**'
+      - 'linux/usagebar-gnome/tools/ego-zip.py'
+      - 'linux/usagebar-gnome/usagebar@felipearosr.github.io/*.js'
       - '.github/workflows/linux-packaging.yml'
 
 permissions:
@@ -65,6 +70,13 @@ jobs:
           linux/packaging/build-cli-rpm.sh 9.9.9 "$RUNNER_TEMP/fake" \
             "$RUNNER_TEMP"/fake/*-linux-x86_64.tar.gz "$RUNNER_TEMP"/fake-arm/*-linux-aarch64.tar.gz
           linux/packaging/tests/run-in-container.sh registry.fedoraproject.org/fedora:latest rpm.sh "$RUNNER_TEMP/fake"
+
+      - name: usagebar .deb and .rpm file lists
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y rpm cpio unzip libglib2.0-bin
+          linux/packaging/build-packages.sh "$RUNNER_TEMP"/fake/*-linux-x86_64.tar.gz 9.9.9 "$RUNNER_TEMP/packages"
+          linux/packaging/tests/package-files.sh "$RUNNER_TEMP/packages"
 
       - name: usagebar-cli-bin PKGBUILD smoke test
         run: linux/packaging/tests/run-in-container.sh archlinux:latest aur.sh "$RUNNER_TEMP/fake"
