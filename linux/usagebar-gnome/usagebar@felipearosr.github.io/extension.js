@@ -40,8 +40,8 @@ import {
 import {ordinalLabel} from './accountlabels.js';
 import {chipExtras, colorHex, defaultColor, metricCards, metricCatalog, readMetrics} from './panelmetrics.js';
 import {
-    extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, resetSecs, windowLabel, windowsOf, worstPercent,
-    worstWindow,
+    antigravityOverviewExtras, extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, quotaWindowsOf,
+    resetSecs, windowLabel, windowsOf, worstPercent, worstWindow,
 } from './payload.js';
 import {limitedArgv} from './servelimit.js';
 import {readServeMemory} from './servememoryfs.js';
@@ -289,150 +289,6 @@ function compactWindowLabel(label) {
     return trimmed.slice(0, 7);
 }
 
-// Enrich Antigravity rows with the 4 core quota summary bars from the local agy server
-function enrichAntigravityModels(rows) {
-    const agRow = rows.find(r => r.provider === 'antigravity');
-    if (!agRow || !agRow.usage)
-        return rows;
-
-    try {
-        const ports = [];
-
-        // Method 1: ss -tlnp for agy / language_server processes
-        try {
-            const proc = Gio.Subprocess.new(
-                ['ss', '-tlnp'],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-            );
-            const [, out] = proc.communicate_utf8(null, null);
-            for (const line of (out || '').split('\n')) {
-                if (/agy|language_server|antigravity/i.test(line)) {
-                    const m = line.match(/127\.0\.0\.1:(\d+)/);
-                    if (m) {
-                        const p = parseInt(m[1], 10);
-                        if (p > 1024) ports.push(p);
-                    }
-                }
-            }
-        } catch {
-            // fallback
-        }
-
-        // Method 2: pgrep agy/language_server + lsof
-        if (ports.length === 0) {
-            try {
-                const proc = Gio.Subprocess.new(
-                    ['pgrep', '-f', 'agy|language_server|antigravity'],
-                    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-                );
-                const [, out] = proc.communicate_utf8(null, null);
-                const pids = (out || '').trim().split('\n').map(s => s.trim()).filter(Boolean);
-                if (pids.length > 0) {
-                    const lproc = Gio.Subprocess.new(
-                        ['lsof', '-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-p', pids.join(',')],
-                        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-                    );
-                    const [, lout] = lproc.communicate_utf8(null, null);
-                    for (const line of (lout || '').split('\n')) {
-                        const m = line.match(/:(\d+)\s+\(LISTEN\)/);
-                        if (m) ports.push(parseInt(m[1], 10));
-                    }
-                }
-            } catch {
-                // fallback
-            }
-        }
-
-        const uniquePorts = [...new Set(ports)];
-        for (const port of uniquePorts) {
-            let handled = false;
-            for (const scheme of ['https', 'http']) {
-                try {
-                    // Try RetrieveUserQuotaSummary first for the 4 core quota summary bars
-                    const qProc = Gio.Subprocess.new(
-                        ['curl', '-k', '-s', '--connect-timeout', '0.5', '--max-time', '1', '--http1.1', '-X', 'POST',
-                         `${scheme}://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`,
-                         '-H', 'Content-Type: application/json', '-d', '{"forceRefresh": true}'],
-                        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-                    );
-                    const [, qOut] = qProc.communicate_utf8(null, null);
-                    if (qOut && qOut.startsWith('{')) {
-                        const qData = JSON.parse(qOut);
-                        const groups = qData.response?.groups || [];
-                        if (groups.length > 0) {
-                            const extras = [];
-                            for (const group of groups) {
-                                const isGemini = /gemini/i.test(group.displayName || '');
-                                const groupPrefix = isGemini ? 'Gemini' : 'Claude/GPT';
-                                for (const bucket of (group.buckets || [])) {
-                                    const isWeekly = bucket.window === 'weekly' || /weekly/i.test(bucket.displayName || '');
-                                    const timeLabel = isWeekly ? 'weekly' : '5-hour';
-                                    const title = `${groupPrefix} ${timeLabel}`;
-                                    const id = `antigravity-quota-summary-${isGemini ? 'gemini' : '3p'}-${isWeekly ? 'weekly' : '5h'}`;
-                                    const frac = bucket.remainingFraction;
-                                    const used = (frac !== null && frac !== undefined)
-                                        ? Math.max(0, Math.min(100, Math.round((1 - frac) * 100 * 100) / 100))
-                                        : 0;
-                                    extras.push({
-                                        id,
-                                        title,
-                                        window: {
-                                            usedPercent: used,
-                                            resetsAt: bucket.resetTime,
-                                            windowMinutes: isWeekly ? 10080 : 300,
-                                            resetDescription: bucket.description,
-                                        },
-                                    });
-                                }
-                            }
-                            if (extras.length > 0) {
-                                // Sort: Gemini 5-hour, Gemini weekly, Claude/GPT 5-hour, Claude/GPT weekly
-                                extras.sort((a, b) => {
-                                    const aGem = a.id.includes('gemini') ? 0 : 1;
-                                    const bGem = b.id.includes('gemini') ? 0 : 1;
-                                    if (aGem !== bGem) return aGem - bGem;
-                                    const a5h = a.id.includes('5h') ? 0 : 1;
-                                    const b5h = b.id.includes('5h') ? 0 : 1;
-                                    return a5h - b5h;
-                                });
-
-                                agRow.usage.extraRateWindows = extras;
-                                agRow.usage.primary = null;
-                                agRow.usage.secondary = null;
-
-                                // Also try to get userTier from GetUserStatus
-                                try {
-                                    const uProc = Gio.Subprocess.new(
-                                        ['curl', '-k', '-s', '--connect-timeout', '0.5', '--max-time', '1', '--http1.1', '-X', 'POST',
-                                         `${scheme}://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetUserStatus`,
-                                         '-H', 'Content-Type: application/json', '-d', '{}'],
-                                        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-                                    );
-                                    const [, uOut] = uProc.communicate_utf8(null, null);
-                                    if (uOut && uOut.startsWith('{')) {
-                                        const uData = JSON.parse(uOut);
-                                        if (uData.userStatus?.userTier?.name)
-                                            agRow.usage.loginMethod = uData.userStatus.userTier.name;
-                                    }
-                                } catch {}
-
-                                handled = true;
-                                break;
-                            }
-                        }
-                    }
-                } catch {
-                    // try next scheme
-                }
-            }
-            if (handled) break;
-        }
-    } catch {
-        // keep existing
-    }
-    return rows;
-}
-
 // Mutable so enable() can overwrite from GSettings (prefs.js edits them).
 const THRESHOLDS = {warn: 60, crit: 85};
 
@@ -628,7 +484,7 @@ function resetText(w) {
 
 // The first reset a row's windows report, as resetText words it ('' for none).
 function firstResetText(row) {
-    for (const {w} of windowsOf(row)) {
+    for (const w of quotaWindowsOf(row)) {
         const rt = resetText(w);
         if (rt)
             return rt;
@@ -639,7 +495,7 @@ function firstResetText(row) {
 // resetText without the "Resets" words, for the end of a multi-account card's
 // account line: "5d 2h", "Thu 14:00".
 function shortResetText(row) {
-    for (const {w} of windowsOf(row)) {
+    for (const w of quotaWindowsOf(row)) {
         const secs = resetSecs(w);
         if (secs === null) {
             if (w.resetDescription)
@@ -2561,8 +2417,7 @@ export default class UsageBarExtension extends Extension {
         });
         this._accountCards = new Map(cards.filter(card => card.multi)
             .map(card => [card.provider, card]));
-        this._rows = applyClaudeAccountPlan(
-            enrichAntigravityModels(primaryRows(cards)), this._claudeAccountPlan);
+        this._rows = applyClaudeAccountPlan(primaryRows(cards), this._claudeAccountPlan);
     }
 
     // Claude Code caches Anthropic's current plan label in its account
@@ -6518,13 +6373,10 @@ export default class UsageBarExtension extends Extension {
 
         const extras = extraWindowsOf(row);
         if (row.provider === 'antigravity') {
-            const useGemini = DISPLAY.antigravityOverviewGemini !== false;
-            for (const x of extras) {
+            for (const x of antigravityOverviewExtras(row, DISPLAY.antigravityOverviewGemini !== false)) {
                 if (DISPLAY.hiddenWindows.has(barKey(row.provider, {extra: x})))
                     continue;
-                const isGemini = x.id.includes('gemini');
-                if ((useGemini && isGemini) || (!useGemini && !isGemini))
-                    items.push({label: compactWindowLabel(x.title ?? x.id), w: x.window});
+                items.push({label: compactWindowLabel(x.title ?? x.id), w: x.window});
             }
         } else if (row.provider === 'codex') {
             const has5h = items.some(it => it.label === '5h');

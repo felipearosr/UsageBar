@@ -233,7 +233,8 @@ download as its last pass, clicking Not now and then Download.
   fail while a copy is stale. Tested in `tests/clicompat.test.mjs` and
   `tests/test_gen_capabilities.py`.
 - `usagebar@felipearosr.github.io/payload.js`: pure `/usage` row and window
-  helpers, including tertiary pace. Tested in `tests/payload.test.mjs`.
+  helpers, including tertiary pace and which of Antigravity's windows count.
+  Tested in `tests/payload.test.mjs`.
 - `usagebar@felipearosr.github.io/notify.js`: pure Quota notification planner.
   Its memo survives disable/enable and stale rows, and prunes expired cycles.
   Tested in `tests/notify.test.mjs`.

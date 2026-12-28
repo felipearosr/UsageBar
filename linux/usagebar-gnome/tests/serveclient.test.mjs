@@ -403,9 +403,7 @@ test('extension.js spells no serve address or route of its own', () => {
         new URL('../usagebar@felipearosr.github.io/extension.js', import.meta.url), 'utf8');
     const offenders = source.split('\n')
         .filter(line => !/^\s*\/\//.test(line))
-        .filter(line => /127\.0\.0\.1|['"`]\/(usage|cost|health|sync|accounts)\b/.test(line))
-        // Antigravity's own language server, asked through curl; not serve.
-        .filter(line => !line.includes('exa.language_server_pb.LanguageServerService'));
+        .filter(line => /127\.0\.0\.1|['"`]\/(usage|cost|health|sync|accounts)\b/.test(line));
     assert.deepEqual(offenders, []);
 });
 
