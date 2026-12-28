@@ -66,6 +66,7 @@ import {
     planOf,
     applyClaudeAccountPlan,
 } from './planlabel.js';
+import {detailPayloadKey} from './providerview.js';
 import {capName, logoSvgIsWhite, readableBrandColor, recolorWhiteLogoSvg, surfaceColor} from './brandtext.js';
 import {loginActionFor, terminalArgv} from './authlogin.js';
 import {
@@ -5950,45 +5951,7 @@ export default class UsageBarExtension extends Extension {
     }
 
     _detailPayloadKey(row) {
-        const usage = row.usage ?? {};
-        const windowKey = window => window ? {
-            usedPercent: window.usedPercent,
-            resetsAt: window.resetsAt,
-            resetDescription: window.resetDescription,
-            windowMinutes: window.windowMinutes,
-            isSyntheticPlaceholder: !!window.isSyntheticPlaceholder,
-        } : null;
-        const resetCredits = usage.codexResetCredits;
-        return JSON.stringify({
-            provider: row.provider,
-            stale: !!row.stale,
-            error: row.error ? {
-                kind: row.error.kind,
-                message: row.error.message,
-                code: row.error.code,
-            } : null,
-            usage: {
-                loginMethod: usage.loginMethod,
-                identityLoginMethod: usage.identity?.loginMethod,
-                primary: windowKey(usage.primary),
-                secondary: windowKey(usage.secondary),
-                tertiary: windowKey(usage.tertiary),
-                extras: extraWindowsOf(row).map(x => ({
-                    id: x.id,
-                    title: x.title,
-                    window: windowKey(x.window),
-                })),
-                resetCredits: resetCredits ? {
-                    availableCount: resetCredits.availableCount,
-                    credits: (resetCredits.credits ?? []).map(c => ({
-                        status: c.status,
-                        expiresAt: c.expires_at,
-                    })),
-                } : null,
-            },
-            pace: [row.pace?.primary?.summary, row.pace?.secondary?.summary],
-            creditsRemaining: row.credits?.remaining,
-        });
+        return detailPayloadKey(row);
     }
 
     _detailKey(row) {
