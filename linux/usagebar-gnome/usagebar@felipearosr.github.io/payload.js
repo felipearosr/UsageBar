@@ -11,9 +11,26 @@ export function resetSecs(w, now = Date.now()) {
     return Number.isNaN(at) ? null : (at - now) / 1000;
 }
 
+// Antigravity's named Quota windows (Gemini and Claude/GPT, 5-hour and weekly)
+// arrive as extras whose ids start with this.
+const ANTIGRAVITY_SUMMARY_PREFIX = 'antigravity-quota-summary-';
+
+function isAntigravitySummary(x) {
+    return typeof x?.id === 'string' && x.id.startsWith(ANTIGRAVITY_SUMMARY_PREFIX);
+}
+
+function hasAntigravitySummary(row) {
+    return row.provider === 'antigravity' && (row.usage?.extraRateWindows ?? []).some(isAntigravitySummary);
+}
+
+// The standard slots. Empty for an Antigravity row with named windows even
+// though it has Quota: ask quotaWindowsOf whether a row has any.
 export function windowsOf(row) {
     const u = row.usage;
     if (!u)
+        return [];
+    // Primary and secondary only repeat two of the named windows here.
+    if (hasAntigravitySummary(row))
         return [];
     return [u.primary, u.secondary, u.tertiary]
         .map((w, slot) => ({w, slot}))
@@ -57,8 +74,53 @@ export function isStaleSource(row) {
         (typeof source === 'string' && source.endsWith('-stale') && feedOrigin(source) !== null);
 }
 
+// Antigravity sends a window it has no reading for as 0% with usageKnown false.
+function isUnknownExtra(row, x) {
+    return row.provider === 'antigravity' && x.usageKnown === false;
+}
+
 export function extraWindowsOf(row) {
-    return (row.usage?.extraRateWindows ?? []).filter(x => x?.window);
+    return (row.usage?.extraRateWindows ?? []).filter(x => x?.window && !isUnknownExtra(row, x));
+}
+
+// The extras extraWindowsOf leaves out because their usage is unknown.
+export function unknownExtrasOf(row) {
+    return (row.usage?.extraRateWindows ?? []).filter(x => x?.window && isUnknownExtra(row, x));
+}
+
+// The windows a stale row keeps its Quota by, and reset texts read: the
+// standard slots, or Antigravity's named windows when it sends them. Other
+// extras are left out here, though worstWindow counts them.
+export function quotaWindowsOf(row) {
+    if (!hasAntigravitySummary(row))
+        return windowsOf(row).map(({w}) => w);
+    return extraWindowsOf(row).filter(isAntigravitySummary).map(x => x.window)
+        .filter(w => w.usedPercent !== null && w.usedPercent !== undefined);
+}
+
+// The id names the model family; the title decides only when the id does not.
+function isGeminiWindow({id, title}) {
+    const key = String(id ?? '').toLowerCase();
+    if (key.includes('gemini'))
+        return true;
+    if (key.includes('3p') || key.includes('third-party'))
+        return false;
+    return String(title ?? '').toLowerCase().includes('gemini');
+}
+
+// An Antigravity row's extras of one family: Gemini, or everything else.
+export function antigravityOverviewExtras(row, gemini) {
+    return extraWindowsOf(row).filter(x => isGeminiWindow(x) === Boolean(gemini));
+}
+
+// The windows an All-tab row's reset text may come from: for Antigravity's
+// named windows, only the family whose bars the row shows.
+export function overviewResetWindows(row, gemini) {
+    const windows = quotaWindowsOf(row);
+    if (!hasAntigravitySummary(row))
+        return windows;
+    const shown = antigravityOverviewExtras(row, gemini).map(x => x.window);
+    return windows.filter(w => shown.includes(w));
 }
 
 export function isLongWindow(w, now = Date.now()) {

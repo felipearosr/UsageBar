@@ -10,7 +10,7 @@
 // CLI) are cards on their own, exactly as before.
 
 import {accountLabels, ordinalLabel, scrubRow} from './accountlabels.js';
-import {byAccountId, hasAccountId, isStaleSource, primaryRow, windowsOf, worstPercent} from './payload.js';
+import {byAccountId, hasAccountId, isStaleSource, primaryRow, quotaWindowsOf, worstPercent} from './payload.js';
 
 export const ACCOUNT_ROWS_CAPABILITY = 'providerAccountRows';
 
@@ -233,9 +233,9 @@ export function mergeStale(previous, fresh) {
                 continue;
             }
         }
-        if (row.error && windowsOf(row).length === 0) {
+        if (row.error && quotaWindowsOf(row).length === 0) {
             const key = accountKey(row);
-            const prev = prior.find(p => accountKey(p) === key && windowsOf(p).length > 0);
+            const prev = prior.find(p => accountKey(p) === key && quotaWindowsOf(p).length > 0);
             if (prev) {
                 row.usage = prev.usage;
                 row.pace = prev.pace;
