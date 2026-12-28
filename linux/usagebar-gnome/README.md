@@ -276,7 +276,8 @@ download as its last pass, clicking Not now and then Download.
   gives it. Tested in `tests/usagemonitor.test.mjs`.
 - `usagebar@felipearosr.github.io/spendview.js`: Spend arithmetic from the cost
   reports, for a given day: the overview across providers for a range, a card's
-  cost KPIs, the trend chart's daily series and whether a report is priced.
+  cost KPIs, the trend chart's daily series and whether a report is priced. Also
+  the token and dollar formatting the popover uses.
   Tested in `tests/spendview.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does

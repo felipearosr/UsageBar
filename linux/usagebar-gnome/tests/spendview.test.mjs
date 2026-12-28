@@ -348,11 +348,12 @@ test('the daily series includes the leap day', () => {
 
 test('the daily series is in tokens when no day has a price', () => {
     const report = {daily: [
-        {date: '2026-03-01', totalTokens: 10},
+        {date: '2026-02-28', totalTokens: 10},
         {date: '2026-03-02', totalCost: null, totalTokens: 30},
     ]};
-    assert.deepEqual(chartPoints(report, TODAY, 2), [
-        {value: 10, date: '2026-03-01', cost: null, tokens: 10, models: []},
+    assert.deepEqual(chartPoints(report, TODAY, 3), [
+        {value: 10, date: '2026-02-28', cost: null, tokens: 10, models: []},
+        {value: 0, date: '2026-03-01', cost: null, tokens: null, models: []},
         {value: 30, date: '2026-03-02', cost: null, tokens: 30, models: []},
     ]);
 });

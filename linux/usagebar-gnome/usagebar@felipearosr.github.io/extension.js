@@ -5343,11 +5343,12 @@ export default class UsageBarExtension extends Extension {
         // this Machine's report.
         const scoped = showCost ? this._scopedSpend() : null;
         const scopedProvider = scoped?.providers.find(p => p.provider === row.provider);
+        const today = localDateKey();
         const report = showCost
             ? cardCostReport(
                 this._costReports().reports.find(c => c.provider === row.provider),
                 this._usage.state.costs.find(c => c.provider === row.provider),
-                {historyDays: COST_HISTORY_DAYS, today: localDateKey()})
+                {historyDays: COST_HISTORY_DAYS, today})
             : null;
 
         // Limit Reset Credits header (codex): count right-aligned, nearest
@@ -5355,9 +5356,9 @@ export default class UsageBarExtension extends Extension {
         const credits = showCost && DISPLAY.showExtras ? creditsInfo(row) : null;
         // A followed Machine without synced days for this provider still
         // gets its synced totals.
-        const kpis = scoped && !report ? scopedProviderKpis(scopedProvider) : costKpis(report, localDateKey());
+        const kpis = scoped && !report ? scopedProviderKpis(scopedProvider) : costKpis(report, today);
         const brand = PROVIDER_META[row.provider]?.color;
-        const trend = withoutHiddenModels(chartPoints(report, localDateKey()), row.provider, DISPLAY.hiddenModels);
+        const trend = withoutHiddenModels(chartPoints(report, today), row.provider, DISPLAY.hiddenModels);
         const colors = trend ? this._modelColors(row.provider, trend) : new Map();
         const legend = trend ? buildModelLegend(trend, colors, (anchor, rows) => {
             if (anchor)
