@@ -266,11 +266,12 @@ download as its last pass, clicking Not now and then Download.
   parser), never rejects, one result shape. The verbs are in `cli.js` and, for
   `codexbar sync`, `syncprefs.js`. Tested in `tests/clirunner.test.mjs`.
   `cliprocess.js` is its `Gio.Subprocess` side and finds the CLI.
-- `usagebar@felipearosr.github.io/gnomehost.js`: everything the extension
-  touches outside itself: reading the user's files, finding terminals and
-  installers, notifications, links and creating the CLI runner. The extension
-  gets it when it starts; the UI smoke brings a host of its own instead, so
-  add new outside access here and to the smoke's.
+- `usagebar@felipearosr.github.io/gnomehost.js`: the host the extension
+  gets when it starts: reads Claude Code's account config, the statusLine
+  feed's status and the CLI's config, finds terminals and installers, shows
+  notifications, opens links and creates the CLI runner. The UI smoke brings a
+  host of its own instead, so add new outside access to both. No Node test:
+  it only wraps GNOME APIs.
 - `usagebar@felipearosr.github.io/statusfeeds.js`: provider status pages,
   their parsing and a fetcher with its own connections. Tested in
   `tests/statusfeeds.test.mjs`.

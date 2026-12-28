@@ -1838,8 +1838,8 @@ export default class UsageBarExtension extends Extension {
         this._statusTransport = statusTransport;
         this._statusPages = new StatusPages((request, cb) => statusTransport.send(request, cb));
         this._cancellable = new Gio.Cancellable();
-        // What the extension touches outside itself goes through the host: a
-        // UI smoke run brings its own.
+        // The user's files, programs, notifications, links and the CLI are
+        // reached through the host (gnomehost.js); a UI smoke run brings its own.
         const uiSmokeResult = GLib.getenv('USAGEBAR_UI_SMOKE_RESULT');
         this._host = uiSmokeResult ? this._scheduleUISmoke(uiSmokeResult) : createGnomeHost();
         this._cli = this._host.createCli();
@@ -3639,7 +3639,7 @@ export default class UsageBarExtension extends Extension {
                 // one notification however often it's read.
                 const expiryStep = () => {
                     const before = notified.length;
-                    let titles = [];
+                    let titles;
                     this._settings.reset('notified-sync-expiry');
                     const {status} = this._sync.payload;
                     const expiresAt = new Date(Date.now() + 47 * 3600 * 1000).toISOString();
@@ -4706,12 +4706,17 @@ export default class UsageBarExtension extends Extension {
         const claudeSwapAddSmoke = assertions => {
             const detects = () => serve.requests
                 .filter(request => request === 'POST /accounts/claude-swap/detect').length;
-            serve.answer('POST /accounts/claude-swap/detect', () => detects() > 1
-                ? {installed: true, enabled: true, executablePath: '/stub/home/.local/bin/cswap'}
-                : {installed: false, enabled: false, message: 'claude-swap is not installed.'});
+            const tokens = []; // the action token each detect came with
+            serve.answer('POST /accounts/claude-swap/detect', ({headers}) => {
+                tokens.push(headers?.['X-UsageBar-Action-Token'] ?? null);
+                return detects() > 1
+                    ? {installed: true, enabled: true, executablePath: '/stub/home/.local/bin/cswap'}
+                    : {installed: false, enabled: false, message: 'claude-swap is not installed.'};
+            });
             const done = (error = null) => finish(assertions, error);
             // The argvs run in the stand-in terminal, from the log it writes.
             const terminalLog = GLib.build_filenamev([GLib.path_get_dirname(resultPath), 'terminal.log']);
+            GLib.unlink(terminalLog); // from an earlier run in the same directory
             const launched = () => {
                 if (!GLib.file_test(terminalLog, GLib.FileTest.EXISTS))
                     return [];
@@ -4761,6 +4766,8 @@ export default class UsageBarExtension extends Extension {
                             install.slice(1).join(' ') === 'tool install claude-swap', {argv: install}));
                         assertions.push(assertion('the installer\'s marker runs detect again', detects() >= 2,
                             {detects: detects()}));
+                        assertions.push(assertion('every detect carries the action token',
+                            tokens.every(token => token && token === this._supervisor?.actionToken)));
                         assertions.push(assertion('the offer closed', !this._accountDialog));
                         const before = slots();
                         later(500, () => {

@@ -5,6 +5,7 @@
 # exits at once, before the command finishes. The extension must learn that
 # the command finished from the marker its wrapper writes, not from this
 # process.
+#
 # Each run's arguments go to terminal.log next to the smoke's result, so the
 # smoke can check them: 0x1f ends an argument, 0x1e a run.
 if [ -n "$USAGEBAR_UI_SMOKE_RESULT" ]; then

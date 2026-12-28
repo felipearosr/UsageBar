@@ -1,7 +1,9 @@
-// Everything the extension touches outside itself: the user's files,
-// terminals and installers, notifications, links and the CLI. The extension
-// gets one host when it starts and goes through it; the UI smoke has its own,
-// so a run reads none of the user's files and opens no real terminal.
+// What the extension reaches outside itself: Claude Code's account config,
+// the statusLine feed's status, the CLI's config, terminals and installers,
+// notifications, links and the CLI. The extension gets one host when it
+// starts; the UI smoke has its own, so a run shows no notification and opens
+// no real terminal. Not here: the first run's provider setup, the config
+// file's monitor and OpenCode's local cost, which extension.js does itself.
 //
 // Lookups only: what an answer means is the extension's business.
 
