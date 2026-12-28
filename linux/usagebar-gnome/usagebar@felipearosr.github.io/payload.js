@@ -61,6 +61,14 @@ export function extraWindowsOf(row) {
     return (row.usage?.extraRateWindows ?? []).filter(x => x?.window);
 }
 
+// Stable per-bar identity shared by the card renderer and the prefs catalog,
+// so a "provider:key" entry in hidden-windows removes the right bar. Standard
+// slots key off their slot index; extra windows off their id (fallback title).
+export function barKey(provider, {slot, extra} = {}) {
+    const key = extra ? `x:${extra.id ?? extra.title}` : `w${slot}`;
+    return `${provider}:${key}`;
+}
+
 export function isLongWindow(w, now = Date.now()) {
     if (w.windowMinutes !== null && w.windowMinutes !== undefined)
         return w.windowMinutes >= 1440;
