@@ -2098,8 +2098,6 @@ export function startUISmoke(extension, resultPath, helpers) {
         });
         extension._indicator.menu.open();
         step(500, () => {
-            // After the menu opened: the open menu's status-page checks
-            // would otherwise go out for these providers.
             serveRows([
                 {provider: 'claude', usage: {primary: {usedPercent: 42}}},
                 {provider: 'codex', usage: {primary: {usedPercent: 73}}},

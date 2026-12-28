@@ -527,7 +527,7 @@ function assertNextAsked(h, providers, secs, message) {
 }
 
 test('cost is asked right after /usage, and again after 2 minutes', () => {
-    // Two accounts of a provider are one request.
+    // Two Provider Accounts of a provider are one request.
     const h = costHarness(['claude', 'codex', 'claude']);
     h.fake.answerCosts([cost('claude')]);
     h.poll();
