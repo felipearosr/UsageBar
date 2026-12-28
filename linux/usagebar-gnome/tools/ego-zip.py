@@ -3,6 +3,7 @@
 
 Usage (from anywhere):
     python3 linux/usagebar-gnome/tools/ego-zip.py build [--out DIR] [--version-name V]
+    python3 linux/usagebar-gnome/tools/ego-zip.py modules --out DIR
     python3 linux/usagebar-gnome/tools/ego-zip.py lint ZIP
 
 `build` packs an allowlist (the GJS modules reachable from extension.js and
@@ -11,6 +12,14 @@ own symbolic icons and the repo LICENSE) into DIR/<uuid>.shell-extension.zip,
 the name `gnome-extensions pack` uses, then lints it. Tests, tools, provider
 logos and the compiled schema stay out: GNOME 44+ compiles schemas on
 install.
+
+The UI smoke stays out too. extension.js loads it with a dynamic import, in a
+block between two `ui-smoke-loader` marker lines. That block is cut from the
+shipped extension.js, because it is test code and uismoke.js is not there to
+load. A missing or odd pair of markers stops the build.
+
+`modules` writes the same JavaScript, already cut, into DIR for the other
+packages. It leaves any other file in DIR alone.
 
 `lint` checks the review guidelines that can be checked mechanically
 (https://gjs.guide/extensions/review-guidelines/review-guidelines.html).
@@ -42,6 +51,17 @@ OWN_ICONS = (
     'usagebar-machine-symbolic.svg',
     'usagebar-machines-symbolic.svg',
 )
+
+# The UI smoke lives in uismoke.js and runs on the fake `serve` in fakeserve.js.
+# It is test code for a source checkout, so neither module ships, and the block
+# in extension.js enable() that loads it is cut, marker lines included.
+SMOKE_MODULES = ('uismoke.js', 'fakeserve.js')
+SMOKE_MARKER = 'ui-smoke-loader:'
+SMOKE_BEGIN = f'// {SMOKE_MARKER}begin'
+SMOKE_END = f'// {SMOKE_MARKER}end'
+SMOKE_MARKER_LINE_RE = re.compile(
+    r'^[ \t]*(%s|%s)[ \t\r]*(?:\n|\Z)' % (re.escape(SMOKE_BEGIN), re.escape(SMOKE_END)), re.M)
+SMOKE_ENV_RE = re.compile(r'USAGEBAR_UI_SMOKE_\w*')
 
 # Paths allowed inside the ZIP, relative to its root.
 ALLOWED = [
@@ -96,22 +116,45 @@ INTERPRETER_RE = re.compile(r'''\[\s*['"](python3?|bash|sh|perl|ruby|node)['"]''
 
 # ---------- build ----------
 
-def local_imports(path):
-    with open(path, encoding='utf-8') as f:
-        return LOCAL_IMPORT_RE.findall(strip_js(f.read(), keep_strings=True))
+def cut_smoke_loader(name, text):
+    """text without the UI smoke block. Only extension.js has one, exactly once."""
+    markers = list(SMOKE_MARKER_LINE_RE.finditer(text))
+    if name != 'extension.js':
+        if markers:
+            raise SystemExit(f'ego-zip: {name}:{line_of(text, markers[0].start())}: '
+                             f'"{markers[0].group(1)}" belongs in extension.js only')
+        return text
+    if [m.group(1) for m in markers] != [SMOKE_BEGIN, SMOKE_END]:
+        found = ', '.join(f'"{m.group(1)}" on line {line_of(text, m.start())}' for m in markers) or 'none'
+        raise SystemExit(f'ego-zip: {name}: needs exactly one "{SMOKE_BEGIN}" line followed by '
+                         f'one "{SMOKE_END}" line; found {found}')
+    return text[:markers[0].start()] + text[markers[1].end():]
 
 
-def reachable_modules(src):
-    """extension.js, prefs.js and every module they import, transitively."""
-    seen, queue = set(), [m for m in ('extension.js', 'prefs.js')
-                          if os.path.exists(os.path.join(src, m))]
+def shipped_modules(src=SRC):
+    """Name to text of extension.js, prefs.js and every module they import,
+    transitively, without the UI smoke block."""
+    modules, queue = {}, ['extension.js', 'prefs.js']
     while queue:
         name = queue.pop()
-        if name in seen:
+        if name in modules:
             continue
-        seen.add(name)
-        queue.extend(local_imports(os.path.join(src, name)))
-    return sorted(seen)
+        with open(os.path.join(src, name), encoding='utf-8', newline='') as f:
+            modules[name] = cut_smoke_loader(name, f.read())
+        queue.extend(LOCAL_IMPORT_RE.findall(strip_js(modules[name], keep_strings=True)))
+    return dict(sorted(modules.items()))
+
+
+def write_modules(out_dir, src=SRC):
+    """Write the shipped modules into out_dir and return their names."""
+    if os.path.realpath(out_dir) == os.path.realpath(src):
+        raise SystemExit(f'ego-zip: {out_dir} is the source; writing there would cut the smoke loader from it')
+    modules = shipped_modules(src)
+    os.makedirs(out_dir, exist_ok=True)
+    for name, text in modules.items():
+        with open(os.path.join(out_dir, name), 'w', encoding='utf-8', newline='') as f:
+            f.write(text)
+    return list(modules)
 
 
 def build(out_dir, version_name=None, src=SRC, license_path=LICENSE):
@@ -122,8 +165,8 @@ def build(out_dir, version_name=None, src=SRC, license_path=LICENSE):
             raise SystemExit(f'ego-zip: version-name "{version_name}" {NOT_A_RELEASE}')
         metadata['version-name'] = version_name
 
-    entries = [(m, os.path.join(src, m)) for m in reachable_modules(src)]
-    entries.append(('stylesheet.css', os.path.join(src, 'stylesheet.css')))
+    modules = shipped_modules(src)
+    entries = [('stylesheet.css', os.path.join(src, 'stylesheet.css'))]
     schemas = os.path.join(src, 'schemas')
     for name in sorted(os.listdir(schemas)):
         if name.endswith('.gschema.xml'):
@@ -143,6 +186,8 @@ def build(out_dir, version_name=None, src=SRC, license_path=LICENSE):
 
     with zipfile.ZipFile(zip_path, 'w') as zf:
         add(zf, 'metadata.json', json.dumps(metadata, indent=2) + '\n')
+        for name, text in modules.items():
+            add(zf, name, text)
         for arcname, path in entries:
             with open(path, 'rb') as f:
                 add(zf, arcname, f.read())
@@ -511,6 +556,20 @@ def lint_js(files, report):
                         'references a provider brand logo (ProviderIcon-*), which is not shipped')
 
 
+def lint_smoke(files, report):
+    """The UI smoke and its loader are for a source checkout only."""
+    for name, data in files.items():
+        if name.rsplit('/', 1)[-1] in SMOKE_MODULES:
+            report.error(name, 'UI smoke module, which must not ship')
+        if b'\0' in data[:8192]:
+            continue  # reported as binary
+        for number, line in enumerate(data.decode('utf-8', 'replace').split('\n'), 1):
+            if SMOKE_MARKER in line:
+                report.error(f'{name}:{number}', f'UI smoke marker "{SMOKE_MARKER}" left in')
+            for variable in SMOKE_ENV_RE.findall(line):
+                report.error(f'{name}:{number}', f'UI smoke variable {variable}')
+
+
 def lint(zip_path):
     report = Report()
     try:
@@ -542,6 +601,7 @@ def lint(zip_path):
     meta = lint_metadata(files, report)
     lint_schemas(files, meta, report)
     lint_js(files, report)
+    lint_smoke(files, report)
     return report
 
 
@@ -561,10 +621,15 @@ def main(argv=None):
     b.add_argument('--out', default=DEFAULT_OUT, help=f'output directory (default {DEFAULT_OUT})')
     b.add_argument('--version-name', help='stamp metadata.json "version-name"')
     b.add_argument('--no-lint', action='store_true', help='skip the lint step')
+    m = sub.add_parser('modules', help='write the shipped JavaScript into a directory')
+    m.add_argument('--out', required=True, help='output directory, created if missing')
     l = sub.add_parser('lint', help='lint an extension ZIP')
     l.add_argument('zip')
     args = parser.parse_args(argv)
 
+    if args.command == 'modules':
+        print(f'{len(write_modules(args.out))} modules written to {args.out}')
+        return 0
     if args.command == 'build':
         zip_path = build(args.out, args.version_name)
         print(zip_path)

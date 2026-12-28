@@ -1,7 +1,7 @@
 // A stand-in for `codexbar serve`: a ServeClient transport (serveclient.js)
 // that answers from canned payloads, optionally in front of a real transport.
-// The Node tests and the UI smoke share it. It ships in the extension only
-// because the smoke harness lives there, so keep it small.
+// The Node tests and the UI smoke (uismoke.js) share it. It does not ship:
+// no module of a build imports it.
 //
 // Keys are 'GET /sync/status' (any query) or 'GET /sync/status?refresh=1'
 // (that request only, and it wins over the key without a query).

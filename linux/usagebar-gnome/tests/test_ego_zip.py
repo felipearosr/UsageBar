@@ -4,7 +4,9 @@ each break one review rule fail with that rule's error.
 Run with: python3 -m unittest discover -s linux/usagebar-gnome/tests -p 'test_*.py'
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -148,6 +150,118 @@ class EgoZipTests(unittest.TestCase):
     def test_deprecated_module_fails(self):
         js = self.entries['statusscopes.js'] + b'\nconst Lang = imports.lang;\n'
         self.assert_error(self.fixture('lang', {'statusscopes.js': js}), 'deprecated module imports.lang')
+
+    def test_smoke_module_fails(self):
+        for i, name in enumerate(('uismoke.js', 'fakeserve.js', 'lib/uismoke.js')):
+            self.assert_error(self.fixture(f'smoke-module{i}', {name: b'// test\n'}),
+                              f'{name}: UI smoke module')
+
+    def test_smoke_marker_fails(self):
+        css = b'/* one */\n/* ui-smoke-loader:begin */\n'
+        self.assert_error(self.fixture('smoke-marker', {'stylesheet.css': css}), 'stylesheet.css:2: UI smoke marker')
+
+    def test_smoke_variable_fails(self):
+        js = b"// one\n// two\nconst name = 'USAGEBAR_UI_SMOKE_RESULT';\n"
+        self.assert_error(self.fixture('smoke-variable', {'statusscopes.js': js}),
+                          'statusscopes.js:3: UI smoke variable USAGEBAR_UI_SMOKE_RESULT')
+
+    def test_build_is_byte_identical(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(ego.build(out), 'rb') as again, open(self.zip_path, 'rb') as first:
+                self.assertEqual(again.read(), first.read())
+
+    def test_real_modules_leave_the_smoke_out(self):
+        modules = ego.shipped_modules()
+        for name in ('extension.js', 'prefs.js', 'gnomehost.js'):
+            self.assertIn(name, modules)
+        for name in ('uismoke.js', 'fakeserve.js'):
+            self.assertNotIn(name, modules)
+        text = modules['extension.js']
+        for left in ('ui-smoke-loader', 'USAGEBAR_UI_SMOKE_', 'uismoke'):
+            self.assertNotIn(left, text)
+        self.assertRegex(text, r'\n    enable\(\) \{\n[^}]*\n        this\._start\(createGnomeHost\);\n    \}\n')
+
+    def test_modules_command_writes_what_the_zip_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, 'new', 'dir')
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                self.assertEqual(ego.main(['modules', '--out', out]), 0)
+                with open(os.path.join(out, 'other.txt'), 'w', encoding='utf-8') as f:
+                    f.write('keep')
+                self.assertEqual(ego.main(['modules', '--out', out]), 0)
+            written = {}
+            for name in os.listdir(out):
+                with open(os.path.join(out, name), 'rb') as f:
+                    written[name] = f.read()
+        self.assertEqual(written.pop('other.txt'), b'keep')
+        self.assertEqual(written, {k: v for k, v in self.entries.items() if k.endswith('.js')})
+        self.assertIn(f'{len(written)} modules', printed.getvalue())
+
+    def test_modules_command_refuses_the_source_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = os.path.join(tmp, 'link')
+            os.symlink(tmp, link)
+            with self.assertRaises(SystemExit) as raised:
+                ego.write_modules(link, src=tmp)
+        self.assertIn('is the source', str(raised.exception.code))
+
+
+class ShippedModulesTests(unittest.TestCase):
+    BEGIN = '        // ui-smoke-loader:begin\n'
+    END = '        // ui-smoke-loader:end\n'
+    LOAD = "        import('./uismoke.js');\n"
+    # The CRLF, the accent and the missing last newline must survive.
+    HEAD = "import {a} from './shared.js';\r\n// caf\u00e9\nexport default class X {\n    enable() {\n"
+    TAIL = '        this._start(a);\n    }\n}'
+
+    def modules(self, block, shared='export const a = 1;\n'):
+        files = {
+            'extension.js': self.HEAD + block + self.TAIL,
+            'prefs.js': "import {a} from './shared.js';\n",
+            'shared.js': shared,
+            'uismoke.js': "import {b} from './fakeserve.js';\nimport {c} from './smokeonly.js';\n",
+            'fakeserve.js': 'export const b = 1;\n',
+            'smokeonly.js': 'export const c = 1;\n',
+        }
+        with tempfile.TemporaryDirectory() as src:
+            for name, text in files.items():
+                with open(os.path.join(src, name), 'w', encoding='utf-8', newline='') as f:
+                    f.write(text)
+            return ego.shipped_modules(src)
+
+    def test_one_block_is_cut_and_the_rest_is_unchanged(self):
+        modules = self.modules(self.BEGIN + self.LOAD + self.END)
+        self.assertEqual(list(modules), ['extension.js', 'prefs.js', 'shared.js'])
+        self.assertEqual(modules['extension.js'], self.HEAD + self.TAIL)
+        self.assertEqual(modules['shared.js'], 'export const a = 1;\n')
+
+    def test_static_import_inside_the_block_stays_out(self):
+        modules = self.modules(self.BEGIN + "import {c} from './smokeonly.js';\n" + self.END)
+        self.assertNotIn('smokeonly.js', modules)
+
+    def test_wrong_markers_fail(self):
+        pair = self.BEGIN + self.LOAD + self.END
+        cases = {
+            'none': self.LOAD,
+            'repeated': pair + pair,
+            'two begins': self.BEGIN + pair,
+            'two ends': pair + self.END,
+            'only begin': self.BEGIN + self.LOAD,
+            'only end': self.LOAD + self.END,
+            'reversed': self.END + self.LOAD + self.BEGIN,
+            'not on its own line': self.LOAD.rstrip() + self.BEGIN + self.END,
+        }
+        for case, block in cases.items():
+            with self.subTest(case), self.assertRaises(SystemExit) as raised:
+                self.modules(block)
+            self.assertIn('ego-zip: extension.js: needs exactly one', str(raised.exception.code))
+
+    def test_marker_in_another_module_fails(self):
+        for marker in (self.BEGIN, self.END):
+            with self.subTest(marker), self.assertRaises(SystemExit) as raised:
+                self.modules(self.BEGIN + self.LOAD + self.END, shared='export const a = 1;\n' + marker)
+            self.assertIn('ego-zip: shared.js:2:', str(raised.exception.code))
 
 
 class StripJsTests(unittest.TestCase):

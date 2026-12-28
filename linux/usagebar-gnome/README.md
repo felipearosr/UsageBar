@@ -83,8 +83,12 @@ The ZIP holds only an allowlist: the modules `extension.js` and `prefs.js`
 import, `stylesheet.css`, `metadata.json`, the schema XML, UsageBar's own
 `icons/usagebar-machine{,s}-symbolic.svg` and `LICENSE` (no tests, tools,
 provider logos or compiled schema; GNOME 44+ compiles schemas on install).
+The UI smoke (`uismoke.js`, `fakeserve.js`) stays out too: `extension.js` loads
+it between two `ui-smoke-loader` marker comments, and the build cuts that block
+or fails when the markers are not exactly one pair. The .deb and .rpm take the
+same JavaScript from `ego-zip.py modules --out DIR`.
 Lint errors (files outside the allowlist, provider logos, binaries, bad
-`metadata.json` keys or `shell-version`, schema ID/path outside
+`metadata.json` keys or `shell-version`, leftovers of the UI smoke, schema ID/path outside
 `org.gnome.shell.extensions`, minified JS, deprecated modules, Gtk in the shell
 process or St in prefs) fail the build; warnings (import-time work, discarded
 source/signal IDs, debug logging, interpreter subprocesses, brand logos) are
@@ -156,6 +160,10 @@ and fails on extension JavaScript errors. Every run prints paths to its JSON
 result, GNOME log, and full-stage PNG screenshot under `/tmp`. Settings and
 the CLI's `config.json` live in the run's own directory there, so concurrent
 runs don't change each other's settings or yours.
+
+The smoke is `uismoke.js`, which only a source checkout has. `enable()` loads it
+when `USAGEBAR_UI_SMOKE_RESULT` is set and starts the extension with the
+smoke's host instead of the GNOME one.
 
 ## Provider logos
 
@@ -259,7 +267,11 @@ download as its last pass, clicking Not now and then Download.
   tick: when to ask `/health`, read the status, push, and what a failure
   keeps on screen. Tested in `tests/syncmonitor.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
-  Node tests and the UI smoke, which connects it with `_connectServe`.
+  Node tests and the UI smoke, which connects it with `_connectServe`. Does
+  not ship.
+- `usagebar@felipearosr.github.io/uismoke.js`: the UI smoke's steps and its
+  host. It gets the extension and a few helpers from `extension.js`. Does not
+  ship.
 - `usagebar@felipearosr.github.io/clirunner.js`: the only way the extension
   and Settings run a single CLI command, apart from those opened in a
   terminal: takes a verb (arguments, timeout,
