@@ -11,11 +11,20 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {cliConfig} from './cliconfigfs.js';
 import {createCliRunner} from './cliprocess.js';
-import {codexbarConfigPath, readFeedStatus} from './statuslinefeedfs.js';
+import {readFeedStatus} from './statuslinefeedfs.js';
 
 export function createGnomeHost() {
-    return {readTextFile, feedStatus, cliConfig, findProgram, notify, openUri, createCli: () => createCliRunner()};
+    return {
+        readTextFile,
+        feedStatus,
+        cliConfig: cliConfig.read,
+        findProgram,
+        notify,
+        openUri,
+        createCli: () => createCliRunner(),
+    };
 }
 
 // Resolves to {text}, {missing: true} or {error}, also when cancelled.
@@ -37,16 +46,6 @@ function readTextFile(path, cancellable = null) {
 function feedStatus() {
     try {
         return readFeedStatus();
-    } catch {
-        return null;
-    }
-}
-
-// The CLI's config.json, parsed, or null when it can't be read.
-function cliConfig() {
-    try {
-        const [, bytes] = GLib.file_get_contents(codexbarConfigPath());
-        return JSON.parse(new TextDecoder().decode(bytes));
     } catch {
         return null;
     }

@@ -53,18 +53,11 @@ export function parseCliVersion(stdout) {
 }
 
 // First run: the claude provider needs the OAuth source on Linux; the CLI's
-// default source drops per-model limits and the plan badge. Returns a new
-// config, or null when nothing changes (an explicit source is the user's).
-export function withClaudeOAuth(config) {
-    const providers = config?.providers;
-    if (!Array.isArray(providers))
-        return null;
-    const index = providers.findIndex(p => p?.id === 'claude');
-    if (index < 0 || !providers[index].enabled || providers[index].source)
-        return null;
-    const next = providers.slice();
-    next[index] = {...providers[index], source: 'oauth'};
-    return {...config, providers: next};
+// default source drops per-model limits and the plan badge. Takes the claude
+// entry and returns a new one, or null when nothing changes (an explicit
+// source is the user's).
+export function withClaudeOAuth(entry) {
+    return entry.enabled && !entry.source ? {...entry, source: 'oauth'} : null;
 }
 
 // ---------- verbs for clirunner.js ----------

@@ -39,6 +39,7 @@ import {takeEnrollmentLink} from './enrollmentbus.js';
 import {MachineSyncPage} from './syncpage.js';
 import {readFeatureStates} from './syncprefs.js';
 import {featureState, supportSummary} from './clicompat.js';
+import {cliConfig} from './cliconfigfs.js';
 import {providersVerb, readCliInfo, setEnabledVerb, usageVerb} from './cli.js';
 import {createCliRunner} from './cliprocess.js';
 import {FRESH_MS, feedOriginLabel, forwardSnippet} from './statuslinefeed.js';
@@ -574,19 +575,6 @@ const COOKIE_PROVIDERS = {
     },
 };
 
-function configPath() {
-    return GLib.build_filenamev([GLib.get_user_config_dir(), 'codexbar', 'config.json']);
-}
-
-function readConfig() {
-    const [, bytes] = GLib.file_get_contents(configPath());
-    return JSON.parse(new TextDecoder().decode(bytes));
-}
-
-function configEntry(config, id) {
-    return config.providers?.find(p => p.id === id) ?? null;
-}
-
 // Accepts the bare value, "auth=…", or a whole Cookie header; the CLI keeps
 // only the named cookie. Returns null for empty input.
 function normalizeCookie(text, name) {
@@ -597,25 +585,23 @@ function normalizeCookie(text, name) {
     return asHeader.test(t) ? t : `${name}=${t}`;
 }
 
-// null header removes the cookie (back to browser/auto behavior).
-function writeCookie(id, header) {
-    const config = readConfig();
-    const entry = configEntry(config, id);
-    if (!entry)
-        throw new Error(`${id} is not in the codexbar config`);
+// The provider's entry with this cookie; a null header removes it (back to
+// browser/auto behavior).
+function withCookie(entry, header) {
+    const next = {...entry};
     if (header) {
-        entry.cookieSource = 'manual';
-        entry.cookieHeader = header;
+        next.cookieSource = 'manual';
+        next.cookieHeader = header;
     } else {
-        delete entry.cookieSource;
-        delete entry.cookieHeader;
+        delete next.cookieSource;
+        delete next.cookieHeader;
     }
-    // 0600: the file now holds a session credential. The mode argument only
-    // applies to new files, so tighten an existing one explicitly.
-    GLib.file_set_contents_full(configPath(),
-        new TextEncoder().encode(`${JSON.stringify(config, null, 2)}\n`),
-        GLib.FileSetContentsFlags.CONSISTENT, 0o600);
-    GLib.chmod(configPath(), 0o600);
+    return next;
+}
+
+function writeCookie(id, header) {
+    if (cliConfig.updateProvider(id, entry => withCookie(entry, header)) === 'unknown')
+        throw new Error(`${id} is not in the codexbar config`);
 }
 
 const LOGO_ACTION_LABELS = {download: 'Download', update: 'Update', remove: 'Remove'};
@@ -1271,13 +1257,8 @@ export default class UsageBarPreferences extends ExtensionPreferences {
             alive = false;
         });
 
-        const savedCookie = () => {
-            try {
-                return configEntry(readConfig(), id)?.cookieHeader ?? null;
-            } catch {
-                return null;
-            }
-        };
+        const savedCookie = () =>
+            cliConfig.read()?.providers?.find?.(p => p?.id === id)?.cookieHeader ?? null;
         const refreshStatus = () => {
             if (!savedCookie()) {
                 expander.subtitle = 'Off — bars are estimates from local history';
@@ -1314,7 +1295,7 @@ export default class UsageBarPreferences extends ExtensionPreferences {
                 `4. Find the cookie named <b>${spec.cookie}</b> and copy its Value ` +
                 `(${spec.valueHint}).\n` +
                 '5. Paste it below and press Enter.\n\n' +
-                'It’s saved to ~/.config/codexbar/config.json, readable only by you. ' +
+                `It’s saved to ${GLib.markup_escape_text(cliConfig.displayPath(), -1)}, readable only by you. ` +
                 `Signing out of ${host} invalidates it — if the status above says it’s ` +
                 `not accepted, repeat these steps.\n\n${spec.without}`,
             use_markup: true,

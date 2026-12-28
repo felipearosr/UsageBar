@@ -6,6 +6,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {cliConfig} from './cliconfigfs.js';
 import {
     CAPTURE_SCRIPT_DIR,
     CAPTURE_SCRIPT_NAME,
@@ -20,10 +21,6 @@ import {
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
-
-export function codexbarConfigPath() {
-    return GLib.build_filenamev([GLib.get_user_config_dir(), 'codexbar', 'config.json']);
-}
 
 // Claude Code's settings.json: $CLAUDE_CONFIG_DIR, else ~/.claude.
 export function claudeSettingsPath() {
@@ -109,7 +106,7 @@ function mtimeMs(path) {
 
 // Everything Preferences and the hint need, from local files only.
 export function readFeedStatus() {
-    const config = readJson(codexbarConfigPath()).value;
+    const config = cliConfig.read();
     const settingsRead = readJson(claudeSettingsPath());
     const scriptPath = captureScriptPath();
     const command = settingsRead.value?.statusLine?.command;
@@ -138,17 +135,18 @@ function writeJson(path, value, mode) {
 }
 
 // Turns the feed on or off in config.json. Throws when the config can't be
-// read or has no claude provider.
+// read or written, or has no claude provider to turn it on for.
 export function setFeedEnabled(on) {
-    const path = codexbarConfigPath();
-    const read = readJson(path);
-    if (!read.value)
-        throw new Error('Could not read ~/.config/codexbar/config.json');
-    const next = withStatusLineFeed(read.value, on);
-    if (next === null && feedEnabled(read.value) !== on)
+    let outcome;
+    try {
+        outcome = cliConfig.updateProvider('claude', entry => withStatusLineFeed(entry, on));
+    } catch (e) {
+        if (e.code === 'unreadable')
+            throw new Error(`Could not read ${cliConfig.displayPath()}`);
+        throw e;
+    }
+    if (outcome === 'unknown' && on)
         throw new Error('Claude is not in the codexbar config');
-    if (next)
-        writeJson(path, next, 0o600);
 }
 
 // Writes the capture script (always refreshed, so a newer UsageBar's lookup

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
     CliConfigError, configCandidates, createCliConfig, displayPath, resolveConfigPath,
 } from '../usagebar@felipearosr.github.io/cliconfig.js';
@@ -220,4 +221,13 @@ test('read gives the parsed config, or null when it is missing or invalid', () =
     assert.deepEqual(createCliConfig(memoryFile(pretty(CONFIG))).read(), CONFIG);
     assert.equal(createCliConfig(memoryFile(null)).read(), null);
     assert.equal(createCliConfig(memoryFile('{nope')).read(), null);
+});
+
+test('only cliconfig.js names the config file, comments apart', () => {
+    const dir = new URL('../usagebar@felipearosr.github.io/', import.meta.url);
+    // Claude Code's own ~/.claude/.config.json (planlabel.js) is another file.
+    const naming = fs.readdirSync(dir).filter(name => name.endsWith('.js') &&
+        fs.readFileSync(new URL(name, dir), 'utf8').split('\n')
+            .some(line => !/^\s*\/\//.test(line) && /(?<!\.)config\.json/.test(line)));
+    assert.deepEqual(naming, ['cliconfig.js']);
 });

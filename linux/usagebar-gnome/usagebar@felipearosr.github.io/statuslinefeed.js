@@ -26,23 +26,17 @@ export function feedEnabled(config) {
     return entry?.statusLineFeed === true;
 }
 
-// A new config with the flag set (on) or removed (off); null when the claude
-// provider is missing or nothing changes.
-export function withStatusLineFeed(config, on) {
-    const providers = config?.providers;
-    if (!Array.isArray(providers))
+// The claude provider's entry with the flag set (on) or removed (off); null
+// when nothing changes.
+export function withStatusLineFeed(entry, on) {
+    if ((entry.statusLineFeed === true) === on)
         return null;
-    const index = providers.findIndex(p => p?.id === 'claude');
-    if (index < 0 || feedEnabled(config) === on)
-        return null;
-    const entry = {...providers[index]};
+    const next = {...entry};
     if (on)
-        entry.statusLineFeed = true;
+        next.statusLineFeed = true;
     else
-        delete entry.statusLineFeed;
-    const next = providers.slice();
-    next[index] = entry;
-    return {...config, providers: next};
+        delete next.statusLineFeed;
+    return next;
 }
 
 // The capture script. It looks the CLI up when it runs, in cli.js's order

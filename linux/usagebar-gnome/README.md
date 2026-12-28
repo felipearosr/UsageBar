@@ -286,6 +286,12 @@ download as its last pass, clicking Not now and then Download.
   parser), never rejects, one result shape. The verbs are in `cli.js` and, for
   `codexbar sync`, `syncprefs.js`. Tested in `tests/clirunner.test.mjs`.
   `cliprocess.js` is its `Gio.Subprocess` side and finds the CLI.
+- `usagebar@felipearosr.github.io/cliconfig.js`: where the CLI's
+  `config.json` is (the CLI's own order: `CODEXBAR_CONFIG`, `XDG_CONFIG_HOME`,
+  `~/.config/codexbar`, `~/.codexbar`) and how one provider in it changes:
+  read, change, check nobody else wrote, replace. Tested in
+  `tests/cliconfig.test.mjs`. `cliconfigfs.js` reads, writes and watches the
+  file; nothing else in the extension or Settings opens it.
 - `usagebar@felipearosr.github.io/gnomehost.js`: the host the extension
   gets when it starts: reads Claude Code's account config, the statusLine
   feed's status and the CLI's config, finds terminals and installers, shows
