@@ -128,10 +128,10 @@ export function readFeedStatus() {
     };
 }
 
-function writeJson(path, value, mode) {
+function writeJson(path, value) {
     GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o700);
     GLib.file_set_contents_full(path, encoder.encode(`${JSON.stringify(value, null, 2)}\n`),
-        GLib.FileSetContentsFlags.CONSISTENT, mode);
+        GLib.FileSetContentsFlags.CONSISTENT, 0o644);
 }
 
 // Turns the feed on or off in config.json. Throws when the config can't be
@@ -178,7 +178,7 @@ export function wireCaptureStatusLine() {
         if (!GLib.file_test(backup, GLib.FileTest.EXISTS))
             GLib.file_set_contents(backup, readText(path));
     }
-    writeJson(path, next, 0o644);
+    writeJson(path, next);
     return true;
 }
 
@@ -191,5 +191,5 @@ export function unwireCaptureStatusLine() {
         return;
     const next = {...read.value};
     delete next.statusLine;
-    writeJson(path, next, 0o644);
+    writeJson(path, next);
 }

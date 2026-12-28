@@ -2194,13 +2194,12 @@ export default class UsageBarExtension extends Extension {
         if (settings.get_boolean('providers-bootstrapped'))
             return;
         const home = GLib.get_home_dir();
-        const hasConfig = () => GLib.file_test(cliConfig.path(), GLib.FileTest.EXISTS);
         const credentials = {
             claude: `${GLib.getenv('CLAUDE_CONFIG_DIR') ?? `${home}/.claude`}/.credentials.json`,
             codex: `${GLib.getenv('CODEX_HOME') ?? `${home}/.codex`}/auth.json`,
         };
         try {
-            if (!hasConfig()) {
+            if (!cliConfig.exists()) {
                 for (const [provider, path] of Object.entries(credentials)) {
                     if (!GLib.file_test(path, GLib.FileTest.EXISTS))
                         continue;
@@ -2209,7 +2208,7 @@ export default class UsageBarExtension extends Extension {
                         throw new Error(result.message);
                 }
             }
-            if (hasConfig())
+            if (cliConfig.exists())
                 cliConfig.updateProvider('claude', withClaudeOAuth);
             settings.set_boolean('providers-bootstrapped', true);
         } catch (e) {

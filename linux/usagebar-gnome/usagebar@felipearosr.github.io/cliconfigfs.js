@@ -21,10 +21,14 @@ function location() {
     };
 }
 
+function fileExists(p) {
+    return GLib.file_test(p, GLib.FileTest.EXISTS);
+}
+
 // The CLI may create the file it prefers later on, so this is looked up on
 // every use.
 function path() {
-    return resolveConfigPath({...location(), exists: p => GLib.file_test(p, GLib.FileTest.EXISTS)});
+    return resolveConfigPath({...location(), exists: fileExists});
 }
 
 function load(from) {
@@ -34,7 +38,8 @@ function load(from) {
 
 // The config can hold API keys and cookies. The new text goes into a new file
 // only its owner can read, which then replaces the old one, so a config that
-// others could read is not readable any more either.
+// others could read is not readable any more either. DURABLE flushes the new
+// file before the rename, as CONSISTENT alone does only when overwriting.
 function stage(target, text) {
     const staged = `${target}.usagebar-${GLib.uuid_string_random()}`;
     GLib.file_set_contents_full(staged, encoder.encode(text),
@@ -50,12 +55,14 @@ function stage(target, text) {
     };
 }
 
-// Calls back on every change, several times per write. Watches each path the
-// config can have: the CLI switches from the older one when the newer appears.
-// Returns a function that stops watching.
+// Calls back on every change, several times per write. Watches the current path
+// and the ones the CLI would switch to if they appeared. Not the older ones:
+// GIO polls for a missing directory every few seconds. Returns a function that
+// stops watching; keep it, since the monitors live only as long as it does.
 function watch(callback) {
     const monitors = [];
-    for (const candidate of configCandidates(location())) {
+    const candidates = configCandidates(location());
+    for (const candidate of candidates.slice(0, candidates.indexOf(path()) + 1)) {
         try {
             const monitor = Gio.File.new_for_path(candidate).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, null);
             monitor.connect('changed', () => callback());
@@ -69,6 +76,7 @@ function watch(callback) {
 
 export const cliConfig = {
     path,
+    exists: () => fileExists(path()),
     // For messages: the path with the home directory as "~".
     displayPath: () => displayPath(path(), GLib.get_home_dir()),
     ...createCliConfig({path, load, stage}),
