@@ -72,8 +72,6 @@ import {
     summarizeIssues,
 } from './providerissues.js';
 import {
-    buildCostDateRange,
-    buildDailyCostRows,
     buildSummaryBarSegments,
     costChartMetricOptions,
     CostOverviewCache,
@@ -83,10 +81,10 @@ import {
     reconcileKeyed,
     RenderScheduler,
     selectCostChartProviders,
-    summarizeCostRange,
     BAR_GAP,
     windowBarLayout,
 } from './renderstate.js';
+import {chartPoints, costKpis, costOverview, fmtTokens, fmtUSD} from './spendview.js';
 import {StatusPages} from './statusfeeds.js';
 import {defaultScope, scopeMap} from './statusscopes.js';
 import {
@@ -186,7 +184,6 @@ const BAR_WIDTH = 320;
 const BAR_HEIGHT = 8;
 const KPI_COL_WIDTH = 180; // left column of the 2x2 cost grid
 const CHART_HEIGHT = 44; // daily cost/token trend bars
-const TREND_CHART_DAYS = 30; // mini chart window, matching the macOS inline dashboard
 const COST_HINTS = {
     codex: 'Estimated from local Codex logs for the selected account.',
     claude: 'Estimated from local logs · may differ from your bill',
@@ -514,84 +511,6 @@ function shortResetText(row) {
     return '';
 }
 
-function fmtTokens(n) {
-    if (n === null || n === undefined)
-        return null;
-    if (n >= 1e9)
-        return `${(n / 1e9).toFixed(1)}B`;
-    if (n >= 1e6)
-        return `${(n / 1e6).toFixed(1)}M`;
-    if (n >= 1e3)
-        return `${(n / 1e3).toFixed(1)}K`;
-    return String(n);
-}
-
-// All dollar amounts share formatSummaryUSD's rule: cents under $10,
-// whole dollars (truncated) otherwise. Null-safe for the "—" placeholders.
-function fmtUSD(v) {
-    return v === null || v === undefined ? null : formatSummaryUSD(v);
-}
-
-// Cost as a 2x2 label-over-value grid, like the macOS inline dashboard:
-// Today | Last Nd Cost / Last Nd tokens | Latest tokens. Values the report
-// doesn't carry render as "—", as on macOS (codex has no pricing, and a
-// fresh install has no history yet).
-function costKpis(report) {
-    if (!report)
-        return null;
-    const today = new Date().toLocaleDateString('en-CA'); // local YYYY-MM-DD
-    const daily = report.daily ?? [];
-    // Dollar values arrive under the upstream key "totalCost".
-    const entry = daily.find(d => d.date === today);
-    const latest = daily.length ? daily[daily.length - 1] : null;
-    const totals = report.totals ?? {};
-    const days = report.historyDays ?? 30;
-    const kpis = [
-        {title: 'Today', value: fmtUSD(entry?.totalCost) ?? '—'},
-        {title: `Last ${days} days Cost`, value: fmtUSD(report.last30DaysCostUSD ?? totals.totalCost) ?? '—'},
-        {title: `Last ${days} days tokens`, value: fmtTokens(report.last30DaysTokens ?? totals.totalTokens) ?? '—'},
-        {title: 'Latest tokens', value: fmtTokens(latest?.totalTokens) ?? '—'},
-    ];
-    return kpis;
-}
-
-// Daily trend values for the mini bar chart (port of the macOS inline
-// dashboard): a continuous series of the last `limit` days ending today —
-// days without usage are zero (1px stub) so the rightmost bar is always
-// today. The macOS inline dashboard caps this at 30 days; the cost report
-// carries more (up to 90) for the dashboard's range selector. Dollars when
-// the report is priced, tokens otherwise. Null when there is no history.
-function chartPoints(report, limit = TREND_CHART_DAYS) {
-    const daily = report?.daily ?? [];
-    if (!daily.length)
-        return null;
-    const byDate = new Map(daily.map(d => [d.date, d]));
-    const useCost = daily.some(d => typeof d.totalCost === 'number');
-    const days = Math.min(report.historyDays ?? TREND_CHART_DAYS, limit);
-    const now = new Date();
-    const points = [];
-    for (let i = days - 1; i >= 0; i--) {
-        const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
-            .toLocaleDateString('en-CA'); // local YYYY-MM-DD
-        const entry = byDate.get(day);
-        points.push({
-            value: entry ? ((useCost ? entry.totalCost : entry.totalTokens) ?? 0) : 0,
-            date: day,
-            cost: entry?.totalCost ?? null,
-            tokens: entry?.totalTokens ?? null,
-            // Per-model slices of the day in the chart's metric — the stacked
-            // bar segments and the colored legend below the chart both read
-            // these.
-            models: entry ? (entry.modelBreakdowns ?? [])
-                .map(m => [m.modelName, useCost ? m.cost : (m.totalTokens ?? 0)])
-                .filter(([name, v]) => name && typeof v === 'number' && v > 0)
-                .sort((a, b) => b[1] - a[1])
-            : [],
-        });
-    }
-    return points;
-}
-
 function chartTooltipText(point) {
     const day = new Date(`${point.date}T12:00:00`)
         .toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
@@ -675,9 +594,6 @@ const SCOPE_LIST_ROWS = 6;
 const OV_CHART_HEIGHT = 170;
 const OV_MAX_MODELS = 12;
 const OV_MAX_DAYS = 12;
-// Codex counts cache reads inside inputTokens; the other priced providers
-// (claude) report fresh input only.
-const INPUT_INCLUDES_CACHE = new Set(['codex']);
 
 function hexRGB(hex) {
     const m = /^#?([0-9a-f]{6})$/i.exec(hex ?? '');
@@ -779,68 +695,6 @@ function smoothPath(cr, pts, top, bot) {
             p2[0] - (p3[0] - p1[0]) / 6, c(p2[1] - (p3[1] - p1[1]) / 6),
             p2[0], p2[1]);
     }
-}
-
-// Cross-provider rollup of every priced cost report: total, per-provider
-// split with a daily cost series each, token KPIs and a per-model
-// breakdown. Null when no report carries a dollar figure.
-function costOverview(reports, rangeDays = 30) {
-    const priced = (reports ?? []).filter(r =>
-        typeof (r.last30DaysCostUSD ?? r.totals?.totalCost) === 'number');
-    if (!priced.length)
-        return null;
-    const dates = buildCostDateRange(rangeDays);
-    const active = new Set();
-    const models = new Map();
-    const providers = priced.map(r => {
-        const range = summarizeCostRange(r.daily ?? [], dates);
-        const daily = range.daily;
-        const cached = range.cached;
-        const input = range.input;
-        const byDate = new Map();
-        const tokensByDate = new Map();
-        for (const d of daily) {
-            byDate.set(d.date, d.totalCost ?? 0);
-            tokensByDate.set(d.date, d.totalTokens ?? 0);
-            if ((d.totalTokens ?? 0) > 0)
-                active.add(d.date);
-            for (const m of d.modelBreakdowns ?? []) {
-                if (!m.modelName)
-                    continue;
-                const e = models.get(m.modelName) ??
-                    {name: m.modelName, provider: r.provider, cost: 0, tokens: 0};
-                e.cost += m.cost ?? 0;
-                e.tokens += m.totalTokens ?? 0;
-                models.set(m.modelName, e);
-            }
-        }
-        return {
-            provider: r.provider,
-            color: PROVIDER_META[r.provider]?.color ?? '#9a9996',
-            cost: range.cost,
-            tokens: range.tokens,
-            cached,
-            uncached: INPUT_INCLUDES_CACHE.has(r.provider) ? Math.max(0, input - cached) : input,
-            writes: range.writes,
-            output: range.output,
-            series: dates.map(d => byDate.get(d) ?? 0),
-            tokenSeries: dates.map(d => tokensByDate.get(d) ?? 0),
-        };
-    }).sort((a, b) => b.cost - a.cost);
-    const sum = key => providers.reduce((a, p) => a + p[key], 0);
-    return {
-        dates,
-        providers,
-        cost: sum('cost'),
-        tokens: sum('tokens'),
-        cached: sum('cached'),
-        uncached: sum('uncached'),
-        writes: sum('writes'),
-        output: sum('output'),
-        activeDays: active.size,
-        models: [...models.values()].sort((a, b) => b.cost - a.cost || b.tokens - a.tokens),
-        dailyRows: buildDailyCostRows(dates, providers),
-    };
 }
 
 // ---------- provider status (feeds parsed in statusfeeds.js) ----------
@@ -1614,7 +1468,7 @@ export default class UsageBarExtension extends Extension {
                 if (smokeGeneration !== this._generation)
                     return; // disabled meanwhile
                 this._start(() => startUISmoke(this, smokeResult, {
-                    COST_HISTORY_DAYS, TREND_CHART_DAYS, appThemeIsLight, chartPoints, localDateKey, panelBox,
+                    COST_HISTORY_DAYS, appThemeIsLight, localDateKey, panelBox,
                 }));
             }).catch(error => {
                 // The run would only time out without a result.
@@ -2542,13 +2396,14 @@ export default class UsageBarExtension extends Extension {
         const {scope, reports} = this._costReports();
         if (scope === 'this' && !this._usage.state.costs.length)
             return null;
+        const today = localDateKey();
         if (!this._costOverviewCache)
-            return costOverview(reports, rangeDays);
+            return costOverview(reports, today, rangeDays);
         return this._costOverviewCache.get(
             this._costOverviewReports,
             this._costVersion,
-            localDateKey(),
-            () => costOverview(reports, rangeDays),
+            today,
+            () => costOverview(reports, today, rangeDays),
             `${this._costReportsRev}:${rangeDays}`
         );
     }
@@ -4172,7 +4027,7 @@ export default class UsageBarExtension extends Extension {
         // This Machine's part of each provider's cost, to grey the rest.
         const localCost = new Map();
         if (notice.stale && allScope) {
-            for (const p of costOverview(this._usage.state.costs, rangeDays)?.providers ?? [])
+            for (const p of costOverview(this._usage.state.costs, localDateKey(), rangeDays)?.providers ?? [])
                 localCost.set(p.provider, p.cost);
         }
         const localTotal = [...localCost.values()].reduce((sum, cost) => sum + cost, 0);
@@ -5488,11 +5343,12 @@ export default class UsageBarExtension extends Extension {
         // this Machine's report.
         const scoped = showCost ? this._scopedSpend() : null;
         const scopedProvider = scoped?.providers.find(p => p.provider === row.provider);
+        const today = localDateKey();
         const report = showCost
             ? cardCostReport(
                 this._costReports().reports.find(c => c.provider === row.provider),
                 this._usage.state.costs.find(c => c.provider === row.provider),
-                {historyDays: COST_HISTORY_DAYS, today: localDateKey()})
+                {historyDays: COST_HISTORY_DAYS, today})
             : null;
 
         // Limit Reset Credits header (codex): count right-aligned, nearest
@@ -5500,9 +5356,9 @@ export default class UsageBarExtension extends Extension {
         const credits = showCost && DISPLAY.showExtras ? creditsInfo(row) : null;
         // A followed Machine without synced days for this provider still
         // gets its synced totals.
-        const kpis = scoped && !report ? scopedProviderKpis(scopedProvider) : costKpis(report);
+        const kpis = scoped && !report ? scopedProviderKpis(scopedProvider) : costKpis(report, today);
         const brand = PROVIDER_META[row.provider]?.color;
-        const trend = withoutHiddenModels(chartPoints(report), row.provider, DISPLAY.hiddenModels);
+        const trend = withoutHiddenModels(chartPoints(report, today), row.provider, DISPLAY.hiddenModels);
         const colors = trend ? this._modelColors(row.provider, trend) : new Map();
         const legend = trend ? buildModelLegend(trend, colors, (anchor, rows) => {
             if (anchor)
