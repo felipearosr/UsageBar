@@ -999,6 +999,67 @@ export function startUISmoke(extension, resultPath, helpers) {
         });
     };
 
+    // Shows the open detail of a Claude row whose session resets in `hours`.
+    const showDetail = (usedPercent, hours, rest = {}) => {
+        const resetsAt = new Date(Date.now() + hours * 3600000 + 30000).toISOString();
+        extension._rows = [{provider: 'claude', usage: {primary: {usedPercent, resetsAt}}, ...rest}];
+        extension._selectedProvider = 'claude';
+        extension._render();
+    };
+    const detailActors = () => descendants(extension._indicator._detailBox);
+    const control = id => detailActors().find(actor => actor._usagebarControlId === id);
+
+    // Focus stays on a button of the head and of the error banner while a
+    // countdown changes, and moves to its successor when its section is rebuilt.
+    const detailFocus = assertions => {
+        const throttled = {stale: true, error: {message: '429 rate limited'}};
+        const expired = {stale: true, error: {message: 'Token expired, log in again'}};
+        const countdown = () => detailActors().find(actor => actor instanceof St.Label &&
+            /3|2/.test(actor.text) && actor.get_parent().style_class === 'usagebar-window-foot')?.text;
+        for (const [where, id, rebuilt] of [
+            ['head', 'back', {...throttled, source: 'statusline'}],
+            ['error banner', 'details:', expired],
+        ]) {
+            showDetail(42, 3, throttled);
+            const button = control(id);
+            const before = countdown();
+            button?.grab_key_focus();
+            showDetail(42, 2, throttled);
+            assertions.push(assertion(`focus stays on a ${where} button across a countdown change`,
+                button && global.stage.get_key_focus() === button && control(id) === button && before !== countdown(),
+                {before, after: countdown()}));
+            showDetail(42, 2, rebuilt);
+            const successor = control(id);
+            assertions.push(assertion(`focus moves to the same ${where} button when its section is rebuilt`,
+                successor && successor !== button && global.stage.get_key_focus() === successor));
+        }
+    };
+
+    // An open chart tooltip survives a new percentage and closes on leaving.
+    const detailTooltip = (assertions, attempt = 0) => {
+        const step = () => Math.floor(Date.now() / 30000);
+        const startedAt = step();
+        showDetail(42, 3);
+        const slot = detailActors().find(actor => actor._segs);
+        slot?.set_hover(true);
+        const tooltip = extension._indicator._tooltip;
+        const opened = tooltip.visible;
+        showDetail(57, 3);
+        const percents = detailActors().filter(actor => actor.has_style_class_name?.('usagebar-worst'))
+            .map(actor => actor.text);
+        const kept = tooltip.visible && detailActors().includes(slot);
+        // The chart is still rebuilt every 30 seconds: if that just happened, look again.
+        if (step() !== startedAt && attempt < 2) {
+            detailTooltip(assertions, attempt + 1);
+            return;
+        }
+        assertions.push(assertion('an open chart tooltip survives a new percentage',
+            opened && kept && percents.join() === '57%', {opened, kept, percents}));
+        extension._selectedProvider = null;
+        extension._render();
+        assertions.push(assertion('leaving the detail closes its tooltip', !tooltip.visible));
+    };
+
     // The popover's All tab, then one provider's detail view, over fixture
     // rows (the offline stub CLI reports none); runs after the cost
     // smoke so the All tab's spend summary has data too.
@@ -1073,6 +1134,13 @@ export function startUISmoke(extension, resultPath, helpers) {
                         return;
                     }
                     capture('popover-detail.png', () => {
+                        try {
+                            detailFocus(assertions);
+                            detailTooltip(assertions);
+                        } catch (error) {
+                            done_(error);
+                            return;
+                        }
                         extension._selectedProvider = null;
                         extension._indicator.menu.close();
                         done_();
