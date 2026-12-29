@@ -241,20 +241,20 @@ export class SpendView {
     // synced days for the provider still has its 30-day Spend, so the KPIs
     // come from that; `report` is null then.
     provider(id) {
-        const scopedReports = this._scoped();
+        const scoped = this._scoped();
         const today = this._today();
-        return this._answer(`provider:${id}`, [scopedReports, today], () => {
-            const scoped = this._picksMachine() ? scopedSpend(this._payload, this._picked) : null;
+        return this._answer(`provider:${id}`, [scoped, today], () => {
+            const machineSpend = this._picksMachine() ? scopedSpend(this._payload, this._picked) : null;
             const report = cardCostReport(
-                scopedReports.reports.find(r => r.provider === id),
+                scoped.reports.find(r => r.provider === id),
                 this._reports.find(r => r.provider === id),
                 {historyDays: COST_HISTORY_DAYS, today});
             return {
                 report,
-                kpis: scoped && !report
-                    ? scopedProviderKpis(scoped.providers.find(p => p.provider === id))
+                kpis: machineSpend && !report
+                    ? scopedProviderKpis(machineSpend.providers.find(p => p.provider === id))
                     : costKpis(report, today),
-                note: scoped ? `${scoped.name} · synced spend` : null,
+                note: machineSpend ? `${machineSpend.name} · synced spend` : null,
             };
         });
     }

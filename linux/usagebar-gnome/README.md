@@ -274,18 +274,18 @@ download as its last pass, clicking Not now and then Download.
   provider at a time. A failed refresh keeps the last report that had days.
   OpenCode Go's cost is read on this computer, by a reader `extension.js`
   gives it. Tested in `tests/usagemonitor.test.mjs`.
-- `usagebar@felipearosr.github.io/spendview.js`: `SpendView`, the one place that
-  answers for Spend. It holds this Machine's cost reports (`setReports`), Machine
-  Sync's payload and error (`setSync`) and the picked Machine scope (`pick`), and
-  answers for the spend row, the provider cards, the cost dashboard and the
-  Machine pickers: `scope`, `label`, `overview(days)`, `localOverview(days)`,
+- `usagebar@felipearosr.github.io/spendview.js`: `SpendView`, Spend in the
+  picked Machine scope. It holds this Machine's cost reports (`setReports`),
+  Machine Sync's payload and error (`setSync`) and the picked Machine scope
+  (`pick`), and answers for the spend row, the provider cards and the cost
+  dashboard: `scope`, `label`, `overview(days)`, `localOverview(days)`,
   `provider(id)` and `notice(days)`. An answer stays the same object until its
   content changes, so callers compare answers to know whether to redraw. Asking
   never changes the scope: a picked Machine that leaves the Sync Group puts it
-  back to All Machines in `setSync`. The scoping rules are in `machinesync.js`.
-  Also the overview, KPI and trend chart arithmetic for a given day, and the
-  token and dollar formatting the popover uses.
-  Tested in `tests/spendview.test.mjs`.
+  back to All Machines in `setSync` or `pick`. The scoping rules, and what the
+  Machine pickers list, are in `machinesync.js`. Also the overview, KPI and
+  trend chart arithmetic for a given day, and the token and dollar formatting
+  the popover uses. Tested in `tests/spendview.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does
   not ship.

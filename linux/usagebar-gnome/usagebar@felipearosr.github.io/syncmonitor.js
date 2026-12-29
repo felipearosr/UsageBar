@@ -233,8 +233,8 @@ export class SyncMonitor {
             this._paired = true;
             this._fetchError = null;
             const next = refresh ? payload : keepReadError(payload, this._payload);
-            // The same data keeps the same object: the views rebuild the cost
-            // dashboard for a new one, and most reads bring nothing new.
+            // The same data keeps the same object: SpendView works its answers
+            // out again for a new one, and most reads bring nothing new.
             if (JSON.stringify(next) !== JSON.stringify(this._payload)) {
                 this._payload = next;
                 callConsumer(this._onCatalog, []);
