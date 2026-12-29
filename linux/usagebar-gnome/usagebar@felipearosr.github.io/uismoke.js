@@ -699,7 +699,8 @@ export function startUISmoke(extension, resultPath, helpers) {
                                 refs?.syncBanner === null && refs?.coverageNote === null &&
                                 refs?.syncedTotalLabel === null));
                             const {child} = extension._indicator._costPanel;
-                            setSync({...extension._sync.payload, refreshedAt: new Date(Date.now() + 1000).toISOString()});
+                            const refreshedAt = new Date(Date.now() + 1000).toISOString();
+                            setSync({...extension._sync.payload, refreshedAt});
                             assertions.push(assertion('a sync read with nothing new keeps the open dashboard',
                                 !!child && extension._indicator._costPanel.child === child));
                         } catch (error) {
