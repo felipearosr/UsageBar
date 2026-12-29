@@ -7,7 +7,7 @@ import {
     costOverview,
     fmtTokens,
     fmtUSD,
-    isPricedReport,
+    SpendView,
     TREND_CHART_DAYS,
 } from '../usagebar@felipearosr.github.io/spendview.js';
 
@@ -71,22 +71,6 @@ test('dollar amounts show cents under ten dollars and stay null when missing', (
     assert.equal(fmtUSD(0), '$0.00');
     assert.equal(fmtUSD(9.5), '$9.50');
     assert.equal(fmtUSD(1234.9), '$1,234');
-});
-
-test('a report is priced by either cost field, and a zero cost is priced', () => {
-    assert.equal(isPricedReport({last30DaysCostUSD: 3}), true);
-    assert.equal(isPricedReport({totals: {totalCost: 3}}), true);
-    assert.equal(isPricedReport({last30DaysCostUSD: null, totals: {totalCost: 3}}), true);
-    assert.equal(isPricedReport({last30DaysCostUSD: 0}), true);
-    assert.equal(isPricedReport({totals: {totalCost: 0}}), true);
-});
-
-test('a report with a null or missing cost is not priced', () => {
-    assert.equal(isPricedReport({last30DaysCostUSD: null, totals: {totalCost: null}}), false);
-    assert.equal(isPricedReport({totals: {totalTokens: 100}}), false);
-    assert.equal(isPricedReport({}), false);
-    assert.equal(isPricedReport(null), false);
-    assert.equal(isPricedReport(undefined), false);
 });
 
 test('the overview adds up several providers and orders them by cost', () => {
@@ -411,4 +395,381 @@ test('there is no daily series without history', () => {
 
 test('a history of zero days gives an empty daily series', () => {
     assert.deepEqual(chartPoints({historyDays: 0, daily: [{date: TODAY, totalCost: 1}]}, TODAY), []);
+});
+
+// ---------- SpendView ----------
+
+const NOW = Date.parse('2026-03-02T12:30:00Z');
+const LAPTOP = 'laptopAAAAAAAAAAAAAAAA'; // this Machine
+const DESK = 'deskAAAAAAAAAAAAAAAAAA';
+
+function syncedDay(provider, totalCost, totalTokens) {
+    return {
+        provider, totalCost, totalTokens,
+        modelBreakdowns: [{modelName: `${provider}-model`, cost: totalCost, totalTokens}],
+    };
+}
+
+function modelSpend(provider, costUSD, totalTokens) {
+    return {
+        provider, model: `${provider}-model`,
+        spend: {costUSD, costIncomplete: false, totalTokens, requests: 3},
+    };
+}
+
+// laptop's synced copy of claude is older than claudeReport(): $5, not $6.50.
+// desk has synced days for claude and codex, and gemini in its 30-day split only.
+function syncPayload(overrides = {}) {
+    return {
+        paired: true,
+        refreshedAt: '2026-03-02T12:29:00Z',
+        status: {
+            machines: [
+                {
+                    machineId: LAPTOP, displayName: 'laptop', isThisMachine: true,
+                    models: [modelSpend('claude', 5, 3500)],
+                    daily: [{date: '2026-03-02', providers: [syncedDay('claude', 5, 3500)]}],
+                    coverage: {from: '2025-12-01', to: '2026-03-02'},
+                },
+                {
+                    machineId: DESK, displayName: 'desk', isThisMachine: false,
+                    models: [modelSpend('claude', 0.5, 50), modelSpend('codex', 1, 100), modelSpend('gemini', 2, 1500)],
+                    daily: [
+                        {date: '2026-03-01', providers: [syncedDay('codex', 1, 100)]},
+                        {date: '2026-03-02', providers: [syncedDay('claude', 0.5, 50)]},
+                    ],
+                    coverage: {from: '2026-02-20', to: '2026-03-02'},
+                },
+            ],
+        },
+        ...overrides,
+    };
+}
+
+// The same payload after desk left the Sync Group.
+function withoutDesk() {
+    const payload = syncPayload();
+    payload.status.machines.pop();
+    return payload;
+}
+
+function spendView({reports = [claudeReport()], payload = syncPayload(), picked = 'all'} = {}) {
+    const clock = {today: TODAY, now: NOW};
+    const view = new SpendView({today: () => clock.today, now: () => clock.now});
+    view.setReports(reports);
+    view.setSync(payload, null);
+    view.pick(picked);
+    return {view, clock};
+}
+
+const QUESTIONS = {
+    overview: view => view.overview(30),
+    localOverview: view => view.localOverview(30),
+    provider: view => view.provider('claude'),
+    notice: view => view.notice(30),
+};
+
+const costs = overview => overview.providers.map(p => [p.provider, p.cost]);
+
+test('All Machines counts this Machine once, from its own reports', () => {
+    const {view} = spendView();
+    assert.equal(view.scope, 'all');
+    assert.equal(view.label, 'all Machines');
+    // $6.50 here and desk's $0.50 and $1; laptop's synced $5 is skipped.
+    assert.equal(view.overview(30).cost, 8);
+    assert.deepEqual(costs(view.overview(30)), [['claude', 7], ['codex', 1]]);
+    const {report, kpis, note} = view.provider('claude');
+    assert.equal(report.last30DaysCostUSD, 7);
+    assert.equal(report.historyDays, 90);
+    assert.deepEqual(kpis.map(k => k.value), ['$5.00', '$7.00', '4.0K', '3.0K']);
+    assert.equal(note, null);
+});
+
+test('one Machine alone shows only its synced Spend', () => {
+    const {view} = spendView({picked: DESK});
+    assert.equal(view.scope, DESK);
+    assert.equal(view.label, 'desk');
+    assert.equal(view.overview(30).cost, 1.5);
+    assert.deepEqual(costs(view.overview(30)), [['codex', 1], ['claude', 0.5]]);
+    const {report, kpis, note} = view.provider('claude');
+    assert.equal(report.last30DaysCostUSD, 0.5);
+    assert.deepEqual(kpis.map(k => k.value), ['$0.50', '$0.50', '50', '50']);
+    assert.equal(note, 'desk · synced spend');
+});
+
+test('this Machine is its own reports, picked as this or by its id', () => {
+    for (const picked of ['this', LAPTOP]) {
+        const reports = [claudeReport()];
+        const {view} = spendView({reports, picked});
+        assert.equal(view.scope, 'this');
+        assert.equal(view.label, 'laptop');
+        assert.equal(view.overview(30).cost, 6.5);
+        assert.equal(view.provider('claude').report, reports[0]);
+        assert.equal(view.provider('claude').note, null);
+    }
+});
+
+test('unpaired or before the first status read, Spend is this Machine without a label', () => {
+    for (const payload of [null, {paired: false}, {paired: true, status: null}]) {
+        for (const picked of ['all', DESK]) {
+            const {view} = spendView({payload, picked});
+            assert.equal(view.scope, 'this');
+            assert.equal(view.label, null);
+            assert.equal(view.overview(30).cost, 6.5);
+            assert.equal(view.provider('claude').report.last30DaysCostUSD, 6.5);
+            assert.equal(view.provider('claude').note, null);
+        }
+    }
+});
+
+test('a view that was told nothing has no Spend', () => {
+    const view = new SpendView({today: () => TODAY});
+    assert.equal(view.scope, 'this');
+    assert.equal(view.overview(30), null);
+    assert.deepEqual(view.provider('claude'), {report: null, kpis: null, note: null});
+    view.setReports(null);
+    assert.equal(view.localOverview(30), null);
+});
+
+test('a picked Machine that leaves changes every answer together', () => {
+    const {view} = spendView({picked: DESK});
+    assert.equal(view.scope, DESK);
+    assert.equal(view.label, 'desk');
+    assert.equal(view.overview(30).cost, 1.5);
+    assert.equal(view.provider('claude').report.last30DaysCostUSD, 0.5);
+    assert.equal(view.provider('claude').note, 'desk · synced spend');
+
+    view.setSync(withoutDesk(), null);
+    assert.equal(view.provider('claude').note, null);
+    assert.equal(view.provider('claude').report.last30DaysCostUSD, 6.5);
+    assert.equal(view.overview(30).cost, 6.5);
+    assert.equal(view.label, 'all Machines');
+    assert.equal(view.scope, 'all');
+
+    // It fell back for good: the Machine coming back isn't picked again.
+    view.setSync(syncPayload(), null);
+    assert.equal(view.scope, 'all');
+});
+
+test('picking a Machine that already left gives All Machines', () => {
+    const {view} = spendView({payload: withoutDesk(), picked: DESK});
+    assert.equal(view.scope, 'all');
+    view.setSync(syncPayload(), null);
+    assert.equal(view.scope, 'all');
+});
+
+test('a picked Machine is kept while paired without a status, and dropped once unpaired', () => {
+    const {view} = spendView({picked: DESK});
+    view.setSync({paired: true, status: null}, null);
+    assert.equal(view.scope, 'this');
+    assert.equal(view.overview(30).cost, 6.5);
+    view.setSync(syncPayload(), null);
+    assert.equal(view.scope, DESK);
+
+    for (const unpaired of [{paired: false}, null]) {
+        view.pick(DESK);
+        view.setSync(unpaired, null);
+        assert.equal(view.scope, 'this');
+        view.setSync(syncPayload(), null);
+        assert.equal(view.scope, 'all');
+    }
+});
+
+test('a pick kept without a status becomes this Machine once the status says so', () => {
+    const {view} = spendView({payload: {paired: true, status: null}, picked: LAPTOP});
+    view.setSync(syncPayload(), null);
+    assert.equal(view.scope, 'this');
+    assert.equal(view.provider('claude').note, null);
+});
+
+test('the pick of this Machine outlives unpairing', () => {
+    const {view} = spendView({picked: 'this'});
+    view.setSync(null, null);
+    view.setSync(syncPayload(), null);
+    assert.equal(view.scope, 'this');
+});
+
+test('there is no overview when nothing is priced', () => {
+    const unpriced = {
+        provider: 'openrouter',
+        totals: {totalTokens: 700},
+        daily: [{date: TODAY, totalTokens: 700}],
+    };
+    const payload = syncPayload();
+    payload.status.machines[1].daily = [{date: TODAY, providers: [syncedDay('openrouter', null, 70)]}];
+    const {view} = spendView({reports: [unpriced], payload});
+    assert.equal(view.overview(30), null);
+    assert.equal(view.localOverview(30), null);
+    const {report} = view.provider('openrouter');
+    assert.equal(report.last30DaysCostUSD, null);
+    assert.equal(report.last30DaysTokens, 770);
+
+    // Next to priced Spend, the unpriced provider is left out.
+    view.setReports([unpriced, claudeReport()]);
+    assert.deepEqual(costs(view.overview(30)), [['claude', 6.5]]);
+});
+
+test('a failed local scan uses the synced copy of this Machine', () => {
+    const {view} = spendView({reports: [{provider: 'claude', error: 'scan failed'}], picked: 'this'});
+    assert.equal(view.overview(30).cost, 5);
+    assert.equal(view.provider('claude').report.last30DaysCostUSD, 5);
+    assert.equal(view.localOverview(30), null);
+    view.pick('all');
+    assert.deepEqual(costs(view.overview(30)), [['claude', 5.5], ['codex', 1]]);
+});
+
+test('the overview moves on with the local day and stays the same within one', () => {
+    const {view, clock} = spendView();
+    const before = view.overview(2);
+    assert.deepEqual(before.dates, ['2026-03-01', '2026-03-02']);
+    assert.equal(before.cost, 6);
+    clock.now += 3600 * 1000;
+    assert.equal(view.overview(2), before);
+
+    clock.today = '2026-03-03';
+    const after = view.overview(2);
+    assert.notEqual(after, before);
+    assert.deepEqual(after.dates, ['2026-03-02', '2026-03-03']);
+    assert.equal(after.cost, 5);
+    assert.equal(view.overview(2), after);
+    assert.equal(view.provider('claude').kpis[0].value, '—'); // no Spend yet today
+});
+
+test('each range has its own overview', () => {
+    const {view} = spendView();
+    const day = view.overview(1);
+    const month = view.overview(30);
+    assert.equal(day.cost, 5);
+    assert.equal(month.cost, 8);
+    assert.equal(view.overview(1), day);
+    assert.equal(view.overview(30), month);
+});
+
+for (const [name, ask] of Object.entries(QUESTIONS)) {
+    test(`${name} gives the same object until its content changes`, () => {
+        for (const picked of ['all', 'this', DESK]) {
+            const {view} = spendView({picked});
+            const first = ask(view);
+            assert.ok(first);
+            assert.equal(ask(view), first);
+            view.setSync(syncPayload({refreshedAt: '2026-03-02T12:30:00Z'}), null);
+            assert.equal(ask(view), first);
+            view.setReports([claudeReport()]);
+            assert.equal(ask(view), first);
+        }
+    });
+}
+
+test('a real change gives new answers', () => {
+    const {view} = spendView();
+    const before = Object.values(QUESTIONS).map(ask => ask(view));
+    const report = claudeReport();
+    report.last30DaysCostUSD = 7.5;
+    report.daily[1].totalCost = 5.5;
+    const payload = syncPayload();
+    payload.status.machines[1].coverage.from = '2026-02-21';
+    view.setReports([report]);
+    view.setSync(payload, null);
+    Object.values(QUESTIONS).forEach((ask, index) => assert.notEqual(ask(view), before[index]));
+    assert.equal(view.overview(30).cost, 9);
+    assert.equal(view.localOverview(30).cost, 7.5);
+    assert.equal(view.provider('claude').report.last30DaysCostUSD, 8);
+});
+
+test('asking never changes the scope, in any order', () => {
+    const asks = [...Object.values(QUESTIONS), view => view.label];
+    const payloads = [syncPayload(), {paired: true, status: null}, {paired: false}];
+    for (const payload of payloads) {
+        for (const picked of ['all', 'this', DESK]) {
+            for (const order of [asks, [...asks].reverse()]) {
+                const {view} = spendView({payload, picked});
+                const {view: unasked} = spendView({payload, picked});
+                const {scope} = unasked;
+                for (const ask of order) {
+                    ask(view);
+                    assert.equal(view.scope, scope);
+                }
+                // Nor the pick behind it, which shows once there is a status.
+                view.setSync(syncPayload(), null);
+                unasked.setSync(syncPayload(), null);
+                assert.equal(view.scope, unasked.scope);
+            }
+        }
+    }
+});
+
+test('a provider the picked Machine has no synced days for shows its 30-day Spend', () => {
+    const {view} = spendView({picked: DESK});
+    assert.deepEqual(view.provider('gemini'), {
+        report: null,
+        kpis: [
+            {title: 'Last 30 days Cost', value: '$2.00'},
+            {title: 'Last 30 days tokens', value: '1.5K'},
+            {title: 'Requests · 30 days', value: '3'},
+            {title: 'Models · 30 days', value: '1'},
+        ],
+        note: 'desk · synced spend',
+    });
+    // Never this Machine's report, even for a provider only it has.
+    view.setReports([claudeReport(), {...codexReport(), provider: 'openrouter'}]);
+    const {report, kpis} = view.provider('openrouter');
+    assert.equal(report, null);
+    assert.equal(kpis[1].value, '0');
+});
+
+test('the notice names a Machine whose Coverage is shorter than the range', () => {
+    const {view} = spendView();
+    assert.deepEqual(view.notice(30), {
+        short: [{id: DESK, name: 'desk', from: '2026-02-20'}],
+        note: "desk's synced history starts Feb 20; its earlier days are missing, not $0.",
+        banner: null,
+        stale: false,
+    });
+    assert.equal(view.notice(7).note, null);
+});
+
+test('the notice says how old stale data is as the clock moves', () => {
+    const {view, clock} = spendView();
+    const fresh = view.notice(7);
+    clock.now = NOW + 60 * 1000;
+    assert.equal(view.notice(7), fresh);
+    clock.now = NOW + 5 * 60 * 1000;
+    const stale = view.notice(7);
+    assert.equal(stale.banner, 'Machine data is out of date. Showing data from 6 min ago.');
+    assert.equal(stale.stale, true);
+    clock.now += 1000;
+    assert.equal(view.notice(7), stale); // still 6 min
+    clock.now += 60 * 1000;
+    assert.equal(view.notice(7).banner, 'Machine data is out of date. Showing data from 7 min ago.');
+});
+
+test('the notice says when serve is not answering, for the same payload', () => {
+    const payload = syncPayload();
+    const {view} = spendView({payload});
+    assert.equal(view.notice(7).banner, null);
+    view.setSync(payload, {status: 0});
+    assert.equal(view.notice(7).banner, "codexbar serve isn't answering. Showing data from 1 min ago.");
+    assert.equal(view.notice(7).stale, true);
+    view.setSync(payload, null);
+    assert.equal(view.notice(7).banner, null);
+});
+
+test('there is no notice for this Machine or while unpaired', () => {
+    const none = {short: [], note: null, banner: null, stale: false};
+    for (const options of [{picked: 'this'}, {payload: null}, {payload: {paired: false}}]) {
+        const {view, clock} = spendView(options);
+        clock.now += 3600 * 1000;
+        assert.deepEqual(view.notice(90), none);
+        assert.equal(view.notice(90), view.notice(90));
+    }
+});
+
+test('the local overview ignores the synced Machines', () => {
+    const {view} = spendView();
+    const local = view.localOverview(30);
+    assert.deepEqual(costs(local), [['claude', 6.5]]);
+    view.pick(DESK);
+    assert.equal(view.localOverview(30), local);
+    view.setSync(null, null);
+    assert.equal(view.localOverview(30), local);
 });

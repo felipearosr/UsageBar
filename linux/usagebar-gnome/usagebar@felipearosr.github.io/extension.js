@@ -75,33 +75,27 @@ import {
 import {
     buildSummaryBarSegments,
     costChartMetricOptions,
-    CostOverviewCache,
     costRangeOptions,
     formatSummaryUSD,
     LifetimeLookupCache,
     providerDisplayName,
     reconcileKeyed,
     RenderScheduler,
+    sameValues,
     selectCostChartProviders,
     sortProviderRows,
     BAR_GAP,
     windowBarLayout,
 } from './renderstate.js';
-import {chartPoints, costKpis, costOverview, fmtTokens, fmtUSD} from './spendview.js';
+import {chartPoints, fmtTokens, fmtUSD, SpendView} from './spendview.js';
 import {StatusPages} from './statusfeeds.js';
 import {defaultScope, scopeMap} from './statusscopes.js';
 import {
-    cardCostReport,
-    costScopeLabel,
     costScopeOptions,
-    costSyncNotice,
     freshExpiresAt,
     machineDetailView,
     machinesView,
-    scopedCostReports,
-    scopedProviderKpis,
     scopeControlMode,
-    scopedSpend,
     spendScopeDetails,
     spendScopeOptions,
 } from './machinesync.js';
@@ -1334,21 +1328,10 @@ export default class UsageBarExtension extends Extension {
         this._namesVersion = 0;
         this._selectedProvider = null;
         this._selectedMachine = null;
-        // Whose spend the Providers tab and the cost dashboard show: null
-        // (the default) or 'all' for All Machines, 'this' for this Machine,
-        // or another Machine's id (see _costReports and _scopedSpend).
-        // Unpaired, it is always this Machine. Back to All Machines each
-        // time the menu opens.
-        this._spendScope = null;
+        // Spend in the picked Machine scope, for the spend row, the provider
+        // cards, the cost dashboard and both Machine pickers.
+        this._spend = new SpendView({today: localDateKey});
         this._notified ??= new Map();
-        // The cost reports of the spend row and dashboard, by scope; the
-        // revision changes whenever they do (see _costReports).
-        this._costReportsMemo = null;
-        this._costReportsRev = 0;
-        this._costVersion = 0;
-        this._costProviderVersions = new Map();
-        this._costOverviewReports = {};
-        this._costOverviewCache = new CostOverviewCache(2);
         this._status = {};
         this._view = 'providers';
         this._machinesRenderKey = null;
@@ -1537,7 +1520,7 @@ export default class UsageBarExtension extends Extension {
             if (open) {
                 this._selectedProvider = null; // default to the All tab each open
                 this._selectedMachine = null;
-                this._spendScope = null; // All Machines while paired
+                this._spend.pick('all');
                 this._scopeOpen = false;
                 this._view = 'providers';
                 this._checkForCli();
@@ -1793,15 +1776,9 @@ export default class UsageBarExtension extends Extension {
         this._claudeAccountPlan = null;
         // Keep this plain quota memo (strings and numbers/booleans, no actors,
         // signals or sources) across screen locks. The planner prunes old cycles.
-        this._costReportsMemo = null;
-        this._costOverviewReports = null;
-        this._costProviderVersions?.clear();
-        this._costProviderVersions = null;
-        this._costOverviewCache?.clear();
-        this._costOverviewCache = null;
         this._status = null;
         this._sync = null;
-        this._spendScope = null;
+        this._spend = null;
         this._machinesRenderKey = null;
         this._overviewView = null;
         this._popupView = null;
@@ -1946,6 +1923,7 @@ export default class UsageBarExtension extends Extension {
             tabVisible: () => this._machinesTabVisible(),
             onHealth: current(ok => this._usage.healthAnswered(ok)),
             onChange: current(() => {
+                this._spend.setSync(sync.payload, sync.fetchError);
                 this._maybeNotifySyncExpiry();
                 this._requestRender();
             }),
@@ -1978,67 +1956,18 @@ export default class UsageBarExtension extends Extension {
                 this._publishAccountAdders();
                 this._requestRender();
             },
-            onCosts: providers => this._costsArrived(providers),
+            onCosts: () => this._costsArrived(),
             onError: error => {
                 this._indicator.setStatus(`usage fetch failed: ${error.message}`);
                 this._requestRender();
             },
         });
+        // The new monitors have read nothing yet.
+        this._spend.setReports(this._usage.state.costs);
+        this._spend.setSync(sync.payload, sync.fetchError);
         // Before the CLI is found, _startCli starts it.
         if (this._supervisor)
             this._usage.start();
-    }
-
-    // Synced spend of another Machine the Providers tab follows
-    // (scopedSpend), or null while it shows cost reports: this Machine's, or
-    // All Machines' (_costReports). A Machine that left the Sync Group, or a
-    // Sync Group that's gone, falls back to the default.
-    _scopedSpend() {
-        if (!this._spendScope || this._spendScope === 'all' || this._spendScope === 'this')
-            return null;
-        const payload = this._sync?.payload;
-        const spend = scopedSpend(payload, this._spendScope, {colors: DISPLAY.machineColors});
-        if (!spend && (!payload?.paired || payload.status))
-            this._spendScope = null;
-        return spend;
-    }
-
-    // `id` is a Machine id, 'all', or 'this' (or null) for this Machine.
-    _setSpendScope(id) {
-        const thisMachine = (this._sync?.payload?.status?.machines ?? [])
-            .find(machine => machine.isThisMachine)?.machineId;
-        this._spendScope = !id || id === thisMachine ? 'this' : id;
-    }
-
-    // The scope the Machine picker shows as picked: 'this', 'all' or a
-    // Machine id.
-    _spendScopeId() {
-        if (this._spendScope === 'this')
-            return 'this';
-        const {scope} = this._costReports(); // falls back from a Machine that left
-        return scope === 'this' ? 'all' : scope;
-    }
-
-    // Cost reports for the spend row and the cost dashboard
-    // (scopedCostReports) in the picked scope: All Machines when paired,
-    // this Machine, or one other Machine. Unpaired, or before the first
-    // status read, this Machine's own reports. A Machine that left the Sync
-    // Group puts the scope back to All Machines. Recomputed only when the
-    // local reports, the sync payload or the scope change.
-    _costReports() {
-        const payload = this._sync?.payload;
-        const scope = !this._spendScope ? 'all' : this._spendScope;
-        const {costs} = this._usage.state;
-        const memo = this._costReportsMemo;
-        if (memo?.costs === costs && memo.payload === payload && memo.scope === scope)
-            return memo.value;
-        const value = scopedCostReports(costs, payload, scope);
-        if (!memo || memo.value.reports !== value.reports || memo.value.scope !== value.scope)
-            this._costReportsRev++;
-        this._costReportsMemo = {costs, payload, scope, value};
-        if (scope !== 'all' && scope !== 'this' && value.scope === 'all')
-            this._spendScope = null; // that Machine left the Sync Group
-        return value;
     }
 
     _machinesTabVisible() {
@@ -2156,13 +2085,10 @@ export default class UsageBarExtension extends Extension {
         this._notify(notification.title, notification.body);
     }
 
-    // `providers` have a new report in `_usage.state.costs`.
-    _costsArrived(providers) {
-        for (const provider of providers)
-            this._costProviderVersions.set(provider, (this._costProviderVersions.get(provider) ?? 0) + 1);
-        this._costVersion++;
-        this._costOverviewReports = {};
-        this._costOverview(); // prepare the small aggregation off the click path
+    // `_usage.state.costs` holds a new report.
+    _costsArrived() {
+        this._spend.setReports(this._usage.state.costs);
+        this._spend.overview(30); // prepare the small aggregation off the click path
         this._publishModelCatalog();
         this._requestRender();
     }
@@ -2214,44 +2140,27 @@ export default class UsageBarExtension extends Extension {
         this._renderScheduler?.request();
     }
 
-    _costOverview(rangeDays = 30) {
-        const {scope, reports} = this._costReports();
-        if (scope === 'this' && !this._usage.state.costs.length)
-            return null;
-        const today = localDateKey();
-        if (!this._costOverviewCache)
-            return costOverview(reports, today, rangeDays);
-        return this._costOverviewCache.get(
-            this._costOverviewReports,
-            this._costVersion,
-            today,
-            () => costOverview(reports, today, rangeDays),
-            `${this._costReportsRev}:${rangeDays}`
-        );
-    }
-
-    // The spend row's scope suffix while paired: "all Machines" or the
-    // Machine's name.
-    _costScopeLabel() {
-        return costScopeLabel(this._sync?.payload, this._costReports().scope);
-    }
-
-    // What the cost dashboard flags about synced data in a range of
-    // `rangeDays` (costSyncNotice): a note naming Machines whose Coverage is
-    // shorter than the range, and the Machines tab's banner while synced
-    // data is stale. Nothing while the scope is this Machine or unpaired.
-    _costSyncNotice(rangeDays) {
-        return costSyncNotice(this._sync?.payload, this._costReports(), {
-            fetchError: this._sync?.fetchError,
-            rangeDays,
-            today: localDateKey(),
-        });
-    }
-
-    // The dashboard is rebuilt when this changes: its data, or the notice.
+    // The dashboard is rebuilt when one of these changes: its data, what it
+    // flags about synced data, or its Machine switch.
     _costPanelKey(ov, rangeDays) {
-        const notice = this._costSyncNotice(rangeDays);
-        return `${this._overviewSummaryKey(ov)}:${notice.note}:${notice.banner}`;
+        const notice = this._spend.notice(rangeDays);
+        return [
+            ...this._overviewSummaryKey(ov),
+            notice,
+            this._splitsStaleSpend(notice) ? this._spend.localOverview(rangeDays) : null,
+            this._spend.scope,
+            JSON.stringify(this._costScopeOptions()),
+        ];
+    }
+
+    // Whether the dashboard greys only the other Machines' part of All
+    // Machines, next to this Machine's own.
+    _splitsStaleSpend(notice) {
+        return notice.stale && this._spend.scope === 'all';
+    }
+
+    _costScopeOptions() {
+        return costScopeOptions(this._sync?.payload, {colors: DISPLAY.machineColors});
     }
 
     _displayName(provider) {
@@ -2554,8 +2463,7 @@ export default class UsageBarExtension extends Extension {
             if (!detailView)
                 this._selectedMachine = null; // it left the Sync Group
         }
-        const scope = this._scopedSpend();
-        const scopeId = this._spendScopeId();
+        const scopeId = this._spend.scope;
         const key = JSON.stringify({view, detailView, colors: detailView ? DISPLAY.modelColors : null,
             ranked: detailView ? DISPLAY.knownModels : null, scope: scopeId});
         const popupView = detailView ? `machine:${detailView.id}` : 'machines';
@@ -2628,12 +2536,8 @@ export default class UsageBarExtension extends Extension {
                     refs.set(machine.id, row);
                     table.add_child(row);
                 });
-                if (view.total) {
-                    const total = this._buildMachinesTotal(view);
-                    if (scope?.all)
-                        total.add_style_class_name('usagebar-machine-row-scoped');
-                    table.add_child(total);
-                }
+                if (view.total)
+                    table.add_child(this._buildMachinesTotal(view));
                 content.add_child(table);
             }
             if (view.errors) {
@@ -2657,7 +2561,7 @@ export default class UsageBarExtension extends Extension {
     _selectMachine(id) {
         this._selectedMachine = id;
         if (id)
-            this._setSpendScope(id);
+            this._spend.pick(id);
         this._render();
     }
 
@@ -2943,7 +2847,6 @@ export default class UsageBarExtension extends Extension {
             .join(',');
         const status = this._status?.[provider];
         const scope = this._statusScopes?.get(provider) ?? '';
-        const costVersion = this._costProviderVersions?.get(provider) ?? 0;
         const timeBucket = Math.floor(Date.now() / 1000 / TICK_SECS);
         const accountCard = this._accountCards?.get(provider);
         return [
@@ -2963,23 +2866,18 @@ export default class UsageBarExtension extends Extension {
             hidden,
             scope,
             status?.fetchedAt ?? 0,
-            costVersion,
-            JSON.stringify(this._scopedSpend()?.providers.find(p => p.provider === provider) ?? null),
-            this._spendScope ?? '',
-            // Other Machines' synced days in the card's chart.
-            this._costReports().scope,
-            this._costReportsRev,
+            this._spend.provider(provider),
             this._modelPrefsKey(provider),
             localDateKey(),
             timeBucket,
             // The error banner's Retry button shows the busy state.
             this._usage.state.retrying,
-        ].join('|');
+        ];
     }
 
     _renderDetail(row) {
         const key = this._detailKey(row);
-        if (this._popupView === `detail:${row.provider}` && this._detailRenderKey === key)
+        if (this._popupView === `detail:${row.provider}` && sameValues(this._detailRenderKey, key))
             return;
         const detail = this._indicator._detailBox;
         this._indicator._closeCostPanel();
@@ -2998,16 +2896,15 @@ export default class UsageBarExtension extends Extension {
 
     _overviewSummaryKey(overview) {
         if (!overview)
-            return 'none';
+            return ['none'];
         const names = overview.providers
             .map(provider => `${provider.provider}:${this._displayName(provider.provider)}`)
             .join('|');
         const hiddenChartProviders = [...DISPLAY.hiddenCostChartProviders].sort().join(',');
         const modelPrefs = JSON.stringify([[...DISPLAY.hiddenModels].sort(), DISPLAY.modelColors,
             DISPLAY.knownModels.map(entry => `${entry.p}:${entry.m}`)]);
-        const scopeLabel = this._costScopeLabel(); // brings _costReportsRev up to date
-        return `${this._costVersion}:${this._costReportsRev}:${scopeLabel}:` +
-            `${localDateKey()}:${this._namesVersion}:${names}:${hiddenChartProviders}:${modelPrefs}`;
+        return [overview, this._spend.label, localDateKey(), this._namesVersion, names,
+            hiddenChartProviders, modelPrefs];
     }
 
     _renderOverview(rows) {
@@ -3063,11 +2960,11 @@ export default class UsageBarExtension extends Extension {
         if (view.container.get_parent() !== detail)
             detail.add_child(view.container);
 
-        const overview = this._costOverview();
+        const overview = this._spend.overview(30);
         view.spendCard.visible = !!overview;
         view.spendSeparator.visible = view.spendCard.visible;
         const summaryKey = this._overviewSummaryKey(overview);
-        if (view.summaryKey !== summaryKey) {
+        if (!sameValues(view.summaryKey, summaryKey)) {
             view.summaryHost.destroy_all_children();
             view.summaryButton = null;
             if (overview) {
@@ -3082,9 +2979,9 @@ export default class UsageBarExtension extends Extension {
         if (holder?.visible) {
             holder._usagebarAnchor = view.summaryButton;
             const rangeDays = holder._usagebarRangeDays ?? 30;
-            const panelOverview = this._costOverview(rangeDays);
-            const panelKey = panelOverview ? this._costPanelKey(panelOverview, rangeDays) : 'none';
-            if (holder._usagebarSummaryKey !== panelKey) {
+            const panelOverview = this._spend.overview(rangeDays);
+            const panelKey = panelOverview ? this._costPanelKey(panelOverview, rangeDays) : ['none'];
+            if (!sameValues(holder._usagebarSummaryKey, panelKey)) {
                 holder.child?.destroy();
                 if (panelOverview) {
                     holder.set_child(this._buildCostPanel(
@@ -3416,7 +3313,7 @@ export default class UsageBarExtension extends Extension {
     _buildCostSummary(ov) {
         const row = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-ov-summary'});
         const head = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-spend-values'});
-        const scopeLabel = this._costScopeLabel();
+        const scopeLabel = this._spend.label;
         head.add_child(new St.Label({
             text: formatSummaryUSD(ov.cost),
             style_class: 'usagebar-spend-total',
@@ -3484,7 +3381,7 @@ export default class UsageBarExtension extends Extension {
         const listHost = this._indicator._scopeListHost;
         const options = this._cliMissing ? []
             : spendScopeOptions(this._sync?.payload, {colors: DISPLAY.machineColors});
-        const selected = this._spendScopeId();
+        const selected = this._spend.scope;
         const open = !!this._scopeOpen && options.length > 0;
         // Each Machine's 30-day spend, share and sync age, and whether the
         // synced data is stale: what the Machines tab used to show.
@@ -3653,7 +3550,7 @@ export default class UsageBarExtension extends Extension {
                 button.add_style_class_name('selected');
             button.connect('clicked', () => {
                 this._scopeOpen = false;
-                this._setSpendScope(option.id);
+                this._spend.pick(option.id);
                 this._render();
             });
             list.add_child(button);
@@ -3768,7 +3665,7 @@ export default class UsageBarExtension extends Extension {
             button.connect('clicked', () => {
                 if (option.selected)
                     return;
-                const overview = this._costOverview(option.days);
+                const overview = this._spend.overview(option.days);
                 if (overview)
                     this._showCostPanel(currentAnchor(), overview, option.days);
             });
@@ -3809,7 +3706,7 @@ export default class UsageBarExtension extends Extension {
         // is greyed out: all of it for another Machine's scope, the other
         // Machines' part of the total and of each provider bar for All
         // Machines. This Machine's local numbers stay as they are.
-        const notice = this._costSyncNotice(rangeDays);
+        const notice = this._spend.notice(rangeDays);
         let syncBanner = null;
         if (notice.banner) {
             syncBanner = new St.Label({
@@ -3830,12 +3727,12 @@ export default class UsageBarExtension extends Extension {
             coverageNote.clutter_text.line_wrap = true;
             panel.add_child(coverageNote);
         }
-        const allScope = this._costReports().scope === 'all';
-        const greyAll = notice.stale && !allScope;
+        const splitStale = this._splitsStaleSpend(notice);
+        const greyAll = notice.stale && !splitStale;
         // This Machine's part of each provider's cost, to grey the rest.
         const localCost = new Map();
-        if (notice.stale && allScope) {
-            for (const p of costOverview(this._usage.state.costs, localDateKey(), rangeDays)?.providers ?? [])
+        if (splitStale) {
+            for (const p of this._spend.localOverview(rangeDays)?.providers ?? [])
                 localCost.set(p.provider, p.cost);
         }
         const localTotal = [...localCost.values()].reduce((sum, cost) => sum + cost, 0);
@@ -3848,7 +3745,7 @@ export default class UsageBarExtension extends Extension {
         const totalLabel = new St.Label({text: `${fmtUSD(ov.cost)}*`, style_class: 'usagebar-ov-total'});
         left.add_child(totalLabel);
         left.add_child(new St.Label({text: '* if billed at full API rate', style_class: 'usagebar-ov-small'}));
-        if (notice.stale && allScope) {
+        if (splitStale) {
             const split = new St.BoxLayout({style_class: 'usagebar-ov-sync-split'});
             split.add_child(new St.Label({
                 text: `This Machine ${fmtUSD(localTotal)}`,
@@ -3882,7 +3779,7 @@ export default class UsageBarExtension extends Extension {
             }));
             block.add_child(head);
             const track = new St.BoxLayout({width: OV_LEFT_WIDTH, height: 4, style_class: 'usagebar-ov-track'});
-            if (notice.stale && allScope) {
+            if (splitStale) {
                 // This Machine's part in full color, the stale synced rest greyed.
                 const own = Math.min(p.cost, localCost.get(p.provider) ?? 0);
                 const ownWidth = ov.cost > 0 ? Math.round(own / ov.cost * OV_LEFT_WIDTH) : 0;
@@ -4150,10 +4047,10 @@ export default class UsageBarExtension extends Extension {
     // Picking a scope redraws the dashboard and the spend row with it; the
     // range stays.
     _buildCostScopeSwitch() {
-        const options = costScopeOptions(this._sync?.payload, {colors: DISPLAY.machineColors});
+        const options = this._costScopeOptions();
         if (!options.length)
             return null;
-        const selected = this._spendScopeId();
+        const selected = this._spend.scope;
         const current = options.find(option => option.id === selected) ?? options[0];
         // Rendering rebuilds the spend row and, as its key changed, this
         // panel in place (see _renderOverview); the new row isn't laid out
@@ -4161,7 +4058,7 @@ export default class UsageBarExtension extends Extension {
         const pick = id => {
             if (id === selected)
                 return;
-            this._setSpendScope(id);
+            this._spend.pick(id);
             this._render();
         };
         const optionContent = (option, extra = []) => {
@@ -5145,28 +5042,18 @@ export default class UsageBarExtension extends Extension {
         }
         // Add account… lives in Settings → Providers (_publishAccountAdders).
 
-        // The cost report in the picked Machine scope: All Machines (the
-        // default while paired) merges the other Machines' synced days into
-        // this Machine's; another Machine is its synced days alone, never
-        // this Machine's report.
-        const scoped = showCost ? this._scopedSpend() : null;
-        const scopedProvider = scoped?.providers.find(p => p.provider === row.provider);
-        const today = localDateKey();
-        const report = showCost
-            ? cardCostReport(
-                this._costReports().reports.find(c => c.provider === row.provider),
-                this._usage.state.costs.find(c => c.provider === row.provider),
-                {historyDays: COST_HISTORY_DAYS, today})
-            : null;
+        // Spend in the picked Machine scope: All Machines (the default while
+        // paired) merges the other Machines' synced days into this
+        // Machine's; another Machine is its synced days alone, never this
+        // Machine's report.
+        const {report, kpis, note: spendNote} = showCost
+            ? this._spend.provider(row.provider) : {report: null, kpis: null, note: null};
 
         // Limit Reset Credits header (codex): count right-aligned, nearest
         // expiry below — matches the macOS card. Full card only, like cost.
         const credits = showCost && DISPLAY.showExtras ? creditsInfo(row) : null;
-        // A followed Machine without synced days for this provider still
-        // gets its synced totals.
-        const kpis = scoped && !report ? scopedProviderKpis(scopedProvider) : costKpis(report, today);
         const brand = PROVIDER_META[row.provider]?.color;
-        const trend = withoutHiddenModels(chartPoints(report, today), row.provider, DISPLAY.hiddenModels);
+        const trend = withoutHiddenModels(chartPoints(report, localDateKey()), row.provider, DISPLAY.hiddenModels);
         const colors = trend ? this._modelColors(row.provider, trend) : new Map();
         const legend = trend ? buildModelLegend(trend, colors, (anchor, rows) => {
             if (anchor)
@@ -5217,9 +5104,9 @@ export default class UsageBarExtension extends Extension {
                 card.add_child(kpiRow);
             }
         }
-        if (scoped) {
+        if (spendNote) {
             const note = new St.Label({
-                text: `${scoped.name} · synced spend`,
+                text: spendNote,
                 style_class: 'usagebar-dim usagebar-hint',
             });
             note.clutter_text.line_wrap = true;

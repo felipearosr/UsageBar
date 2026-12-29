@@ -1,13 +1,26 @@
-// Pure Spend helpers for the cards and the dashboard: no gi:// imports and no
-// clock, so node can test them. `today` is always a local day, 'YYYY-MM-DD'.
+// Spend for the cards and the dashboard: SpendView, which answers for the
+// picked Machine scope, and the pure helpers it builds on. No gi:// imports,
+// and SpendView is handed its clock, so node can test all of it. `today` is
+// always a local day, 'YYYY-MM-DD'.
 
+import {
+    cardCostReport,
+    costScopeLabel,
+    costSyncNotice,
+    scopedCostReports,
+    scopedProviderKpis,
+    scopedSpend,
+} from './machinesync.js';
 import {PROVIDER_META} from './providermeta.js';
 import {
     buildCostDateRange,
     buildDailyCostRows,
     formatSummaryUSD,
+    isPricedReport,
+    sameValues,
     summarizeCostRange,
 } from './renderstate.js';
+import {COST_HISTORY_DAYS} from './usagemonitor.js';
 
 export const TREND_CHART_DAYS = 30; // mini chart window, matching the macOS inline dashboard
 
@@ -37,11 +50,6 @@ export function fmtTokens(n) {
 // whole dollars (truncated) otherwise. Null-safe for the "—" placeholders.
 export function fmtUSD(v) {
     return v === null || v === undefined ? null : formatSummaryUSD(v);
-}
-
-// Whether the report carries a dollar figure; zero is one.
-export function isPricedReport(report) {
-    return typeof (report?.last30DaysCostUSD ?? report?.totals?.totalCost) === 'number';
 }
 
 // Cost as a 2x2 label-over-value grid, like the macOS inline dashboard:
@@ -158,4 +166,141 @@ export function costOverview(reports, today, rangeDays = 30) {
         models: [...models.values()].sort((a, b) => b.cost - a.cost || b.tokens - a.tokens),
         dailyRows: buildDailyCostRows(dates, providers),
     };
+}
+
+// Spend in the picked Machine scope, as one value derived from this Machine's
+// cost reports, the last Machine Sync payload and the pick. The scoping rules
+// are machinesync.js's; this holds the inputs and remembers the answers.
+//
+// An answer is the same object until its content changes, so render keys can
+// compare answers by identity. Asking never changes the scope: a pick that no
+// longer holds falls back in setSync() and pick() only.
+export class SpendView {
+    constructor({today, now = Date.now}) {
+        this._today = today;
+        this._now = now;
+        this._reports = [];
+        this._payload = null;
+        this._fetchError = null;
+        this._picked = 'all';
+        this._scopedMemo = null; // scopedCostReports' result, null when out of date
+        this._answers = new Map(); // question and argument → {inputs, value}
+    }
+
+    // This Machine's cost reports. A new array on change: the same one again
+    // is taken as unchanged, and so is the same payload in setSync().
+    setReports(reports) {
+        if (reports === this._reports)
+            return;
+        this._reports = reports ?? [];
+        this._scopedMemo = null;
+    }
+
+    setSync(payload, fetchError) {
+        this._fetchError = fetchError ?? null;
+        if (payload === this._payload)
+            return;
+        this._payload = payload ?? null;
+        this._scopedMemo = null;
+        this._settlePick();
+    }
+
+    // `scope` is 'all', 'this' or a Machine id.
+    pick(scope) {
+        if (scope === this._picked)
+            return;
+        this._picked = scope;
+        this._scopedMemo = null;
+        this._settlePick();
+    }
+
+    // The scope the answers are for, which is 'this' while unpaired or before
+    // the first status read, whatever is picked.
+    get scope() {
+        return this._scoped().scope;
+    }
+
+    get label() {
+        return costScopeLabel(this._payload, this.scope);
+    }
+
+    overview(days) {
+        const {reports} = this._scoped();
+        const today = this._today();
+        return this._answer(`overview:${days}`, [reports, today], () => costOverview(reports, today, days));
+    }
+
+    // This Machine alone, whatever is picked.
+    localOverview(days) {
+        const reports = this._reports;
+        const today = this._today();
+        return this._answer(`localOverview:${days}`, [reports, today], () => costOverview(reports, today, days));
+    }
+
+    // A provider card's cost report, KPIs and note. Another Machine without
+    // synced days for the provider still has its 30-day Spend, so the KPIs
+    // come from that; `report` is null then.
+    provider(id) {
+        const scopedReports = this._scoped();
+        const today = this._today();
+        return this._answer(`provider:${id}`, [scopedReports, today], () => {
+            const scoped = this._picksMachine() ? scopedSpend(this._payload, this._picked) : null;
+            const report = cardCostReport(
+                scopedReports.reports.find(r => r.provider === id),
+                this._reports.find(r => r.provider === id),
+                {historyDays: COST_HISTORY_DAYS, today});
+            return {
+                report,
+                kpis: scoped && !report
+                    ? scopedProviderKpis(scoped.providers.find(p => p.provider === id))
+                    : costKpis(report, today),
+                note: scoped ? `${scoped.name} · synced spend` : null,
+            };
+        });
+    }
+
+    // Evaluated on every call, as the banner says how old the data is.
+    notice(days) {
+        return this._keep(`notice:${days}`, null, costSyncNotice(this._payload, this._scoped(), {
+            now: this._now(),
+            fetchError: this._fetchError,
+            rangeDays: days,
+            today: this._today(),
+        }));
+    }
+
+    _picksMachine() {
+        return this._picked !== 'all' && this._picked !== 'this';
+    }
+
+    // Puts a picked Machine that isn't in the Sync Group back to 'all'. Kept
+    // while paired without a status: nothing says yet that it left.
+    _settlePick() {
+        if (!this._picksMachine() || (this._payload?.paired && !this._payload.status))
+            return;
+        const machines = this._payload?.paired ? this._payload.status.machines ?? [] : [];
+        const machine = machines.find(m => m.machineId === this._picked);
+        if (!machine)
+            this._picked = 'all';
+        else if (machine.isThisMachine)
+            this._picked = 'this';
+    }
+
+    _scoped() {
+        this._scopedMemo ??= scopedCostReports(this._reports, this._payload, this._picked);
+        return this._scopedMemo;
+    }
+
+    _answer(key, inputs, compute) {
+        const entry = this._answers.get(key);
+        return entry && sameValues(entry.inputs, inputs) ? entry.value : this._keep(key, inputs, compute());
+    }
+
+    // Remembers `value`, or the previous answer when it reads the same.
+    _keep(key, inputs, value) {
+        const previous = this._answers.get(key);
+        const kept = previous && JSON.stringify(previous.value) === JSON.stringify(value) ? previous.value : value;
+        this._answers.set(key, {inputs, value: kept});
+        return kept;
+    }
 }

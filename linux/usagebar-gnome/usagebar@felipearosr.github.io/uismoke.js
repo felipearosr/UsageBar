@@ -398,7 +398,7 @@ export function startUISmoke(extension, resultPath, helpers) {
                                         const summary = labelsOf(extension._overviewView?.summaryButton);
                                         // This Machine's own report alone, named after it.
                                         assertions.push(assertion('picking this Machine restores its cost reports',
-                                            extension._spendScope === 'this' && summary.includes('$6.00') &&
+                                            extension._spend.scope === 'this' && summary.includes('$6.00') &&
                                             summary.some(text => text.includes('· qa-laptop')) &&
                                             !summary.some(text => text.includes('qa-desk') ||
                                                 text.includes('all Machines')), {summary}));
@@ -477,14 +477,14 @@ export function startUISmoke(extension, resultPath, helpers) {
                                     {selected: selectedScope(ranged), total: ranged?.totalLabel.text}));
                                 ranged.metricButtons.get('tokens').emit('clicked', 1);
                                 assertions.push(assertion('a chart metric change keeps the scope',
-                                    extension._spendScopeId() === 'qa-desk' &&
+                                    extension._spend.scope === 'qa-desk' &&
                                     ranged.chartTitle.text === 'Daily tokens'));
                                 // qa-desk leaves the Sync Group.
                                 setSync({...fullPayload, status: {...fullPayload.status,
                                     machines: fullPayload.status.machines.filter(m => m.machineId !== 'qa-desk')}});
                                 const fallen = panelRefs();
                                 assertions.push(assertion('a Machine that left falls back to All Machines',
-                                    extension._spendScope === null &&
+                                    extension._spend.scope === 'all' &&
                                     JSON.stringify([...fallen.scopeButtons.keys()]) === '["all","this"]' &&
                                     JSON.stringify(selectedScope(fallen)) === '["all"]' &&
                                     fallen.totalLabel.text === '$6.00*',
@@ -537,18 +537,17 @@ export function startUISmoke(extension, resultPath, helpers) {
                                                 const picked = panelRefs();
                                                 const summary = labelsOf(extension._overviewView?.summaryButton);
                                                 assertions.push(assertion('the dropdown picks a Machine',
-                                                    extension._spendScopeId() === 'qa-workstation-3' &&
+                                                    extension._spend.scope === 'qa-workstation-3' &&
                                                     picked?.totalLabel.text === '$1.00*' &&
                                                     summary.some(text => text.includes('· qa-workstation-3')),
                                                     {total: picked?.totalLabel.text, summary}));
                                                 // Reopening the menu starts on All Machines.
                                                 setSync(fullPayload);
-                                                extension._setSpendScope('qa-desk');
+                                                extension._spend.pick('qa-desk');
                                                 extension._indicator.menu.close();
                                                 extension._indicator.menu.open();
                                                 assertions.push(assertion('opening the menu resets to All Machines',
-                                                    extension._spendScope === null &&
-                                                   extension._spendScopeId() === 'all'));
+                                                    extension._spend.scope === 'all'));
                                             } catch (error) {
                                                 done(error);
                                                 return;
@@ -584,6 +583,11 @@ export function startUISmoke(extension, resultPath, helpers) {
                     later(300, then);
                 });
                 try {
+                    setSync({...fullPayload, status: {...fullPayload.status, machines: [
+                        ...fullPayload.status.machines, {...machine('qa-new', false, 0, 'codex', []), models: []}]}});
+                    assertions.push(assertion('a Machine that joins without Spend is in the open dashboard\'s switch',
+                        !!panelRefs()?.scopeButtons.has('qa-new'),
+                        {actual: [...panelRefs()?.scopeButtons.keys() ?? []]}));
                     setSync({
                         ...fullPayload,
                         refreshedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
@@ -694,6 +698,10 @@ export function startUISmoke(extension, resultPath, helpers) {
                             assertions.push(assertion('fresh data with full Coverage: no note, no banner',
                                 refs?.syncBanner === null && refs?.coverageNote === null &&
                                 refs?.syncedTotalLabel === null));
+                            const {child} = extension._indicator._costPanel;
+                            setSync({...extension._sync.payload, refreshedAt: new Date(Date.now() + 1000).toISOString()});
+                            assertions.push(assertion('a sync read with nothing new keeps the open dashboard',
+                                !!child && extension._indicator._costPanel.child === child));
                         } catch (error) {
                             done(error);
                             return;
@@ -738,7 +746,7 @@ export function startUISmoke(extension, resultPath, helpers) {
                                 !extension._indicator._tabItem.visible));
                             assertions.push(assertion('unpairing returns to the Providers tab',
                                 extension._view === 'providers'));
-                            extension._spendScope = null; // the default: All Machines while paired
+                            extension._spend.pick('all'); // the default: All Machines while paired
                             extension._render();
                             const summary = labelsOf(extension._overviewView?.summaryButton);
                             assertions.push(assertion('unpaired, the spend row is this Machine\'s alone',
@@ -747,7 +755,7 @@ export function startUISmoke(extension, resultPath, helpers) {
                             extension._indicator.menu.close();
                             serve.clear();
                             connectLive();
-                            extension._spendScope = null;
+                            extension._spend.pick('all');
                             afterUsage(done);
                         } catch (error) {
                             done(error);
@@ -2238,7 +2246,7 @@ export function startUISmoke(extension, resultPath, helpers) {
 
     // The cost dashboard over the reports costSmoke gave serve.
     const dashboardSmoke = assertions => {
-        extension._showCostPanel(extension._indicator, extension._costOverview(30), 30);
+        extension._showCostPanel(extension._indicator, extension._spend.overview(30), 30);
         later(500, () => {
             try {
                 const refs = extension._indicator._costPanel.child?._usagebarSmoke;
@@ -2298,7 +2306,7 @@ export function startUISmoke(extension, resultPath, helpers) {
                                         return;
                                     }
                                     // The final screenshot is of the dashboard.
-                                    extension._showCostPanel(extension._indicator, extension._costOverview(30), 30);
+                                    extension._showCostPanel(extension._indicator, extension._spend.overview(30), 30);
                                     later(400, () => finish(assertions));
                                 });
                             } catch (error) {
