@@ -283,7 +283,7 @@ test('Hide Personal Info cards notify each account by ordinal, end to end', () =
         {provider: 'openrouter', accountId: WORK, accountLabel: 'work@example.com', active: true, usage: usage(84)},
         {provider: 'openrouter', accountId: HOME, accountLabel: 'home@example.com', active: false, usage: usage(96)},
     ];
-    const cards = buildCards(served, {accountRows: true, now: NOW, hidePersonalInfo: true});
+    const cards = buildCards(served, {accountRows: true, hidePersonalInfo: true});
     const multi = new Map(cards.filter(card => card.multi).map(card => [card.provider, card]));
     const rows = notificationRows(primaryRows(cards), multi);
     const names = {claude: 'Claude', openrouter: 'OpenRouter'};

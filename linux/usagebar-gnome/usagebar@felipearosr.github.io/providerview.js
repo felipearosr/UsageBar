@@ -1,6 +1,11 @@
 // Pure views of a provider: what its row on the All tab says, and what its
 // detail says. No gi:// imports, so node can test them.
 
+import {rowActions, soleAccount} from './accountactions.js';
+import {ordinalLabel} from './accountlabels.js';
+import {agoText} from './accounts.js';
+import {rowSwitchView, soleSwitchAccount} from './accountswitch.js';
+import {chartModelColors, withoutHiddenModels} from './modelprefs.js';
 import {colorHex, defaultColor} from './panelmetrics.js';
 import {
     antigravityOverviewExtras, barKey, extraWindowsOf, feedBadge, paceOf, paceSplitOf, windowLabel, windowsOf,
@@ -9,8 +14,11 @@ import {
 import {planLabel} from './planlabel.js';
 import {describeIssue} from './providerissues.js';
 import {PROVIDER_META} from './providermeta.js';
-import {compactWindowLabel, firstResetText, resetText, severity, shortResetText} from './quotatext.js';
+import {
+    compactWindowLabel, firstResetText, humanizeSecs, resetText, severity, shortResetText,
+} from './quotatext.js';
 import {providerDisplayName} from './renderstate.js';
+import {chartPoints, fmtUSD, trendView} from './spendview.js';
 import {STATUS_DAYS, statusSummary} from './statusfeeds.js';
 import {feedHint, suggestFeed} from './statuslinefeed.js';
 
@@ -19,68 +27,6 @@ export const COMPACT_TRACK_WIDTH = 24;
 
 // How many windows fit on one line of the All tab; the rest are its "+N".
 const MAX_LINE_WINDOWS = 4;
-
-// What the detail's credits draw from a row, as one string: they are rebuilt
-// when this changes.
-export function detailCreditsKey(row) {
-    const resetCredits = row.usage?.codexResetCredits;
-    return JSON.stringify({
-        resetCredits: resetCredits ? {
-            availableCount: resetCredits.availableCount,
-            credits: (resetCredits.credits ?? []).map(c => ({
-                status: c.status,
-                expiresAt: c.expires_at,
-            })),
-        } : null,
-        creditsRemaining: row.credits?.remaining,
-    });
-}
-
-// What a Provider Account's block on the detail draws from its row, as one
-// string: the blocks are rebuilt when this changes. It only keys those blocks:
-// the rest of the detail goes by providerCardView and detailCreditsKey.
-// Anything a block starts to draw from the row must be added here, or it only
-// shows up at the next countdown step.
-export function detailPayloadKey(row) {
-    const usage = row.usage ?? {};
-    const windowKey = window => window ? {
-        usedPercent: window.usedPercent,
-        resetsAt: window.resetsAt,
-        resetDescription: window.resetDescription,
-        windowMinutes: window.windowMinutes,
-        isSyntheticPlaceholder: !!window.isSyntheticPlaceholder,
-    } : null;
-    const paceKey = pace => pace ? {
-        summary: pace.summary,
-        stage: pace.stage,
-        expectedUsedPercent: pace.expectedUsedPercent,
-        deltaPercent: pace.deltaPercent,
-    } : null;
-    return JSON.stringify({
-        provider: row.provider,
-        planDisplayName: row.planDisplayName,
-        feedBadge: feedBadge(row),
-        stale: !!row.stale,
-        error: row.error ? {
-            kind: row.error.kind,
-            message: row.error.message,
-            code: row.error.code,
-        } : null,
-        usage: {
-            loginMethod: usage.loginMethod,
-            identityLoginMethod: usage.identity?.loginMethod,
-            primary: windowKey(usage.primary),
-            secondary: windowKey(usage.secondary),
-            tertiary: windowKey(usage.tertiary),
-            extras: extraWindowsOf(row).map(x => ({
-                id: x.id,
-                title: x.title,
-                window: windowKey(x.window),
-            })),
-        },
-        pace: [0, 1, 2].map(slot => paceKey(paceOf(row, slot))),
-    });
-}
 
 // Whether an Antigravity line shows its Gemini windows or its Claude/GPT ones.
 function showsGemini(display) {
@@ -221,6 +167,12 @@ export function sameStructure(a, b) {
 
 // Providers whose extra windows are core Quota: "show extras" doesn't hide them.
 const CORE_EXTRAS = new Set(['antigravity', 'codex', 'claude']);
+
+// Where the Spend of the providers priced from local logs comes from.
+const COST_HINTS = {
+    codex: 'Estimated from local Codex logs for the selected account.',
+    claude: 'Estimated from local logs · may differ from your bill',
+};
 
 // A provider's public status page, or null.
 export function statusPageUrl(provider) {
@@ -394,18 +346,218 @@ export function quotaSections(row, context) {
     return [errorSection(row, context), windowsSection(row, context)];
 }
 
-// What a provider's detail says, down to its Quota windows, as sections in the
-// order they are drawn. `structure` and `text` split as in compactRowView, per
-// section. With several Provider Accounts the errors and windows are in the
-// account blocks instead.
+// An account's rename, remove and Switch or Re-authenticate buttons, as
+// {structure, text}, both null without any. `key` tells its controls from
+// another account's on the same card.
+function actionsView(account, provider, switchView, {accounts}) {
+    const {kinds, capabilities} = accounts;
+    const {rename, remove} = rowActions(account, {provider, kinds, capabilities});
+    if (!rename && !remove && !switchView.button)
+        return {structure: null, text: null};
+    const name = account.label ?? 'this account';
+    const label = account.label ?? null;
+    return {
+        structure: {
+            key: account.id ?? account.ordinal ?? '',
+            id: account.id ?? null,
+            rename,
+            remove,
+            switch: switchView.button ? switchView.reauthenticate ? 'reauthenticate' : 'switch' : null,
+        },
+        text: {
+            label,
+            switch: switchView.button ? {
+                enabled: switchView.enabled,
+                name: switchView.reauthenticate
+                    ? `Re-authenticate ${name} in Claude Code` : `Switch Claude Code to ${name}`,
+            } : null,
+        },
+    };
+}
+
+// The progress and error of an account's switch, as {structure, text}, both
+// null for neither.
+function switchLinesView({progress, error}) {
+    if (!progress && !error)
+        return {structure: null, text: null};
+    return {
+        structure: {progress: !!progress, error: !!error},
+        text: {progress: progress ?? '', error: error ?? ''},
+    };
+}
+
+// What can be done with one account ({id, ordinal, label, active, row}), and
+// how its switch is going.
+function accountControls(account, provider, context) {
+    const {capabilities, switchState} = context.accounts;
+    const switchView = rowSwitchView(account,
+        {provider, state: switchState, capabilities, hidePersonalInfo: context.display.hidePersonalInfo});
+    return {
+        actions: actionsView(account, provider, switchView, context),
+        switchLines: switchLinesView(switchView),
+    };
+}
+
+// On a single-account card the only account has no block of its own: a key
+// account's rename and remove, or a lone claude-swap slot's Re-authenticate,
+// sit at the end of the head, and the switch's lines below it.
+function headControlSections(row, context) {
+    const account = context.accountCard?.multi ? null
+        : soleAccount(row, false, context.accounts.lists?.get(row.provider),
+            {hidePersonalInfo: context.display.hidePersonalInfo}) ?? soleSwitchAccount(row);
+    if (!account)
+        return [emptySection('headActions'), emptySection('switchLines')];
+    const {actions, switchLines} = accountControls(account, row.provider, context);
+    return [{id: 'headActions', ...actions}, {id: 'switchLines', ...switchLines}];
+}
+
+// One Provider Account's block on a card with several: its label, plan and
+// freshness, then its own actions, error and Quota.
+function accountView(account, provider, context) {
+    const {actions, switchLines} = accountControls(account, provider, context);
+    const [error, windows] = quotaSections(account.row, context);
+    const plan = planLabel(account.row, providerDisplayName(provider, context.names),
+        PROVIDER_META[provider]?.planLabels);
+    const updated = account.updatedAt === null
+        ? '' : `updated ${agoText(Math.max(0, context.now - account.updatedAt) / 1000)}`;
+    return {
+        structure: {
+            key: account.id ?? account.ordinal ?? '',
+            active: !!account.active,
+            stale: !!account.stale,
+            plan: !!plan,
+            updated: !!updated,
+            actions: actions.structure,
+            switchLines: switchLines.structure,
+            error: error.structure,
+            windows: windows.structure,
+        },
+        text: {
+            label: account.label ?? ordinalLabel(account.ordinal ?? 1),
+            plan: plan ?? '',
+            status: [account.active && 'Active', account.stale && 'Stale'].filter(Boolean).join(' · '),
+            updated,
+            actions: actions.text,
+            switchLines: switchLines.text,
+            error: error.text,
+            windows: windows.text,
+        },
+    };
+}
+
+function accountsSection(row, context) {
+    if (!context.accountCard?.multi)
+        return emptySection('accounts');
+    const views = context.accountCard.accounts.map(account => accountView(account, row.provider, context));
+    return {
+        id: 'accounts',
+        structure: {accounts: views.map(({structure}) => structure)},
+        text: {accounts: views.map(({text}) => text)},
+    };
+}
+
+// Codex limit-reset credits (usage.codexResetCredits, oauth source only): how
+// many are available and when the next one expires. Null when there are none.
+function resetCreditsText(row, {now, strings}) {
+    const resetCredits = row.usage?.codexResetCredits;
+    if (!resetCredits)
+        return null;
+    const available = (resetCredits.credits ?? []).filter(credit => credit.status === 'available');
+    const count = resetCredits.availableCount ?? available.length;
+    if (!count)
+        return null;
+    const expiries = available.map(credit => Date.parse(credit.expires_at)).filter(at => !Number.isNaN(at));
+    let expiry = '';
+    if (expiries.length) {
+        const secs = (Math.min(...expiries) - now) / 1000;
+        expiry = secs <= 0 ? 'Next expires now' : `Next expires in ${humanizeSecs(secs, strings)}`;
+    }
+    return {reset: count === 1 ? '1 reset available' : `${count} resets available`, expiry};
+}
+
+// The reset credits and the generic credits balance (row.credits.remaining:
+// Cursor's on-demand budget and the like), which are unrelated.
+function creditsSection(row, context) {
+    if (!context.display.showExtras)
+        return emptySection('credits');
+    const resetCredits = resetCreditsText(row, context);
+    const remaining = row.credits?.remaining ?? null;
+    if (!resetCredits && remaining === null)
+        return emptySection('credits');
+    const text = {
+        reset: resetCredits?.reset ?? '',
+        expiry: resetCredits?.expiry ?? '',
+        balance: remaining === null ? '' : fmtUSD(remaining),
+    };
+    return {
+        id: 'credits',
+        structure: {reset: !!text.reset, expiry: !!text.expiry, balance: !!text.balance},
+        text,
+    };
+}
+
+function spendSection({kpis, note}) {
+    if (!kpis && !note)
+        return emptySection('spend');
+    return {
+        id: 'spend',
+        structure: {kpis: kpis?.length ?? 0, note: !!note},
+        text: {kpis: (kpis ?? []).map(({title, value}) => ({title, value})), note: note ?? ''},
+    };
+}
+
+// The daily trend, without the hidden models. The drawing is made of its data,
+// so all of it is structure: new data, or a new day, rebuilds the chart.
+function chartSection({provider}, {today, spend, display}) {
+    const points = withoutHiddenModels(chartPoints(spend.report, today), provider, display.hiddenModels);
+    if (!points)
+        return emptySection('chart');
+    const brand = PROVIDER_META[provider]?.color ?? null;
+    const colors = chartModelColors(provider, points,
+        {catalog: display.knownModels, overrides: display.modelColors, brand});
+    return {id: 'chart', structure: trendView(points, colors, brand), text: {}};
+}
+
+// Credits and Spend in the picked Machine scope, below a divider. A balance
+// or a chart without a legend has never had the divider on its own.
+function spendSections(row, context) {
+    const credits = creditsSection(row, context);
+    const chart = chartSection(row, context);
+    const divided = credits.structure?.reset || context.spend.kpis || chart.structure?.legend;
+    const hint = context.spend.report ? COST_HINTS[row.provider] : null;
+    return [
+        divided ? {id: 'divider', structure: {}, text: {}} : emptySection('divider'),
+        credits,
+        spendSection(context.spend),
+        chart,
+        hint ? {id: 'spendHint', structure: {}, text: {text: hint}} : emptySection('spendHint'),
+    ];
+}
+
+// Everything a provider's detail says, as sections in the order they are
+// drawn; the ids are always the same. `structure` and `text` split as in
+// compactRowView, per section. With several Provider Accounts the errors and
+// windows are in the 'accounts' section instead, one entry per account.
+// Whatever the detail draws must be in here: it is only redrawn when its view
+// changes.
 export function providerCardView(row, context) {
     const quota = context.accountCard?.multi
         ? [emptySection('error'), emptySection('windows')] : quotaSections(row, context);
-    return {sections: [headSection(row, context), statusSection(row, context), ...quota]};
+    return {
+        sections: [
+            headSection(row, context),
+            ...headControlSections(row, context),
+            statusSection(row, context),
+            ...quota,
+            accountsSection(row, context),
+            ...spendSections(row, context),
+        ],
+    };
 }
 
 // What to do with each section of an open detail drawn from `previous` (null
-// for none) so it shows `next`: nothing, update its text, or rebuild it.
+// for none) so it shows `next`: nothing ('same'), update its text ('text'), or
+// build it again ('rebuild'). This alone decides what is redrawn.
 export function cardChanges(previous, next) {
     const before = new Map((previous?.sections ?? []).map(section => [section.id, section]));
     const after = new Map(next.sections.map(section => [section.id, section]));
@@ -416,4 +568,18 @@ export function cardChanges(previous, next) {
     };
     return Object.fromEntries([...new Set([...after.keys(), ...before.keys()])]
         .map(id => [id, change(before.get(id), after.get(id))]));
+}
+
+// Which control gets the focus after a rebuild. `before` and `after` are the
+// card's control ids in order, `id` the one that had the focus: itself if it
+// is still there, else the next one that is, else the closest one before it,
+// else the first. Null when no control is left.
+export function nextControl(before, id, after) {
+    if (after.includes(id))
+        return id;
+    const index = before.indexOf(id);
+    const left = other => after.includes(other);
+    const next = index < 0 ? undefined
+        : before.slice(index + 1).find(left) ?? before.slice(0, index).findLast(left);
+    return next ?? after[0] ?? null;
 }

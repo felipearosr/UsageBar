@@ -15,7 +15,6 @@ import {
     startSwitch,
     switchAnswered,
     switchRefreshed,
-    switchRenderKey,
     switchConfigChanged,
     switchRequest,
     switchTimedOut,
@@ -228,18 +227,6 @@ test('the request names the provider and the row\'s account id', () => {
     assert.equal(startSwitch(idleSwitch(), {provider: null, accountId: 'claude-swap:1'}), null);
 });
 
-test('the render key changes with the phase, the error and the buttons', () => {
-    const c = card();
-    const idle = switchRenderKey(c, {state: idleSwitch(), capabilities: WITH_SWITCH});
-    const started = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:1'});
-    const switching = switchRenderKey(c, {state: started, capabilities: WITH_SWITCH});
-    const refreshing = switchRenderKey(c, {state: switchAnswered(started, started.seq), capabilities: WITH_SWITCH});
-    assert.notEqual(idle, switching);
-    assert.notEqual(switching, refreshing);
-    assert.notEqual(idle, switchRenderKey(c, {state: idleSwitch(), capabilities: WITHOUT_SWITCH}));
-    assert.equal(switchRenderKey(null), '');
-});
-
 // Slot 2 is active with another account's login; serve marks only that row.
 const FOREIGN = {active: true, canReauthenticate: true, error: {code: 1, kind: 'provider',
     message: 'claude-swap reports the live credential belongs to a different account.'}};
@@ -327,23 +314,4 @@ test('a lone claude-swap slot can offer Re-authenticate on its single-account ca
     assert.equal(hidden.multi, false);
     assert.equal(soleSwitchAccount(hidden.row).label, hidden.accounts[0].label);
     assert.notEqual(soleSwitchAccount(hidden.row).label, 'slot2@example.com');
-});
-
-test('the render key covers a lone claude-swap slot', () => {
-    const [row] = foreignRows();
-    const key = (r, state = idleSwitch(), capabilities = WITH_SWITCH) =>
-        switchRenderKey({provider: 'claude', row: r}, {state, capabilities});
-    const idle = key(row);
-    const started = startSwitch(idleSwitch(), {provider: 'claude', accountId: 'claude-swap:2'});
-    const answered = switchAnswered(started, started.seq, {error: 'Account switch failed: x'});
-    const keys = [idle, key(row, started), key(row, answered), key(row, switchRefreshed(answered, started.seq)),
-        key({...row, canReauthenticate: undefined})];
-    assert.equal(new Set(keys).size, keys.length);
-    assert.notEqual(idle, key(row, idleSwitch(), WITHOUT_SWITCH));
-    // The card buildCards makes for it gives the same key.
-    const [single] = buildCards([row], {accountRows: true});
-    assert.equal(switchRenderKey(single, {state: idleSwitch(), capabilities: WITH_SWITCH}), idle);
-    // Any other single-account card has none.
-    assert.equal(key({provider: 'claude'}), '');
-    assert.equal(key({provider: 'claude', accountId: 'token:1'}), '');
 });
