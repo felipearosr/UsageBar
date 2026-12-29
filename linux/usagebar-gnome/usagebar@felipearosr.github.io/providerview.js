@@ -2,7 +2,9 @@
 // detail. No gi:// imports, so node can test them.
 
 import {colorHex, defaultColor} from './panelmetrics.js';
-import {barKey, extraWindowsOf, feedBadge, paceOf, windowLabel, windowsOf} from './payload.js';
+import {
+    antigravityOverviewExtras, barKey, extraWindowsOf, feedBadge, paceOf, windowLabel, windowsOf,
+} from './payload.js';
 import {planLabel} from './planlabel.js';
 import {describeIssue} from './providerissues.js';
 import {PROVIDER_META} from './providermeta.js';
@@ -68,19 +70,24 @@ export function detailPayloadKey(row) {
     });
 }
 
+// Whether an Antigravity line shows its Gemini windows or its Claude/GPT ones.
+function showsGemini(display) {
+    return display.antigravityOverviewGemini !== false;
+}
+
 // The extra windows a provider's line shows next to its standard ones
 // (`slots`), as [{label, w}] split into those that lead the line and those
 // that follow.
 function lineExtras(row, slots, display) {
-    const extras = extraWindowsOf(row)
+    // Antigravity has one set of extras per model family: show one family.
+    const shown = row.provider === 'antigravity'
+        ? antigravityOverviewExtras(row, showsGemini(display)) : extraWindowsOf(row);
+    const extras = shown
         .filter(x => !display.hiddenWindows.has(barKey(row.provider, {extra: x})))
         .map(x => ({id: x.id, title: x.title, label: compactWindowLabel(x.title ?? x.id), w: x.window}));
     switch (row.provider) {
-    case 'antigravity': {
-        // Its windows are all extras, one set per model family: show one family.
-        const useGemini = display.antigravityOverviewGemini !== false;
-        return {before: [], after: extras.filter(x => !!x.id?.includes('gemini') === useGemini)};
-    }
+    case 'antigravity':
+        return {before: [], after: extras};
     case 'codex': {
         // A 5-hour extra stands in for a missing session window, so it goes first.
         const has5h = slots.some(item => item.label === '5h');
@@ -167,7 +174,7 @@ function lineView({row, dot}, context, resetOptions) {
 // row updates in place, so percents, countdowns and wording belong there.
 export function compactRowView(row, context) {
     const {now, strings, names, display, accountCard} = context;
-    const resetOptions = {now, strings, absoluteResets: display.absoluteResets};
+    const resetOptions = {now, strings, absoluteResets: display.absoluteResets, gemini: showsGemini(display)};
     const name = providerDisplayName(row.provider, names);
     const issue = describeIssue(row, name);
     const subtitle = issue?.label ?? (accountCard?.multi ? '' : firstResetText(row, resetOptions));

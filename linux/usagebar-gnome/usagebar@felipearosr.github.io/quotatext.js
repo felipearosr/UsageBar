@@ -2,7 +2,7 @@
 // No gi:// imports, so node can test it. The caller passes the language's
 // strings, the thresholds and the time (milliseconds since the epoch).
 
-import {resetSecs, windowsOf} from './payload.js';
+import {overviewResetWindows, resetSecs} from './payload.js';
 
 // The few strings the extension words itself. The pace lines already arrive
 // localized from the backend, which follows the system locale; these mirror it
@@ -140,9 +140,10 @@ export function resetText(w, {now, strings, absoluteResets}) {
         : strings.resetsIn(humanizeSecs(secs, strings));
 }
 
-// The first reset a row's windows report, as resetText words it ('' for none).
-export function firstResetText(row, options) {
-    for (const {w} of windowsOf(row)) {
+// The first reset the windows of an All-tab row report, as resetText words it
+// ('' for none). `gemini` is the Antigravity model family the row shows.
+export function firstResetText(row, {gemini = true, ...options}) {
+    for (const w of overviewResetWindows(row, gemini)) {
         const text = resetText(w, options);
         if (text)
             return text;
@@ -152,8 +153,8 @@ export function firstResetText(row, options) {
 
 // firstResetText without the "Resets" words, for the end of a multi-account
 // card's account line: "5d 2h", "Thu 14:00".
-export function shortResetText(row, {now, strings, absoluteResets}) {
-    for (const {w} of windowsOf(row)) {
+export function shortResetText(row, {now, strings, absoluteResets, gemini = true}) {
+    for (const w of overviewResetWindows(row, gemini)) {
         const secs = resetSecs(w, now);
         if (secs === null) {
             if (w.resetDescription)

@@ -384,3 +384,15 @@ test('managed Codex accounts and the everyday login share one Codex card', () =>
     assert.equal(plain[0].multi, false);
     assert.equal(plain[0].accounts[0].id, null);
 });
+
+test('an Antigravity error row keeps the last named windows, stale', () => {
+    const named = {id: 'antigravity-quota-summary-gemini-5h', title: 'Gemini 5-hour', window: window(42)};
+    const usage = {primary: window(42), secondary: null, extraRateWindows: [named]};
+    const errorRow = () => ({provider: 'antigravity', error: {message: 'timed out'}});
+    const [merged] = mergeStale([{provider: 'antigravity', usage}], [errorRow()]);
+    assert.deepEqual(merged.usage, usage);
+    assert.equal(merged.stale, true);
+    assert.equal(merged.error.message, 'timed out');
+    // A second error in a row still has it.
+    assert.deepEqual(mergeStale([merged], [errorRow()])[0].usage, usage);
+});

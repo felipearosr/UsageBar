@@ -295,3 +295,39 @@ test('Hide Personal Info cards notify each account by ordinal, end to end', () =
     ]);
     assert.deepEqual(plan(rows, first.memo, {displayName: p => names[p]}).notifications, []);
 });
+
+test('Antigravity\'s named windows announce once each, without repeats from primary and secondary', () => {
+    const named = (id, title, usedPercent, windowMinutes) => ({
+        id: `antigravity-quota-summary-${id}`, title, window: {usedPercent, windowMinutes, resetsAt: RESET},
+    });
+    const extras = [
+        named('gemini-5h', 'Gemini 5-hour', 81, 300),
+        named('gemini-weekly', 'Gemini weekly', 84, 10080),
+        named('3p-5h', 'Claude/GPT 5-hour', 88, 300),
+        named('3p-weekly', 'Claude/GPT weekly', 82, 10080),
+    ];
+    const antigravity = {provider: 'antigravity', usage: {primary: {...extras[1].window},
+        secondary: {...extras[2].window}, extraRateWindows: extras}};
+    const first = plan([antigravity]);
+    assert.deepEqual(first.notifications.map(n => [n.label, n.percent]), [['Gemini 5-hour', 81],
+        ['Gemini weekly', 84], ['Claude/GPT 5-hour', 88], ['Claude/GPT weekly', 82]]);
+    assert.deepEqual(plan([antigravity], first.memo).notifications, []);
+});
+
+test('an Antigravity window that is unknown for a poll does not announce its cycle again', () => {
+    const antigravity = (window, known = {}) => ({provider: 'antigravity', usage: {extraRateWindows: [{
+        id: 'antigravity-quota-summary-gemini-5h', title: 'Gemini 5-hour',
+        window: {windowMinutes: 300, ...window}, ...known}]}});
+    const row = antigravity({usedPercent: 84, resetsAt: RESET});
+    const first = plan([row]);
+    assert.equal(first.notifications.length, 1);
+    for (const resetsAt of [RESET, undefined]) {
+        const unknown = plan([antigravity({usedPercent: 0, resetsAt}, {usageKnown: false})], first.memo);
+        assert.deepEqual(unknown.notifications, []);
+        assert.deepEqual(plan([row], unknown.memo).notifications, []);
+    }
+    // Once the cycle is over, the unknown window no longer holds its entry.
+    const later = plan([antigravity({usedPercent: 0}, {usageKnown: false})], first.memo,
+        {now: Date.parse(RESET) + 2 * 3600000});
+    assert.equal(later.memo.size, 0);
+});

@@ -55,7 +55,7 @@ assert_script="$repo_dir/linux/usagebar-gnome/tests/assert-ui-smoke.mjs"
 source "$repo_dir/linux/reap-serve.sh"
 
 mkdir -p "$artifact_dir"
-rm -f "$result_path" "$screenshot_path" # a reused dir must not pass on a stale result
+rm -f "$result_path" "$screenshot_path" "$artifact_dir/terminal.log" # a reused dir must not pass on a stale result
 glib-compile-schemas "$extension_dir/schemas"
 # A data directory of its own: it holds the extension link, and no logo pack
 # downloaded on this machine (~/.local/share/usagebar/icons) leaks in.
@@ -100,6 +100,8 @@ GSETTINGS_SCHEMA_DIR="$extension_dir/schemas" dbus-run-session -- bash -c '
     # and Codex when their logins exist, and the shell open its welcome dialog.
     gsettings set org.gnome.shell.extensions.usagebar providers-bootstrapped true
     gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
+    # No request to a provider status page leaves the run.
+    gsettings set org.gnome.shell.extensions.usagebar status-checks-enabled false
     gsettings set org.gnome.shell.extensions.usagebar app-theme "${USAGEBAR_UI_SMOKE_APP_THEME:-system}"
     # The shell style the system theme inherits: prefer-light or prefer-dark.
     if [[ -n ${USAGEBAR_UI_SMOKE_COLOR_SCHEME:-} ]]; then

@@ -1,7 +1,7 @@
 // A stand-in for `codexbar serve`: a ServeClient transport (serveclient.js)
 // that answers from canned payloads, optionally in front of a real transport.
-// The Node tests and the UI smoke share it. It ships in the extension only
-// because the smoke harness lives there, so keep it small.
+// The Node tests and the UI smoke (uismoke.js) share it. It does not ship:
+// no module of a build imports it.
 //
 // Keys are 'GET /sync/status' (any query) or 'GET /sync/status?refresh=1'
 // (that request only, and it wins over the key without a query).
@@ -24,6 +24,15 @@ export class FakeServe {
             status,
             body: JSON.stringify(typeof payload === 'function' ? payload(request) : payload),
         }));
+    }
+
+    // GET /cost answers with the asked provider's own report, [] without one.
+    answerCosts(reports) {
+        this.answer('GET /cost', ({url}) => {
+            // GJS has no URLSearchParams.
+            const provider = decodeURIComponent(/[?&]provider=([^&]*)/.exec(url)?.[1] ?? '');
+            return reports.filter(report => report.provider === provider);
+        });
     }
 
     // No HTTP answer at all, as when serve is down.

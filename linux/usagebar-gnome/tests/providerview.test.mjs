@@ -191,6 +191,24 @@ test('compact row: Antigravity shows one model family', () => {
     assert.deepEqual(labelsOf(row, {antigravityOverviewGemini: false}), ['5h']);
 });
 
+test("compact row: Antigravity's named windows give the reset of the family shown", () => {
+    const named = (id, title, usedPercent, hours, rest = {}) =>
+        ({id: `antigravity-quota-summary-${id}`, title, window: quota(usedPercent, 300, hours * 3600), ...rest});
+    // Primary only repeats a named window, and a window without a reading is left out.
+    const row = rowOf('antigravity', [quota(10, 300, 3600)], [
+        named('gemini-5h', 'Gemini 5-hour', 10, 2), named('3p-5h', 'Claude/GPT 5-hour', 40, 4),
+        named('3p-weekly', 'Claude/GPT weekly', 0, 9, {usageKnown: false}),
+    ]);
+    const gemini = viewOf(row);
+    assert.deepEqual(gemini.structure.lines[0].windows, ['5h']);
+    assert.equal(gemini.text.lines[0].windows[0].percent, '90%');
+    assert.equal(gemini.text.subtitle, 'Resets in 2h 0m');
+    const other = viewOf(row, {display: {antigravityOverviewGemini: false}});
+    assert.deepEqual(other.structure.lines[0].windows, ['5h']);
+    assert.equal(other.text.lines[0].windows[0].percent, '60%');
+    assert.equal(other.text.subtitle, 'Resets in 4h 0m');
+});
+
 test("compact row: Codex's 5-hour extra stands in for a missing session window", () => {
     const extras = [extra('review', 'Code review'), extra('spark', '5-hour', 40)];
     const weekly = rowOf('codex', [null, quota(20, 10080)], extras);

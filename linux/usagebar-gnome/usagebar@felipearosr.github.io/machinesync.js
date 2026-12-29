@@ -3,6 +3,7 @@
 // Dependency-free so the Node tests can exercise it without GJS.
 
 import {formatSummaryUSD} from './renderstate.js';
+import {isPricedReport} from './spendview.js';
 import {expiryNotice} from './syncexpiry.js';
 
 // Push about every 150 s with ±20 s jitter (protocol §8.1).
@@ -538,10 +539,6 @@ const DAY_COUNT_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cache
 // Null when neither side was priced, so an unpriced day stays token-only.
 function addCost(a, b) {
     return typeof a !== 'number' && typeof b !== 'number' ? null : (a ?? 0) + (b ?? 0);
-}
-
-function isPricedReport(report) {
-    return typeof (report?.last30DaysCostUSD ?? report?.totals?.totalCost) === 'number';
 }
 
 // Folds one `daily` entry (a cost report's, or one provider of a synced day)

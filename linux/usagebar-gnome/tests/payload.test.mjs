@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {extraWindowsOf, feedBadge, isLongWindow, isStaleSource, isStatusLineSource, paceOf, paceSplitOf, resetSecs, windowLabel,
-    windowsOf}
+import {antigravityOverviewExtras, extraWindowsOf, feedBadge, isLongWindow, isStaleSource, isStatusLineSource,
+    overviewResetWindows, paceOf, paceSplitOf, quotaWindowsOf, resetSecs, unknownExtrasOf, windowLabel, windowsOf,
+    worstPercent, worstWindow}
     from '../usagebar@felipearosr.github.io/payload.js';
 
 const NOW = Date.parse('2026-10-12T12:00:00Z');
@@ -95,4 +96,97 @@ test('pace splits the bar at the expected usage unless on track', () => {
     assert.equal(paceSplitOf({expectedUsedPercent: 0}, 5), null);
     assert.equal(paceSplitOf({expectedUsedPercent: 100}, 5), null);
     assert.equal(paceSplitOf(null, 5), null);
+});
+
+// Serve's Antigravity row: four named windows, and primary/secondary repeating the fullest of each family.
+function antigravityRow() {
+    const named = (id, title, usedPercent, windowMinutes) => ({
+        id: `antigravity-quota-summary-${id}`, title,
+        window: {usedPercent, windowMinutes, resetsAt: '2026-10-12T15:00:00Z'},
+    });
+    const extras = [
+        named('gemini-5h', 'Gemini 5-hour', 10, 300),
+        named('gemini-weekly', 'Gemini weekly', 40, 10080),
+        named('3p-5h', 'Claude/GPT 5-hour', 70, 300),
+        named('3p-weekly', 'Claude/GPT weekly', 30, 10080),
+    ];
+    return {provider: 'antigravity', usage: {primary: {...extras[1].window}, secondary: {...extras[2].window},
+        extraRateWindows: extras}};
+}
+
+test('Antigravity\'s named windows replace the primary and secondary that repeat them', () => {
+    const row = antigravityRow();
+    const extras = row.usage.extraRateWindows;
+    assert.deepEqual(windowsOf(row), []);
+    assert.deepEqual(extraWindowsOf(row), extras);
+    assert.deepEqual(quotaWindowsOf(row), extras.map(x => x.window));
+    assert.equal(worstWindow(row), extras[2].window);
+    assert.equal(worstPercent(row), 70);
+    // Only the named windows are the row's own Quota, and only with a percent.
+    extras[0].window.usedPercent = null;
+    extras.push({id: 'gemini-3.1-pro-high', title: 'Gemini 3.1 Pro', window: {usedPercent: 5}});
+    assert.deepEqual(quotaWindowsOf(row), extras.slice(1, 4).map(x => x.window));
+});
+
+test('an Antigravity window with unknown usage is left out', () => {
+    const row = antigravityRow();
+    const [unknown, ...known] = row.usage.extraRateWindows;
+    unknown.usageKnown = false;
+    unknown.window.usedPercent = 0;
+    assert.deepEqual(extraWindowsOf(row), known);
+    assert.deepEqual(unknownExtrasOf(row), [unknown]);
+    assert.deepEqual(quotaWindowsOf(row), known.map(x => x.window));
+    // With none known, the row has no Quota, rather than falling back to the slots.
+    for (const x of known)
+        x.usageKnown = false;
+    assert.deepEqual(windowsOf(row), []);
+    assert.deepEqual(quotaWindowsOf(row), []);
+    assert.equal(worstPercent(row), null);
+});
+
+test('an Antigravity row without named windows keeps its standard slots', () => {
+    const row = antigravityRow();
+    const {primary, secondary} = row.usage;
+    row.usage.extraRateWindows = [{id: 'gemini-3.1-pro-high', title: 'Gemini 3.1 Pro', window: {usedPercent: 5}}];
+    assert.deepEqual(windowsOf(row), [{w: primary, slot: 0}, {w: secondary, slot: 1}]);
+    assert.deepEqual(quotaWindowsOf(row), [primary, secondary]);
+    delete row.usage.extraRateWindows;
+    assert.deepEqual(windowsOf(row), [{w: primary, slot: 0}, {w: secondary, slot: 1}]);
+});
+
+test('Antigravity extras split by family, by id first and then by title', () => {
+    const row = antigravityRow();
+    const extras = row.usage.extraRateWindows;
+    assert.deepEqual(antigravityOverviewExtras(row, true), extras.slice(0, 2));
+    assert.deepEqual(antigravityOverviewExtras(row, false), extras.slice(2));
+    const window = {usedPercent: 5};
+    const byId = {id: 'GEMINI-3.1-pro-high', title: 'Pro', window};
+    const thirdParty = {id: 'third-party-5h', title: 'Not Gemini', window};
+    const byTitle = {title: 'Gemini Pro', window};
+    const otherTitle = {id: 'claude-model', title: 'Claude', window};
+    const bare = {window};
+    row.usage.extraRateWindows = [byId, thirdParty, byTitle, otherTitle, bare];
+    assert.deepEqual(antigravityOverviewExtras(row, true), [byId, byTitle]);
+    assert.deepEqual(antigravityOverviewExtras(row, false), [thirdParty, otherTitle, bare]);
+});
+
+test('an All-tab reset text reads only the Antigravity family shown', () => {
+    const row = antigravityRow();
+    const windows = row.usage.extraRateWindows.map(x => x.window);
+    assert.deepEqual(overviewResetWindows(row, true), windows.slice(0, 2));
+    assert.deepEqual(overviewResetWindows(row, false), windows.slice(2));
+    const {primary, secondary} = row.usage;
+    row.usage.extraRateWindows = [];
+    assert.deepEqual(overviewResetWindows(row, false), [primary, secondary]);
+    assert.deepEqual(overviewResetWindows({provider: 'fixture', usage: {primary}}, false), [primary]);
+});
+
+test('other providers ignore usageKnown and Antigravity\'s id prefix', () => {
+    const row = {...antigravityRow(), provider: 'fixture'};
+    const {primary, secondary, extraRateWindows} = row.usage;
+    extraRateWindows[0].usageKnown = false;
+    assert.deepEqual(windowsOf(row), [{w: primary, slot: 0}, {w: secondary, slot: 1}]);
+    assert.deepEqual(extraWindowsOf(row), extraRateWindows);
+    assert.deepEqual(unknownExtrasOf(row), []);
+    assert.deepEqual(quotaWindowsOf(row), [primary, secondary]);
 });

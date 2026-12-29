@@ -83,8 +83,12 @@ The ZIP holds only an allowlist: the modules `extension.js` and `prefs.js`
 import, `stylesheet.css`, `metadata.json`, the schema XML, UsageBar's own
 `icons/usagebar-machine{,s}-symbolic.svg` and `LICENSE` (no tests, tools,
 provider logos or compiled schema; GNOME 44+ compiles schemas on install).
+The UI smoke (`uismoke.js`, `fakeserve.js`) stays out too: `extension.js` loads
+it between two `ui-smoke-loader` marker comments, and the build cuts that block
+or fails when the markers are not exactly one pair. The .deb and .rpm take the
+same JavaScript from `ego-zip.py modules --out DIR`.
 Lint errors (files outside the allowlist, provider logos, binaries, bad
-`metadata.json` keys or `shell-version`, schema ID/path outside
+`metadata.json` keys or `shell-version`, leftovers of the UI smoke, schema ID/path outside
 `org.gnome.shell.extensions`, minified JS, deprecated modules, Gtk in the shell
 process or St in prefs) fail the build; warnings (import-time work, discarded
 source/signal IDs, debug logging, interpreter subprocesses, brand logos) are
@@ -157,6 +161,10 @@ result, GNOME log, and full-stage PNG screenshot under `/tmp`. Settings and
 the CLI's `config.json` live in the run's own directory there, so concurrent
 runs don't change each other's settings or yours.
 
+The smoke is `uismoke.js`, which only a source checkout has. `enable()` loads it
+when `USAGEBAR_UI_SMOKE_RESULT` is set and starts the extension with the
+smoke's host instead of the GNOME one.
+
 ## Provider logos
 
 Provider logos live in `usagebar@felipearosr.github.io/icons/` for development
@@ -225,7 +233,8 @@ download as its last pass, clicking Not now and then Download.
   fail while a copy is stale. Tested in `tests/clicompat.test.mjs` and
   `tests/test_gen_capabilities.py`.
 - `usagebar@felipearosr.github.io/payload.js`: pure `/usage` row and window
-  helpers, including tertiary pace. Tested in `tests/payload.test.mjs`.
+  helpers, including tertiary pace and which of Antigravity's windows count.
+  Tested in `tests/payload.test.mjs`.
 - `usagebar@felipearosr.github.io/notify.js`: pure Quota notification planner.
   Its memo survives disable/enable and stale rows, and prunes expired cycles.
   Tested in `tests/notify.test.mjs`.
@@ -245,9 +254,6 @@ download as its last pass, clicking Not now and then Download.
   memory files when serve is stuck at that limit: almost no file cache left and
   constant refaults for two minutes. Tested in `tests/servememory.test.mjs`.
   `servememoryfs.js` reads the files.
-- `usagebar@felipearosr.github.io/costschedule.js`: when to ask serve for a
-  provider's cost again: every 2 minutes, or after timeouts in a row 4, 8, then
-  10 minutes later, one such provider at a time. Tested in `tests/costschedule.test.mjs`.
 - `usagebar@felipearosr.github.io/serveclient.js`: the only module that
   builds serve URLs: one method per route, request sharing (`inflight.js`)
   and typed errors, over an injected transport. Tested in
@@ -258,21 +264,51 @@ download as its last pass, clicking Not now and then Download.
 - `usagebar@felipearosr.github.io/syncmonitor.js`: the Machine Sync state and
   tick: when to ask `/health`, read the status, push, and what a failure
   keeps on screen. Tested in `tests/syncmonitor.test.mjs`.
+- `usagebar@felipearosr.github.io/usagemonitor.js`: when to ask serve for
+  `/usage`, the Provider Account kinds and lists and the cost reports, and
+  whether an answer still counts: the poll timer, the first `/usage` waiting
+  for `/health`, one fetch at a time, stale rows, removed accounts and the
+  refresh after an account change. It polls cost after each `/usage` and when
+  the popover opens: one `/cost` request per provider that is due, every
+  2 minutes, or after timeouts in a row 4, 8, then 10 minutes later, one such
+  provider at a time. A failed refresh keeps the last report that had days.
+  OpenCode Go's cost is read on this computer, by a reader `extension.js`
+  gives it. Tested in `tests/usagemonitor.test.mjs`.
+- `usagebar@felipearosr.github.io/spendview.js`: Spend arithmetic from the cost
+  reports, for a given day: the overview across providers for a range, a card's
+  cost KPIs, the trend chart's daily series and whether a report is priced. Also
+  the token and dollar formatting the popover uses.
+  Tested in `tests/spendview.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
-  Node tests and the UI smoke, which connects it with `_connectServe`.
+  Node tests and the UI smoke, which connects it with `_connectServe`. Does
+  not ship.
+- `usagebar@felipearosr.github.io/uismoke.js`: the UI smoke's steps and its
+  host. It gets the extension and a few helpers from `extension.js`. Does not
+  ship.
 - `usagebar@felipearosr.github.io/clirunner.js`: the only way the extension
   and Settings run a single CLI command, apart from those opened in a
   terminal: takes a verb (arguments, timeout,
   parser), never rejects, one result shape. The verbs are in `cli.js` and, for
   `codexbar sync`, `syncprefs.js`. Tested in `tests/clirunner.test.mjs`.
   `cliprocess.js` is its `Gio.Subprocess` side and finds the CLI.
+- `usagebar@felipearosr.github.io/cliconfig.js`: where the CLI's
+  `config.json` is (the CLI's own order: `CODEXBAR_CONFIG`, `XDG_CONFIG_HOME`,
+  `~/.config/codexbar`, `~/.codexbar`) and how one provider in it changes:
+  read, change, check nobody else wrote, replace. Tested in
+  `tests/cliconfig.test.mjs`. `cliconfigfs.js` reads, writes and watches the
+  file; nothing else in the extension or Settings opens it.
+- `usagebar@felipearosr.github.io/gnomehost.js`: the host the extension
+  gets when it starts: reads Claude Code's account config, the statusLine
+  feed's status and the CLI's config, finds terminals and installers, shows
+  notifications, opens links and creates the CLI runner. The UI smoke brings a
+  host of its own instead, so add new outside access to both. No Node test:
+  it only wraps GNOME APIs.
 - `usagebar@felipearosr.github.io/statusfeeds.js`: provider status pages,
   their parsing and a fetcher with its own connections. Tested in
   `tests/statusfeeds.test.mjs`.
-- `usagebar@felipearosr.github.io/extension.js` — everything: serve
-  supervisor (Gio.Subprocess), fetch scheduling, stale-merge (port of the
-  Rust `merge_stale`), panel indicator + popover UI (St widgets), quota
-  notifications.
+- `usagebar@felipearosr.github.io/extension.js` — everything else: starts
+  serve (Gio.Subprocess), reads OpenCode Go's cost, panel indicator + popover
+  UI (St widgets), quota notifications.
 - `usagebar@felipearosr.github.io/logopack.js` — the provider logo pack:
   where it is downloaded from, its checks, and what the popover card and
   Settings row offer (pure; tested in `tests/logopack.test.mjs`).

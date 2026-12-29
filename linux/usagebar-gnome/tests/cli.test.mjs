@@ -76,22 +76,10 @@ test('parseCliVersion reads the number from `codexbar --version`', () => {
 });
 
 test('withClaudeOAuth adds the OAuth source only to an enabled claude without one', () => {
-    const config = {
-        version: 1,
-        providers: [
-            {id: 'codex', enabled: true},
-            {id: 'claude', enabled: true, apiKey: 'kept'},
-        ],
-    };
-    const next = withClaudeOAuth(config);
-    assert.deepEqual(next.providers[1], {id: 'claude', enabled: true, apiKey: 'kept', source: 'oauth'});
-    assert.deepEqual(next.providers[0], {id: 'codex', enabled: true});
-    assert.equal(next.version, 1);
-    assert.equal(config.providers[1].source, undefined, 'input is not mutated');
-
-    const explicit = {providers: [{id: 'claude', enabled: true, source: 'cli'}]};
-    assert.equal(withClaudeOAuth(explicit), null);
-    assert.equal(withClaudeOAuth({providers: [{id: 'claude', enabled: false}]}), null);
-    assert.equal(withClaudeOAuth({providers: [{id: 'codex', enabled: true}]}), null);
-    assert.equal(withClaudeOAuth({}), null);
+    const entry = {id: 'claude', enabled: true, apiKey: 'kept'};
+    assert.deepEqual(withClaudeOAuth(entry), {id: 'claude', enabled: true, apiKey: 'kept', source: 'oauth'});
+    assert.equal(entry.source, undefined, 'input is not mutated');
+    assert.equal(withClaudeOAuth({id: 'claude', enabled: true, source: 'cli'}), null);
+    assert.equal(withClaudeOAuth({id: 'claude', enabled: false}), null);
+    assert.equal(withClaudeOAuth({id: 'claude'}), null);
 });

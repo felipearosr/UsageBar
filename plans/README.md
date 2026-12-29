@@ -76,11 +76,6 @@ Ordered by leverage. Confidence is HIGH unless noted.
   SRPM) are not checked by `verify-assets.sh` (`:236-246` lists CLI, tray,
   extension only) and never install-tested; `smoke-cli.sh` never starts
   `serve`. 1.1.0 final will be the first run of that path. M.
-- **E6** The ~625-line UI-smoke harness (`_scheduleUISmoke`,
-  `extension.js:2654-3279`) ships in the production extension, gated only by
-  the `USAGEBAR_UI_SMOKE_RESULT` env var; it screenshots the stage and
-  writes to an env-supplied path. Move it to `uismoke.js` loaded by dynamic
-  import; `ego-zip.py` then leaves it out of the store zip. Relevant to #77/#78. S–M.
 - **R6** `linux/test-devkit-ui.sh:23-25` and `linux/run-dev.sh:8-9` repoint
   the developer's real `~/.local/share/gnome-shell/extensions/usagebar@…`
   symlink at the checkout and never restore it (this has already bitten the
