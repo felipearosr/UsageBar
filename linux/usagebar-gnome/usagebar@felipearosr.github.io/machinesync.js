@@ -2,8 +2,7 @@
 // `codexbar serve`, and how a GET /sync/status payload becomes rows.
 // Dependency-free so the Node tests can exercise it without GJS.
 
-import {formatSummaryUSD} from './renderstate.js';
-import {isPricedReport} from './spendview.js';
+import {formatSummaryUSD, isPricedReport} from './renderstate.js';
 import {expiryNotice} from './syncexpiry.js';
 
 // Push about every 150 s with ±20 s jitter (protocol §8.1).

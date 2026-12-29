@@ -125,6 +125,11 @@ export function moveProviderOrder(providerIds, provider, direction) {
     return next;
 }
 
+// Whether the report carries a dollar figure; zero is one.
+export function isPricedReport(report) {
+    return typeof (report?.last30DaysCostUSD ?? report?.totals?.totalCost) === 'number';
+}
+
 export function summarizeCostRange(daily, dates) {
     const included = new Set(dates);
     const selected = daily.filter(day => included.has(day.date));
@@ -223,38 +228,11 @@ export function windowBarLayout(width, usedPercent, split) {
     ];
 }
 
-// Cost aggregation is cheap compared with the provider scan, but it is still
-// needlessly repeated by every panel tick and navigation event.  The caller
-// supplies a monotonically increasing revision when reports change.  The
-// local date is part of the key because a cached 30-day series must roll over
-// at midnight even when no provider response arrived in between.
-export class CostOverviewCache {
-    constructor(maxEntries = 2) {
-        this._maxEntries = Math.max(1, maxEntries);
-        this._entries = [];
-    }
-
-    get(reports, revision, localDate, compute, variant = '') {
-        const hit = this._entries.find(entry => entry.reports === reports &&
-            entry.revision === revision && entry.localDate === localDate &&
-            entry.variant === variant);
-        if (hit)
-            return hit.value;
-
-        const value = compute();
-        this._entries.unshift({reports, revision, localDate, variant, value});
-        if (this._entries.length > this._maxEntries)
-            this._entries.length = this._maxEntries;
-        return value;
-    }
-
-    clear() {
-        this._entries.length = 0;
-    }
-
-    get size() {
-        return this._entries.length;
-    }
+// Whether two render keys (arrays of values) are the same. Elements compare by
+// identity, so an object counts as unchanged only while it is the same one.
+export function sameValues(a, b) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+        a.every((value, index) => Object.is(value, b[index]));
 }
 
 // Reconcile a bounded set of keyed views while retaining entries whose key is

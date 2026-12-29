@@ -6,16 +6,17 @@ import {
     buildDailyCostRows,
     BAR_GAP,
     buildSummaryBarSegments,
-    CostOverviewCache,
     costChartMetricOptions,
     costRangeOptions,
     formatSummaryUSD,
+    isPricedReport,
     LifetimeLookupCache,
     reconcileKeyed,
     RenderScheduler,
     moveProviderOrder,
     providerDisplayName,
     resolveProviderOrder,
+    sameValues,
     selectCostChartProviders,
     sortProviderRows,
     SUMMARY_BAR_MIN_SEGMENT,
@@ -258,21 +259,37 @@ test('RenderScheduler coalesces a burst and can be cancelled', () => {
     assert.equal(scheduler.cancel(), false);
 });
 
-test('CostOverviewCache retains negative results and invalidates by revision/date', () => {
-    const reports = [];
-    const cache = new CostOverviewCache(2);
-    let computes = 0;
-    const compute = () => {
-        computes++;
-        return null;
-    };
+test('render keys are the same only when every value is identical', () => {
+    const answer = {cost: 1};
+    assert.equal(sameValues([], []), true);
+    assert.equal(sameValues([1, 'a', null, NaN, answer], [1, 'a', null, NaN, answer]), true);
+    assert.equal(sameValues([answer], [{cost: 1}]), false);
+    assert.equal(sameValues([1, 2], [2, 1]), false);
+    assert.equal(sameValues([1], [1, undefined]), false);
+    assert.equal(sameValues([null], [undefined]), false);
+});
 
-    assert.equal(cache.get(reports, 1, '2026-09-12', compute), null);
-    assert.equal(cache.get(reports, 1, '2026-09-12', compute), null);
-    assert.equal(computes, 1);
-    cache.get(reports, 1, '2026-09-13', compute);
-    cache.get(reports, 2, '2026-09-13', compute);
-    assert.equal(computes, 3);
+test('a render key that is not an array never matches', () => {
+    assert.equal(sameValues(null, []), false);
+    assert.equal(sameValues([], undefined), false);
+    assert.equal(sameValues(null, null), false);
+    assert.equal(sameValues('ab', 'ab'), false);
+});
+
+test('a report is priced by either cost field, and a zero cost is priced', () => {
+    assert.equal(isPricedReport({last30DaysCostUSD: 3}), true);
+    assert.equal(isPricedReport({totals: {totalCost: 3}}), true);
+    assert.equal(isPricedReport({last30DaysCostUSD: null, totals: {totalCost: 3}}), true);
+    assert.equal(isPricedReport({last30DaysCostUSD: 0}), true);
+    assert.equal(isPricedReport({totals: {totalCost: 0}}), true);
+});
+
+test('a report with a null or missing cost is not priced', () => {
+    assert.equal(isPricedReport({last30DaysCostUSD: null, totals: {totalCost: null}}), false);
+    assert.equal(isPricedReport({totals: {totalTokens: 100}}), false);
+    assert.equal(isPricedReport({}), false);
+    assert.equal(isPricedReport(null), false);
+    assert.equal(isPricedReport(undefined), false);
 });
 
 test('keyed state seam reuses value/countdown actors across updates and handles order', () => {
