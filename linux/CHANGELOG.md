@@ -32,6 +32,7 @@ identical to upstream (steipete/CodexBar).
 - Linux development: add a nested-GNOME dashboard smoke test with deterministic fixtures, rendered-control assertions, interaction checks, logs, and a screenshot artifact.
 
 ### Changed
+- Popover: an open provider detail updates in place. Percentages and countdowns no longer rebuild its head, banners and usage bars, so keyboard focus stays on the button you are on, and a new percentage on a provider with one account no longer closes an open chart tooltip. (#279)
 - GNOME extension: the UI smoke test and its fake `codexbar serve` no longer ship. The extensions.gnome.org ZIP, the `.deb` and the `.rpm` now hold the same JavaScript files.
 - Machine Sync: a Claude token count of zero is now left out of synced Spend, as it already was for Pi, whether the log says zero or leaves the field out. Totals and costs are unchanged. The first scan after an upgrade reads the Claude logs again. (#137)
 - `codexbar serve`: Machine Sync and Provider Account requests now follow `--request-timeout` and answer `504` when they pass it, like `/usage` and `/cost`. The work still finishes in the background, and a Machine Sync refresh that takes too long still answers with the last good data. Switching Claude accounts keeps waiting for claude-swap's answer. (#149)

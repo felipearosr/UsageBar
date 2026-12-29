@@ -55,11 +55,6 @@ function feedOrigin(source) {
     return Object.hasOwn(FEED_BADGES, origin) ? origin : null;
 }
 
-// Rows serve answered from the Claude Code quota feed, fresh or stale.
-export function isStatusLineSource(row) {
-    return feedOrigin(row?.source) !== null;
-}
-
 // The card's badge for a feed row ('statusLine', 'T3 Code', ...); null otherwise.
 export function feedBadge(row) {
     const origin = feedOrigin(row?.source);

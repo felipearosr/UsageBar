@@ -311,8 +311,8 @@ download as its last pass, clicking Not now and then Download.
   host of its own instead, so add new outside access to both. No Node test:
   it only wraps GNOME APIs.
 - `usagebar@felipearosr.github.io/statusfeeds.js`: provider status pages,
-  their parsing and a fetcher with its own connections. Tested in
-  `tests/statusfeeds.test.mjs`.
+  their parsing, the state and incident count a card shows, and a fetcher with
+  its own connections. Tested in `tests/statusfeeds.test.mjs`.
 - `usagebar@felipearosr.github.io/extension.js` — everything else: starts
   serve (Gio.Subprocess), reads OpenCode Go's cost, panel indicator + popover
   UI (St widgets), quota notifications.
@@ -332,9 +332,11 @@ download as its last pass, clicking Not now and then Download.
   (`oauthAccount.planDisplayName`) for the matching account (pure; tested in
   `tests/planlabel.test.mjs`).
 - `usagebar@felipearosr.github.io/providerview.js` — what each provider's row
-  on the All tab shows and what makes that row rebuild instead of updating in
-  place, and the key that decides when an open provider detail is rebuilt:
-  everything its card draws from the row (pure; tested in
+  on the All tab and its open detail show, and which of their parts are rebuilt
+  instead of updated in place. The detail's head, status banner, error banner
+  and Quota windows, and those of each account block, come from this view. The
+  account blocks and buttons, credits and Spend are still rebuilt by a key in
+  `extension.js` (pure; tested in
   `tests/providerview.test.mjs`).
 - `usagebar@felipearosr.github.io/quotatext.js` — the wording of a quota
   window: its short label, color step and reset countdown, in English or

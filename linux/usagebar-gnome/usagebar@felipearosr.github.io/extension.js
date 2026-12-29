@@ -40,8 +40,7 @@ import {
 import {ordinalLabel} from './accountlabels.js';
 import {chipExtras, colorHex, metricCards, metricCatalog, readMetrics} from './panelmetrics.js';
 import {
-    barKey, extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, resetSecs, windowLabel, windowsOf,
-    worstPercent, worstWindow,
+    extraWindowsOf, resetSecs, windowLabel, windowsOf, worstPercent, worstWindow,
 } from './payload.js';
 import {limitedArgv} from './servelimit.js';
 import {readServeMemory} from './servememoryfs.js';
@@ -60,11 +59,15 @@ import {
     planOf,
     applyClaudeAccountPlan,
 } from './planlabel.js';
-import {COMPACT_TRACK_WIDTH, compactRowView, detailPayloadKey, sameStructure} from './providerview.js';
+import {
+    COMPACT_TRACK_WIDTH, cardChanges, compactRowView, detailCreditsKey, detailPayloadKey, providerCardView,
+    quotaSections, sameStructure, statusPageUrl,
+} from './providerview.js';
 import {humanizeSecs, resetText, severity, stringsFor} from './quotatext.js';
 import {capName, logoSvgIsWhite, readableBrandColor, recolorWhiteLogoSvg, surfaceColor} from './brandtext.js';
-import {loginActionFor, terminalArgv} from './authlogin.js';
+import {terminalArgv} from './authlogin.js';
 import {
+    classifyError,
     describeIssue,
     formatAge,
     GROUP_TITLES,
@@ -176,7 +179,6 @@ const SWITCH_TIMEOUT_SECS = 600;
 const SWITCH_STILL_RELOAD_SECS = 60;
 const TICK_SECS = 30;              // countdown re-render while the menu is open
 const STATUS_TTL_SECS = 900;   // provider status pages refresh slowly
-const STATUS_DAYS = 45;        // incident-count window for the status dot's tooltip
 const BAR_WIDTH = 320;
 // Height of the usage window bars and the spend summary bar.
 const BAR_HEIGHT = 8;
@@ -209,7 +211,7 @@ function providerLinks(row) {
     if (!meta)
         return null;
     const dashboard = (planOf(row) && meta.subscriptionDashboard) || meta.dashboard;
-    const status = meta.statusPage ?? meta.statusLink;
+    const status = statusPageUrl(row.provider);
     return dashboard || status ? {dashboard, status} : null;
 }
 
@@ -530,38 +532,6 @@ function smoothPath(cr, pts, top, bot) {
     }
 }
 
-// ---------- provider status (feeds parsed in statusfeeds.js) ----------
-
-// What a provider card says about its status page: the current state
-// (from still-open impact intervals), the worst ongoing incident's name, and
-// how many distinct incidents touched the last `days` days.
-function statusSummary(intervals, days = STATUS_DAYS) {
-    const since = Date.now() - days * 86400000;
-    const recent = (intervals ?? []).filter(iv => iv.end >= since);
-    const ongoing = (intervals ?? []).filter(iv => iv.ongoing)
-        .sort((a, b) => b.rank - a.rank);
-    return {
-        now: currentStatus(intervals),
-        incident: ongoing[0]?.name ?? null,
-        count: new Set(recent.map(iv => iv.name)).size,
-    };
-}
-
-// The current state, from still-open impact intervals.
-function currentStatus(intervals) {
-    let worst = 0;
-    for (const iv of intervals ?? []) {
-        if (iv.ongoing)
-            worst = Math.max(worst, iv.rank);
-    }
-    return [
-        {text: 'Operational', sev: 'ok'},
-        {text: 'Minor incident', sev: 'warn'},
-        {text: 'Major incident', sev: 'crit'},
-        {text: 'Critical incident', sev: 'crit'},
-    ][worst];
-}
-
 // Codex limit-reset credits (usage.codexResetCredits, oauth source only):
 // "N reset(s) available" + countdown to the nearest expiry. Null when the
 // provider has none available.
@@ -782,6 +752,27 @@ class FloatOverLayout extends Clutter.LayoutManager {
         }
     }
 });
+
+// Gives a control of the provider detail an id: when its part of the card is
+// rebuilt while it has the focus, the new control with that id gets it.
+function asControl(id, button) {
+    button._usagebarControlId = id;
+    return button;
+}
+
+function findControl(actors, id) {
+    for (const actor of actors) {
+        const found = actor._usagebarControlId === id ? actor : findControl(actor.get_children(), id);
+        if (found)
+            return found;
+    }
+    return null;
+}
+
+// What tells an account's controls from another's on the same card.
+function accountKey(account) {
+    return account.id ?? account.ordinal ?? '';
+}
 
 // `actor`'s allocation origin in `ancestor`'s coordinates.
 function offsetIn(actor, ancestor) {
@@ -1338,7 +1329,7 @@ export default class UsageBarExtension extends Extension {
         this._tickId = 0;
         this._popupDirty = true;
         this._popupView = null;
-        this._detailRenderKey = null;
+        this._detailCard = null;
         this._overviewView = null;
         this._windowCatalogSignature = null;
         this._providerIconCache = new LifetimeLookupCache(provider => providerLogo(this.dir, provider));
@@ -1782,7 +1773,9 @@ export default class UsageBarExtension extends Extension {
         this._machinesRenderKey = null;
         this._overviewView = null;
         this._popupView = null;
-        this._detailRenderKey = null;
+        this._detailCard = null;
+        this._tooltipAnchor = null;
+        this._modelTableAnchor = null;
         this._providerIconCache?.clear();
         this._providerIconCache = null;
         this._logos = null;
@@ -1792,7 +1785,7 @@ export default class UsageBarExtension extends Extension {
         const view = this._overviewView;
         if (!view)
             return;
-        this._indicator?._tooltip?.hide();
+        this._hideTooltip();
         this._indicator?._closeCostPanel();
         for (const child of view.rowsBox.get_children())
             view.rowsBox.remove_child(child);
@@ -2424,7 +2417,7 @@ export default class UsageBarExtension extends Extension {
         this._indicator.setAppTheme(DISPLAY.appTheme);
         this._destroyOverviewView();
         this._popupView = null;
-        this._detailRenderKey = null;
+        this._detailCard = null;
         this._machinesRenderKey = null;
         this._scopeKey = null;
         this._popupDirty = true;
@@ -2441,7 +2434,7 @@ export default class UsageBarExtension extends Extension {
         this._indicator?.resetLogos();
         this._destroyOverviewView();
         this._popupView = null;
-        this._detailRenderKey = null;
+        this._detailCard = null;
         this._machinesRenderKey = null;
         this._popupDirty = true;
         this._requestRender();
@@ -2471,7 +2464,7 @@ export default class UsageBarExtension extends Extension {
             return;
         const detail = this._indicator._detailBox;
         this._indicator._closeCostPanel();
-        this._indicator._tooltip?.hide();
+        this._hideTooltip();
         this._hideModelTable();
         for (const child of detail.get_children()) {
             if (child === this._overviewView?.container)
@@ -2835,63 +2828,165 @@ export default class UsageBarExtension extends Extension {
         return card;
     }
 
-    _detailPayloadKey(row) {
-        return detailPayloadKey(row);
-    }
-
+    // What the parts of the detail not yet drawn from its view depend on: the
+    // account buttons and blocks, credits and Spend.
     _detailKey(row) {
         const provider = row.provider;
-        const hidden = [...DISPLAY.hiddenWindows]
-            .filter(key => key.startsWith(`${provider}:`))
-            .sort()
-            .join(',');
-        const status = this._status?.[provider];
-        const scope = this._statusScopes?.get(provider) ?? '';
-        const timeBucket = Math.floor(Date.now() / 1000 / TICK_SECS);
         const accountCard = this._accountCards?.get(provider);
+        const timeBucket = Math.floor(Date.now() / 1000 / TICK_SECS);
         return [
-            provider,
-            this._detailPayloadKey(row),
-            accountsRenderKey(accountCard),
+            detailCreditsKey(row),
             this._accountActionsKey(row),
             // _accountCards has no single-account cards: the row stands in.
             switchRenderKey(accountCard ?? {provider, row}, this._switchViewOptions()),
-            (accountCard?.accounts ?? []).map(account => this._detailPayloadKey(account.row)).join(','),
-            this._displayName(provider),
-            DISPLAY.absoluteResets,
-            DISPLAY.barsShowUsed,
+            accountCard?.multi ? this._accountBlocksKey(accountCard) : null,
             DISPLAY.showExtras,
-            THRESHOLDS.warn,
-            THRESHOLDS.crit,
-            hidden,
-            scope,
-            status?.fetchedAt ?? 0,
             this._spend.provider(provider),
             this._modelPrefsKey(provider),
             localDateKey(),
             timeBucket,
-            // The error banner's Retry button shows the busy state.
-            this._usage.state.retrying,
         ];
     }
 
+    // What the account blocks of a card with several Provider Accounts show.
+    _accountBlocksKey(accountCard) {
+        const {provider} = accountCard;
+        return JSON.stringify([
+            accountsRenderKey(accountCard),
+            accountCard.accounts.map(account => detailPayloadKey(account.row)),
+            this._displayName(provider),
+            DISPLAY.absoluteResets,
+            DISPLAY.barsShowUsed,
+            THRESHOLDS,
+            [...DISPLAY.hiddenWindows].filter(key => key.startsWith(`${provider}:`)).sort(),
+            // The error banner's Retry button shows the busy state.
+            this._usage.state.retrying,
+        ]);
+    }
+
+    // What providerview.js needs besides a row to say what its card shows.
+    _cardContext(row) {
+        return {
+            now: Date.now(),
+            strings: T,
+            thresholds: THRESHOLDS,
+            names: this._names,
+            display: DISPLAY,
+            accountCard: this._accountCards?.get(row.provider),
+            status: this._status?.[row.provider],
+            // Read from local files, so only for the error it can explain.
+            feedHealth: row.provider === 'claude' && classifyError(row.error) === 'rate_limited'
+                ? this._claudeFeedHealth() : null,
+            retrying: this._usage.state.retrying,
+        };
+    }
+
+    // The open detail keeps its widgets: a section's text is updated in place,
+    // and only a section whose structure changed is rebuilt.
     _renderDetail(row) {
-        const key = this._detailKey(row);
-        if (this._popupView === `detail:${row.provider}` && sameValues(this._detailRenderKey, key))
-            return;
-        const detail = this._indicator._detailBox;
-        this._indicator._closeCostPanel();
-        this._indicator._tooltip?.hide();
-        this._hideModelTable();
-        for (const child of detail.get_children()) {
-            if (child === this._overviewView?.container)
-                detail.remove_child(child);
-            else
-                child.destroy();
+        const popupView = `detail:${row.provider}`;
+        if (this._popupView !== popupView || !this._detailCard) {
+            const detail = this._indicator._detailBox;
+            this._indicator._closeCostPanel();
+            this._hideTooltip();
+            this._hideModelTable();
+            for (const child of detail.get_children()) {
+                if (child === this._overviewView?.container)
+                    detail.remove_child(child);
+                else
+                    child.destroy();
+            }
+            this._detailCard = this._newDetailCard();
+            detail.add_child(this._detailCard.box);
+            this._popupView = popupView;
         }
-        detail.add_child(this._buildCard(row, {flat: true, showBackButton: true}));
-        this._popupView = `detail:${row.provider}`;
-        this._detailRenderKey = key;
+
+        const card = this._detailCard;
+        const view = providerCardView(row, this._cardContext(row));
+        const changes = cardChanges(card.view, view);
+        for (const section of view.sections) {
+            if (changes[section.id] === 'rebuild')
+                this._fillSlot(card, section.id, this._buildSection(section, row.provider));
+            else if (changes[section.id] === 'text')
+                card.slots.get(section.id).update(section.text);
+        }
+        card.view = view;
+
+        const key = this._detailKey(row);
+        if (!sameValues(card.key, key)) {
+            this._fillAccountActions(card, row);
+            this._fillSlot(card, 'rest', {actors: this._buildDetailRest(row)});
+            card.key = key;
+        }
+    }
+
+    // An empty detail: a slot for each of its parts, in the order they are
+    // shown. Slots share a parent instead of nesting boxes, so the parent's
+    // spacing also holds between them. `view` and `key` are what it shows.
+    _newDetailCard() {
+        const box = new St.BoxLayout({vertical: true, style_class: 'usagebar-card-flat', x_expand: true});
+        const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-detail-head'});
+        box.add_child(head);
+        const slot = (parent, actors = []) => ({parent, actors, update: null});
+        return {
+            box,
+            slots: new Map([
+                ['headRow', slot(box, [head])],
+                ['head', slot(head)],
+                ['headActions', slot(head)],
+                ['switchLines', slot(box)],
+                ['status', slot(box)],
+                ['error', slot(box)],
+                ['windows', slot(box)],
+                ['rest', slot(box)],
+            ]),
+            view: null,
+            key: null,
+        };
+    }
+
+    // Replaces a slot's widgets. A control that had the focus passes it to the
+    // new one with its id, and only a tooltip of this slot closes.
+    _fillSlot(card, id, {actors, update = null}) {
+        const slot = card.slots.get(id);
+        const old = slot.actors;
+        const holds = actor => !!actor && old.some(root => root.contains(actor));
+        if (holds(this._tooltipAnchor))
+            this._hideTooltip();
+        if (holds(this._modelTableAnchor))
+            this._hideModelTable();
+
+        let index = 0;
+        for (const other of card.slots.values()) {
+            if (other === slot)
+                break;
+            if (other.parent === slot.parent)
+                index += other.actors.length;
+        }
+        actors.forEach((actor, i) => slot.parent.insert_child_at_index(actor, index + i));
+        slot.actors = actors;
+        slot.update = update;
+
+        const focus = global.stage.get_key_focus();
+        if (focus?._usagebarControlId && holds(focus))
+            findControl(actors, focus._usagebarControlId)?.grab_key_focus();
+        old.forEach(actor => actor.destroy());
+    }
+
+    // Builds one section of the card's view: its widgets, and `update`, which
+    // writes a text of the same structure into them.
+    _buildSection({id, structure, text}, provider, account = '') {
+        if (!structure)
+            return {actors: []};
+        const build = {
+            head: () => this._buildHead(structure),
+            status: () => this._buildIncidentBanner(structure),
+            error: () => this._buildErrorBanner(structure, provider, account),
+            windows: () => this._buildWindowRows(structure),
+        }[id];
+        const section = build();
+        section.update(text);
+        return section;
     }
 
     _overviewSummaryKey(overview) {
@@ -2909,7 +3004,7 @@ export default class UsageBarExtension extends Extension {
 
     _renderOverview(rows) {
         const detail = this._indicator._detailBox;
-        this._indicator._tooltip?.hide();
+        this._hideTooltip();
         this._hideModelTable();
         let view = this._overviewView;
         if (!view) {
@@ -3108,7 +3203,7 @@ export default class UsageBarExtension extends Extension {
                 if (slot.hover)
                     this._showTooltip(slot, chartTooltipText(point));
                 else
-                    this._indicator?._tooltip?.hide();
+                    this._hideTooltip();
             });
             chart.add_child(slot);
             return slot;
@@ -3142,6 +3237,7 @@ export default class UsageBarExtension extends Extension {
         if (!tip)
             return;
         tip.text = text;
+        this._tooltipAnchor = anchor;
         // The open menu is a later addition to uiGroup — restack or the
         // tooltip renders behind it.
         Main.uiGroup.set_child_above_sibling(tip, null);
@@ -3154,12 +3250,18 @@ export default class UsageBarExtension extends Extension {
         tip.set_position(x, Math.round(ay - th - 6));
     }
 
+    _hideTooltip() {
+        this._tooltipAnchor = null;
+        this._indicator?._tooltip?.hide();
+    }
+
     // Floating table of every model in the chart legend, ranked with its
     // share of the total. Shown beside the legend while it is hovered.
     _showModelTable(anchor, rows) {
         const table = this._indicator?._modelTable;
         if (!table)
             return;
+        this._modelTableAnchor = anchor;
         table.destroy_all_children();
         for (const row of rows) {
             const line = new St.BoxLayout({style_class: 'usagebar-model-table-row', x_expand: true});
@@ -3205,6 +3307,7 @@ export default class UsageBarExtension extends Extension {
     }
 
     _hideModelTable() {
+        this._modelTableAnchor = null;
         this._indicator?._modelTable?.hide();
     }
 
@@ -4250,24 +4353,15 @@ export default class UsageBarExtension extends Extension {
         return box;
     }
 
-    // Status in the card head: a dot in the current state's color, with the
-    // state and the recent incident count on hover. Null until the feed has
-    // been fetched (disabling status checks empties the cache).
-    _buildStatusDot(provider) {
-        const cached = this._status?.[provider];
-        if (!cached)
-            return null;
-        const {now, count} = statusSummary(cached.intervals);
-        const scope = cached.scope && cached.scope !== 'Everything'
-            ? cached.scope : this._displayName(provider);
-        const incidents = count === 1 ? '1 incident' : `${count} incidents`;
-        const text = `${scope} · ${now.text} · ${incidents} in ${STATUS_DAYS} days`;
-        const dot = roundDot({size: 7, styleClass: `usagebar-dot usagebar-bg-${now.sev}`});
+    // Status page state in the card head: a dot in the current state's color,
+    // with the state and the recent incident count on hover.
+    _buildStatusDot() {
+        let text = '';
+        const dot = roundDot({size: 7, styleClass: 'usagebar-dot'});
         const bin = new St.Bin({
             style_class: 'usagebar-status-head-dot',
             reactive: true,
             track_hover: true,
-            accessible_name: text,
             y_align: Clutter.ActorAlign.CENTER,
             child: dot,
         });
@@ -4275,25 +4369,27 @@ export default class UsageBarExtension extends Extension {
             if (bin.hover)
                 this._showTooltip(bin, text);
             else
-                this._indicator?._tooltip?.hide();
+                this._hideTooltip();
         });
-        return bin;
+        const update = status => {
+            dot.style_class = `usagebar-round-dot usagebar-dot usagebar-bg-${status.severity}`;
+            if (status.text === text)
+                return;
+            text = status.text;
+            bin.accessible_name = text;
+            if (bin.hover)
+                this._showTooltip(bin, text);
+        };
+        return {bin, update};
     }
 
     // During an ongoing incident: one banner under the card head with the
-    // incident's name, opening the status page. Null when all is well.
-    _buildIncidentBanner(row) {
-        const cached = this._status?.[row.provider];
-        if (!cached)
-            return null;
-        const {now, incident} = statusSummary(cached.intervals);
-        if (now.sev === 'ok')
-            return null;
-        const url = providerLinks(row)?.status ?? null;
+    // incident's name, opening the status page.
+    _buildIncidentBanner({url}) {
         const box = new St.BoxLayout({x_expand: true, style_class: 'usagebar-incident-row'});
-        box.add_child(roundDot({size: 7, styleClass: `usagebar-dot usagebar-bg-${now.sev}`}));
+        const dot = roundDot({size: 7, styleClass: 'usagebar-dot'});
+        box.add_child(dot);
         const label = new St.Label({
-            text: incident ? `${now.text} · ${incident}` : now.text,
             style_class: 'usagebar-incident-text',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -4307,112 +4403,111 @@ export default class UsageBarExtension extends Extension {
                 y_align: Clutter.ActorAlign.CENTER,
             }));
         }
-        const banner = new St.Button({
-            style_class: `usagebar-incident-banner usagebar-incident-${now.sev}`,
+        const banner = asControl('status-page', new St.Button({
             x_expand: true,
             can_focus: !!url,
             reactive: !!url,
-            accessible_name: label.text,
             child: box,
-        });
+        }));
         if (url) {
             banner.connect('clicked', () => {
                 this._indicator?.menu.close();
                 this._host.openUri(url);
             });
         }
-        return banner;
+        const update = text => {
+            dot.style_class = `usagebar-round-dot usagebar-dot usagebar-bg-${text.severity}`;
+            label.text = text.label;
+            banner.style_class = `usagebar-incident-banner usagebar-incident-${text.severity}`;
+            banner.accessible_name = text.label;
+        };
+        return {actors: [banner], update};
     }
 
-    // One usage metric in three lines: the window label with "% used/remaining"
-    // on the right; the severity bar, split at the pace point (paceSplitOf)
-    // with usage past it in red; then the pace verdict (plus the run-out time
-    // when it runs out before reset, in red when in deficit) on the left and the
-    // reset countdown on the right. Handles unknown percent ("unavailable").
-    _addWindowRow(card, label, w, stale, pace) {
-        const known = w.usedPercent !== null && w.usedPercent !== undefined;
-        const percent = known ? Math.min(100, Math.max(0, w.usedPercent)) : 0;
-        const sev = severity(percent, stale || !known, THRESHOLDS);
-        const split = known ? paceSplitOf(pace, percent) : null;
-
-        const used = Math.max(0, Math.min(100, Math.round(w.usedPercent)));
-        const percentText = !known ? T.unavailable
-            : DISPLAY.barsShowUsed ? T.used(used) : T.remaining(100 - used);
+    // One Quota window in three lines: its label with "% used/remaining" on the
+    // right; the severity bar, split at the pace point with usage past it in
+    // red; then the pace verdict on the left (red when in deficit) and the reset
+    // countdown on the right.
+    _buildWindowRow(structure) {
         const labels = new St.BoxLayout({x_expand: true, style_class: 'usagebar-window-row'});
         labels.add_child(new St.Label({
-            text: label,
+            text: structure.label,
             style_class: 'usagebar-window-label',
         }));
         labels.add_child(new St.Widget({x_expand: true}));
-        labels.add_child(new St.Label({
-            text: percentText,
+        const percentLabel = new St.Label({
             style_class: 'usagebar-dim',
             y_align: Clutter.ActorAlign.END,
-        }));
-        card.add_child(labels);
+        });
+        labels.add_child(percentLabel);
 
         // One track, or two with a gap at the pace point. Each piece holds its
         // own fill; positions come from windowBarLayout against the real
         // allocation, since the box layout stretches the bar past BAR_WIDTH.
         const bar = new St.Widget({width: BAR_WIDTH, height: BAR_HEIGHT, style_class: 'usagebar-bar'});
-        // Usage past the pace point is red, or the stale grey on a stale row.
-        const pastPaceClass = stale ? `usagebar-bg-${sev}` : 'usagebar-pace-deficit';
-        const pieces = windowBarLayout(BAR_WIDTH, percent, split).map(({pastPace}) => {
+        const pieces = Array.from({length: structure.split ? 2 : 1}, () => {
             const track = new St.Widget({style_class: 'usagebar-track usagebar-bar-piece'});
-            const fill = new St.Widget({
-                style_class: `usagebar-fill ${pastPace ? pastPaceClass : `usagebar-bg-${sev}`}`,
-            });
+            const fill = new St.Widget({style_class: 'usagebar-fill'});
             track.add_child(fill);
             bar.add_child(track);
             return {track, fill};
         });
-        const place = width => {
-            windowBarLayout(width, percent, split).forEach((piece, index) => {
+        let width = BAR_WIDTH;
+        let shown = null;
+        const place = () => {
+            windowBarLayout(width, shown.used, shown.split).forEach((piece, index) => {
                 const {track, fill} = pieces[index];
                 track.set_position(piece.x, 0);
                 track.set_size(piece.width, BAR_HEIGHT);
                 fill.visible = piece.fill > 0;
                 fill.set_size(piece.fill, BAR_HEIGHT);
+                // Usage past the pace point is red, or the stale grey on a stale row.
+                fill.style_class = piece.pastPace && shown.severity !== 'stale'
+                    ? 'usagebar-fill usagebar-pace-deficit' : `usagebar-fill usagebar-bg-${shown.severity}`;
             });
         };
-        place(BAR_WIDTH);
         bar.connect('notify::allocation', () => {
-            const width = bar.allocation.get_width();
-            if (width > 0)
-                place(width);
+            const allocated = bar.allocation.get_width();
+            if (allocated <= 0 || !shown)
+                return;
+            width = allocated;
+            place();
         });
-        card.add_child(bar);
 
-        // The backend summary is "<verdict> | Expected N% used | <eta>"
-        // (older builds use " · " and omit the middle). The verdict goes on the
-        // left; the ETA joins it only when it runs out before reset ("Lasts
-        // until reset" is the normal case and is left out).
-        let paceText = '';
-        if (pace?.summary) {
-            const parts = pace.summary.replace(/^Pace:\s*/, '').split(/\s+[|·]\s+/);
-            paceText = parts[0];
-            const eta = parts.length > 1 ? parts[parts.length - 1] : '';
-            if (/^runs out/i.test(eta))
-                paceText += ` · ${eta.charAt(0).toLowerCase()}${eta.slice(1)}`;
+        const actors = [labels, bar];
+        let paceLabel = null;
+        let resetLabel = null;
+        if (structure.foot) {
+            const foot = new St.BoxLayout({x_expand: true, style_class: 'usagebar-window-foot'});
+            paceLabel = new St.Label();
+            foot.add_child(paceLabel);
+            foot.add_child(new St.Widget({x_expand: true}));
+            if (structure.reset) {
+                resetLabel = new St.Label({style_class: 'usagebar-dim', x_align: Clutter.ActorAlign.END});
+                foot.add_child(resetLabel);
+            }
+            actors.push(foot);
         }
+        const update = text => {
+            shown = text;
+            percentLabel.text = text.percent;
+            place();
+            if (paceLabel) {
+                paceLabel.text = text.pace;
+                paceLabel.style_class = text.deficit ? 'usagebar-dim usagebar-pace-deficit-text' : 'usagebar-dim';
+            }
+            if (resetLabel)
+                resetLabel.text = text.reset;
+        };
+        return {actors, update};
+    }
 
-        const reset = resetText(w, resetOptions());
-        if (!paceText && !reset)
-            return;
-        const foot = new St.BoxLayout({x_expand: true, style_class: 'usagebar-window-foot'});
-        foot.add_child(new St.Label({
-            text: paceText,
-            style_class: split?.deficit && !stale ? 'usagebar-dim usagebar-pace-deficit-text' : 'usagebar-dim',
-        }));
-        foot.add_child(new St.Widget({x_expand: true}));
-        if (reset) {
-            foot.add_child(new St.Label({
-                text: reset,
-                style_class: 'usagebar-dim',
-                x_align: Clutter.ActorAlign.END,
-            }));
-        }
-        card.add_child(foot);
+    _buildWindowRows({windows}) {
+        const rows = windows.map(row => this._buildWindowRow(row));
+        return {
+            actors: rows.flatMap(row => row.actors),
+            update: text => text.windows.forEach((row, index) => rows[index].update(row)),
+        };
     }
 
     // Publish every model seen in cost and sync data so the prefs window can
@@ -4714,7 +4809,7 @@ export default class UsageBarExtension extends Extension {
             hintLabel.clutter_text.line_wrap = true;
             hintLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
             hintRow.add_child(hintLabel);
-            hintRow.add_child(this._buildFeedSetupButton(() => dialog.close()));
+            hintRow.add_child(this._buildFeedSetupButton({onBeforeOpen: () => dialog.close()}));
             body.add_child(hintRow);
         }
 
@@ -4781,14 +4876,14 @@ export default class UsageBarExtension extends Extension {
         return suggestFeed(row, state, health) ? feedHint(health) : null;
     }
 
-    _buildFeedSetupButton(onBeforeOpen = null) {
+    _buildFeedSetupButton({account = '', onBeforeOpen = null} = {}) {
         const button = new St.Button({
             label: 'Set up…',
             style_class: 'usagebar-issue-btn usagebar-issue-btn-primary',
             can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        button.connect('clicked', () => {
+        asControl(`feed-setup:${account}`, button).connect('clicked', () => {
             onBeforeOpen?.();
             this._feedHealthCache = null;
             this._openPrefsPage('claude-feed');
@@ -4796,70 +4891,65 @@ export default class UsageBarExtension extends Extension {
         return button;
     }
 
-    // Provider error banner: the warning text, then a row of small action
-    // buttons (Retry today; more actions slot into the same actions box).
-    _addErrorBanner(card, row) {
-        const issue = describeIssue(row, this._displayName(row.provider));
-        const urgent = issue.group === 'action';
-        const box = new St.BoxLayout({
-            vertical: true,
-            style_class: urgent
-                ? 'usagebar-issues-banner usagebar-issues-banner-urgent usagebar-provider-issue'
-                : 'usagebar-issues-banner usagebar-provider-issue',
-            x_expand: true,
-        });
+    // Provider error banner: the warning, Details and the action that may fix
+    // it, then what happened. `account` tells the controls of one account's
+    // block from another's.
+    _buildErrorBanner(structure, provider, account) {
+        const box = new St.BoxLayout({vertical: true, x_expand: true});
         const head = new St.BoxLayout({style_class: 'usagebar-provider-issue-head', x_expand: true});
-        head.add_child(roundDot({size: 7, styleClass: `usagebar-issue-dot usagebar-issue-${issue.tone}`}));
-        head.add_child(new St.Label({
-            text: issue.label,
-            style_class: `usagebar-provider-issue-label usagebar-issue-text-${issue.tone}`,
-            x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
-        }));
-        const details = new St.Button({
+        const dot = roundDot({size: 7, styleClass: 'usagebar-issue-dot'});
+        head.add_child(dot);
+        const label = new St.Label({x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        head.add_child(label);
+        const details = asControl(`details:${account}`, new St.Button({
             label: 'Details',
             style_class: 'usagebar-issue-btn',
             can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
-        });
+        }));
         details.connect('clicked', () => this._showIssues());
         head.add_child(details);
-        head.add_child(this._buildLoginButton(row) ?? this._buildRetryButton());
+        head.add_child(structure.action === 'signIn'
+            ? asControl(`sign-in:${account}`, this._buildLoginButton(provider, structure.argv))
+            : asControl(`retry:${account}`, this._buildRetryButton(structure.retrying)));
         box.add_child(head);
 
-        const summary = new St.Label({
-            text: issue.summary,
-            style_class: 'usagebar-provider-issue-summary',
-            x_expand: true,
-        });
-        summary.clutter_text.line_wrap = true;
-        summary.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        const wrapped = styleClass => {
+            const wrap = new St.Label({style_class: styleClass, x_expand: true});
+            wrap.clutter_text.line_wrap = true;
+            wrap.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+            return wrap;
+        };
+        const summary = wrapped('usagebar-provider-issue-summary');
         box.add_child(summary);
 
-        const hint = this._claudeFeedSuggestion(row, issue.state);
-        if (hint) {
+        let hintLabel = null;
+        if (structure.hint) {
             const hintRow = new St.BoxLayout({style_class: 'usagebar-feed-hint', x_expand: true});
-            const hintLabel = new St.Label({
-                text: hint,
-                style_class: 'usagebar-dim usagebar-feed-hint-text',
-                x_expand: true,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            hintLabel.clutter_text.line_wrap = true;
-            hintLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+            hintLabel = wrapped('usagebar-dim usagebar-feed-hint-text');
+            hintLabel.y_align = Clutter.ActorAlign.CENTER;
             hintRow.add_child(hintLabel);
-            hintRow.add_child(this._buildFeedSetupButton());
+            hintRow.add_child(this._buildFeedSetupButton({account}));
             box.add_child(hintRow);
         }
-        card.add_child(box);
+        const update = text => {
+            box.style_class = text.urgent
+                ? 'usagebar-issues-banner usagebar-issues-banner-urgent usagebar-provider-issue'
+                : 'usagebar-issues-banner usagebar-provider-issue';
+            dot.style_class = `usagebar-round-dot usagebar-issue-dot usagebar-issue-${text.tone}`;
+            label.text = text.label;
+            label.style_class = `usagebar-provider-issue-label usagebar-issue-text-${text.tone}`;
+            summary.text = text.summary;
+            if (hintLabel)
+                hintLabel.text = text.hint;
+        };
+        return {actors: [box], update};
     }
 
     // Retry re-runs the header refresh (a usage fetch). Serve has no
     // per-provider forced refresh, so this refreshes every provider. The busy
-    // flag lives in the monitor, so re-rendered cards keep the busy state, and
-    // a fetch already out answers the retry.
-    _buildRetryButton() {
-        const {retrying} = this._usage.state;
+    // flag lives in the monitor, and a fetch already out answers the retry.
+    _buildRetryButton(retrying) {
         const button = new St.Button({
             label: retrying ? 'Retrying…' : 'Retry',
             style_class: 'usagebar-issue-btn',
@@ -4870,19 +4960,14 @@ export default class UsageBarExtension extends Extension {
         button.connect('clicked', () => {
             if (this._usage.state.retrying)
                 return;
-            button.label = 'Retrying…';
-            button.reactive = false;
             this._usage.retry();
+            this._requestRender();
         });
         return button;
     }
 
-    // "Log in" for auth-failure banners; null when the error is not an auth
-    // problem or the provider has no login command (see authlogin.js).
-    _buildLoginButton(row) {
-        const argv = loginActionFor(row);
-        if (!argv)
-            return null;
+    // For an auth failure of a provider with a login command (authlogin.js).
+    _buildLoginButton(provider, argv) {
         const button = new St.Button({
             label: 'Sign in',
             style_class: 'usagebar-issue-btn usagebar-issue-btn-primary',
@@ -4890,7 +4975,7 @@ export default class UsageBarExtension extends Extension {
             reactive: true,
             x_align: Clutter.ActorAlign.START,
         });
-        button.connect('clicked', () => this._launchLogin(row.provider, argv));
+        button.connect('clicked', () => this._launchLogin(provider, argv));
         return button;
     }
 
@@ -4914,72 +4999,47 @@ export default class UsageBarExtension extends Extension {
         }
     }
 
-    // flat: no card background; thin separator lines between sections
-    // (usage | credits/cost | links) — used on the per-provider tabs.
-    _buildCard(row, {showCost = true, flat = false, showBackButton = false} = {}) {
-        const card = new St.BoxLayout({
-            vertical: true,
-            style_class: flat ? 'usagebar-card-flat' : 'usagebar-card',
-            x_expand: true,
-        });
-        const addSeparator = () => card.add_child(new St.Widget({
-            style_class: 'usagebar-separator',
-            height: 1,
-            x_expand: true,
+    // The card's head: back, brand icon, name and badges on the left, the
+    // worst window's percent on the right.
+    _buildHead(structure) {
+        const actors = [];
+        const labels = {};
+        const addLabel = (name, styleClass) => {
+            labels[name] = new St.Label({style_class: styleClass, y_align: Clutter.ActorAlign.CENTER});
+            actors.push(labels[name]);
+        };
+        const back = asControl('back', new St.Button({
+            style_class: 'usagebar-btn usagebar-back-btn',
+            can_focus: true,
+            reactive: true,
+            y_align: Clutter.ActorAlign.CENTER,
         }));
-        const worst = worstPercent(row);
-        const grey = row.stale || (row.error && worst === null);
+        back.add_child(new St.Icon({
+            icon_name: 'go-previous-symbolic',
+            icon_size: 14,
+            style_class: 'usagebar-btn-icon',
+        }));
+        back.connect('clicked', () => {
+            this._selectedProvider = null;
+            this._render();
+        });
+        actors.push(back);
 
-        // Head: [back button] + [brand icon] + name + badges left, worst% right.
-        const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-detail-head'});
-        if (showBackButton) {
-            const backBtn = new St.Button({
-                style_class: 'usagebar-btn usagebar-back-btn',
-                can_focus: true,
-                reactive: true,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            backBtn.add_child(new St.Icon({
-                icon_name: 'go-previous-symbolic',
-                icon_size: 14,
-                style_class: 'usagebar-btn-icon',
-            }));
-            backBtn.connect('clicked', () => {
-                this._selectedProvider = null;
-                this._render();
-            });
-            head.add_child(backBtn);
-        }
-
-        const icon = this._providerIcon(row.provider, 20);
+        const icon = this._providerIcon(structure.provider, 20);
         if (icon) {
-            head.add_child(new St.Bin({
+            actors.push(new St.Bin({
                 style_class: 'usagebar-compact-icon-wrap',
                 y_align: Clutter.ActorAlign.CENTER,
                 child: icon,
             }));
         }
-
-        head.add_child(new St.Label({
-            text: this._displayName(row.provider),
-            style_class: 'usagebar-card-title',
-            y_align: Clutter.ActorAlign.CENTER,
-        }));
-        // With several Provider Accounts each account panel names its own
-        // plan; one up here would read as the provider's, so leave it out.
-        const plan = this._accountCards?.get(row.provider)?.multi ? null : this._planLabel(row);
-        if (plan) {
-            head.add_child(new St.Label({
-                text: plan,
-                style_class: 'usagebar-badge',
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-        }
-        // Status page state only on the detail tabs: All stays compact.
-        const statusDot = showCost ? this._buildStatusDot(row.provider) : null;
-        if (statusDot)
-            head.add_child(statusDot);
-        if (row.stale) {
+        addLabel('name', 'usagebar-card-title');
+        if (structure.plan)
+            addLabel('plan', 'usagebar-badge');
+        const status = structure.status ? this._buildStatusDot() : null;
+        if (status)
+            actors.push(status.bin);
+        if (structure.stale) {
             const stale = new St.BoxLayout({style_class: 'usagebar-status', y_align: Clutter.ActorAlign.CENTER});
             stale.add_child(this._statusDot('stale'));
             stale.add_child(new St.Label({
@@ -4987,58 +5047,49 @@ export default class UsageBarExtension extends Extension {
                 style_class: 'usagebar-dim',
                 y_align: Clutter.ActorAlign.CENTER,
             }));
-            head.add_child(stale);
+            actors.push(stale);
         }
-        // The opt-in feed is labelled with the record it read (statusLine, T3 Code, Orca).
-        if (isStatusLineSource(row)) {
-            head.add_child(new St.Label({
-                text: feedBadge(row),
-                style_class: 'usagebar-badge',
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-        }
-        head.add_child(new St.Widget({x_expand: true}));
-        // Several Provider Accounts: the head's plan badge and % are the
-        // account the provider's tools use (the card's row); say which.
-        const accountCard = this._accountCards?.get(row.provider);
-        const headAccount = accountCard?.multi
-            ? accountCard.accounts.find(account => account.row === row || (account.id && account.id === row.accountId))
-            : null;
-        if (headAccount?.label && worst !== null) {
-            head.add_child(new St.Label({
-                text: headAccount.label,
-                style_class: 'usagebar-dim usagebar-account-headlabel',
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-        }
-        if (worst !== null) {
-            head.add_child(new St.Label({
-                text: `${Math.round(worst)}%`,
-                style_class: `usagebar-worst usagebar-fg-${severity(worst, grey, THRESHOLDS)}`,
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-        }
-        // A provider's only key account has no block of its own: its rename
-        // and remove sit up here.
-        const sole = flat ? this._soleAccount(row) : null;
-        if (sole)
-            this._addAccountActionButtons(head, row.provider, sole);
-        card.add_child(head);
-        // Likewise a lone claude-swap slot's Re-authenticate.
-        const soleSlot = flat && !accountCard?.multi ? soleSwitchAccount(row) : null;
-        if (soleSlot)
-            this._addAccountSwitch(head, card, row.provider, soleSlot);
-        const incident = showCost ? this._buildIncidentBanner(row) : null;
-        if (incident)
-            card.add_child(incident);
+        if (structure.badge)
+            addLabel('badge', 'usagebar-badge');
+        actors.push(new St.Widget({x_expand: true}));
+        if (structure.account)
+            addLabel('account', 'usagebar-dim usagebar-account-headlabel');
+        if (structure.percent)
+            addLabel('percent', 'usagebar-worst');
 
-        // One block per Provider Account, with its own windows, resets,
-        // freshness and error. Otherwise the provider's one row.
+        const update = text => {
+            for (const [name, label] of Object.entries(labels))
+                label.text = text[name];
+            if (labels.percent)
+                labels.percent.style_class = `usagebar-worst usagebar-fg-${text.severity}`;
+            status?.update(text.status);
+        };
+        return {actors, update};
+    }
+
+    // On a single-account card the only account has no block of its own: a key
+    // account's rename and remove, or a lone claude-swap slot's
+    // Re-authenticate, sit at the end of the head.
+    _fillAccountActions(card, row) {
+        const {provider} = row;
+        const sole = this._soleAccount(row);
+        const slotAccount = this._accountCards?.get(provider)?.multi ? null : soleSwitchAccount(row);
+        const {button = null, lines = []} = slotAccount ? this._buildAccountSwitch(provider, slotAccount) : {};
+        this._fillSlot(card, 'headActions', {actors: [
+            ...sole ? this._buildAccountActionButtons(provider, sole) : [],
+            ...button ? [button] : [],
+        ]});
+        this._fillSlot(card, 'switchLines', {actors: lines});
+    }
+
+    // The rest of the detail: a block per Provider Account when there are
+    // several, then credits and Spend.
+    _buildDetailRest(row) {
+        const actors = [];
+        const accountCard = this._accountCards?.get(row.provider);
         if (accountCard?.multi) {
             for (const account of accountCard.accounts)
-                this._addAccountBlock(card, account, {provider: row.provider, actions: flat});
-        } else {
-            this._addRowQuota(card, row);
+                actors.push(this._buildAccountBlock(account, row.provider));
         }
         // Add account… lives in Settings → Providers (_publishAccountAdders).
 
@@ -5046,12 +5097,11 @@ export default class UsageBarExtension extends Extension {
         // paired) merges the other Machines' synced days into this
         // Machine's; another Machine is its synced days alone, never this
         // Machine's report.
-        const {report, kpis, note: spendNote} = showCost
-            ? this._spend.provider(row.provider) : {report: null, kpis: null, note: null};
+        const {report, kpis, note: spendNote} = this._spend.provider(row.provider);
 
         // Limit Reset Credits header (codex): count right-aligned, nearest
-        // expiry below — matches the macOS card. Full card only, like cost.
-        const credits = showCost && DISPLAY.showExtras ? creditsInfo(row) : null;
+        // expiry below — matches the macOS card.
+        const credits = DISPLAY.showExtras ? creditsInfo(row) : null;
         const brand = PROVIDER_META[row.provider]?.color;
         const trend = withoutHiddenModels(chartPoints(report, localDateKey()), row.provider, DISPLAY.hiddenModels);
         const colors = trend ? this._modelColors(row.provider, trend) : new Map();
@@ -5061,21 +5111,21 @@ export default class UsageBarExtension extends Extension {
             else
                 this._hideModelTable();
         }) : null;
-        if (flat && (credits || kpis || legend))
-            addSeparator();
+        if (credits || kpis || legend)
+            actors.push(new St.Widget({style_class: 'usagebar-separator', height: 1, x_expand: true}));
         if (credits) {
             const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-credits'});
             head.add_child(new St.Label({text: 'Limit Reset Credits', style_class: 'usagebar-window-label'}));
             head.add_child(new St.Widget({x_expand: true}));
             head.add_child(new St.Label({text: credits.text, style_class: 'usagebar-credits-count'}));
-            card.add_child(head);
+            actors.push(head);
             if (credits.expiryLine)
-                card.add_child(new St.Label({text: credits.expiryLine, style_class: 'usagebar-dim'}));
+                actors.push(new St.Label({text: credits.expiryLine, style_class: 'usagebar-dim'}));
         }
 
         // Generic credits balance (row.credits.remaining — Cursor on-demand
         // budget and the like), distinct from codex's reset credits above.
-        const balance = showCost && DISPLAY.showExtras ? row.credits?.remaining : null;
+        const balance = DISPLAY.showExtras ? row.credits?.remaining : null;
         if (balance !== null && balance !== undefined) {
             const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-credits'});
             head.add_child(new St.Label({text: 'Credits', style_class: 'usagebar-window-label'}));
@@ -5084,7 +5134,7 @@ export default class UsageBarExtension extends Extension {
                 text: fmtUSD(balance) ?? String(balance),
                 style_class: 'usagebar-credits-count',
             }));
-            card.add_child(head);
+            actors.push(head);
         }
 
         if (kpis) {
@@ -5101,7 +5151,7 @@ export default class UsageBarExtension extends Extension {
                     cell.add_child(new St.Label({text: kpi.value, style_class: 'usagebar-kpi-value'}));
                     kpiRow.add_child(cell);
                 });
-                card.add_child(kpiRow);
+                actors.push(kpiRow);
             }
         }
         if (spendNote) {
@@ -5110,56 +5160,30 @@ export default class UsageBarExtension extends Extension {
                 style_class: 'usagebar-dim usagebar-hint',
             });
             note.clutter_text.line_wrap = true;
-            card.add_child(note);
+            actors.push(note);
         }
         if (trend)
-            card.add_child(this._buildTrendChart(trend, brand, colors));
+            actors.push(this._buildTrendChart(trend, brand, colors));
 
         if (legend)
-            card.add_child(legend);
+            actors.push(legend);
         if (report && COST_HINTS[row.provider]) {
             const hintLabel = new St.Label({
                 text: COST_HINTS[row.provider],
                 style_class: 'usagebar-dim usagebar-hint',
             });
             hintLabel.clutter_text.line_wrap = true;
-            card.add_child(hintLabel);
+            actors.push(hintLabel);
         }
 
         // The dashboard and status links are menu rows (Indicator.setLinks).
-        return card;
-    }
-
-    // A row's error banner, Quota windows and extra named limits.
-    _addRowQuota(card, row) {
-        if (row.error)
-            this._addErrorBanner(card, row);
-
-        for (const {w, slot} of windowsOf(row)) {
-            if (DISPLAY.hiddenWindows.has(barKey(row.provider, {slot})))
-                continue;
-            this._addWindowRow(card, windowLabel(w.windowMinutes, slot), w,
-                row.stale, paceOf(row, slot));
-        }
-
-        // Extra named limits (per-model bars like Fable, Daily Routines, Codex Spark, Antigravity models) —
-        // rendered like the standard windows, as in the macOS card. The
-        // show-credits-extras setting hides optional extras, but
-        // provider-core extra quotas (like Antigravity, Codex Spark 5h, Claude Fable) are always shown.
-        const showExtras = DISPLAY.showExtras || row.provider === 'antigravity' || row.provider === 'codex' || row.provider === 'claude';
-        if (showExtras) {
-            for (const x of extraWindowsOf(row)) {
-                if (DISPLAY.hiddenWindows.has(barKey(row.provider, {extra: x})))
-                    continue;
-                this._addWindowRow(card, x.title ?? x.id, x.window, row.stale, null);
-            }
-        }
+        return actors;
     }
 
     // One Provider Account on a multi-account card: label, active marker and
-    // "updated X ago", then that account's own Quota or error. In the
-    // provider's own view, key accounts also get rename and remove.
-    _addAccountBlock(card, account, {provider = null, actions = false} = {}) {
+    // "updated X ago", then that account's own Quota or error. Key accounts
+    // also get rename and remove.
+    _buildAccountBlock(account, provider) {
         // Each account sits in its own framed panel so two accounts' windows
         // never read as one list; the active one carries the accent frame.
         const block = new St.BoxLayout({
@@ -5169,7 +5193,6 @@ export default class UsageBarExtension extends Extension {
                 ? 'usagebar-account-block usagebar-account-block-active'
                 : 'usagebar-account-block',
         });
-        card.add_child(block);
         const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-account-head'});
         head.add_child(new St.Label({
             text: account.label ?? ordinalLabel(account.ordinal ?? 1),
@@ -5213,23 +5236,29 @@ export default class UsageBarExtension extends Extension {
         }
         if (statusBox.get_n_children())
             head.add_child(statusBox);
-        if (actions && provider)
-            this._addAccountActionButtons(head, provider, account);
+        for (const button of this._buildAccountActionButtons(provider, account))
+            head.add_child(button);
+        const {button: switchButton, lines} = this._buildAccountSwitch(provider, account);
+        if (switchButton)
+            head.add_child(switchButton);
         block.add_child(head);
-        if (actions && provider)
-            this._addAccountSwitch(head, block, provider, account);
-        this._addRowQuota(block, account.row);
+        const quota = quotaSections(account.row, this._cardContext(account.row))
+            .flatMap(section => this._buildSection(section, provider, accountKey(account)).actors);
+        for (const actor of [...lines, ...quota])
+            block.add_child(actor);
+        return block;
     }
 
     // ----- Switching the active Claude account (accountswitch.js) -----
 
-    // An account's Switch or Re-authenticate button at the end of `head`,
-    // and its progress and error as the next lines of `parent`.
-    _addAccountSwitch(head, parent, provider, account) {
+    // An account's Switch or Re-authenticate button (null for none), and its
+    // progress and error as lines to show under the account's head.
+    _buildAccountSwitch(provider, account) {
         const view = rowSwitchView(account, {...this._switchViewOptions(), provider});
+        let button = null;
         if (view.button) {
             const name = account.label ?? 'this account';
-            const button = new St.Button({
+            button = asControl(`switch:${accountKey(account)}`, new St.Button({
                 label: view.reauthenticate ? 'Re-authenticate' : 'Switch',
                 style_class: 'usagebar-issue-btn usagebar-account-switch',
                 can_focus: view.enabled,
@@ -5238,15 +5267,15 @@ export default class UsageBarExtension extends Extension {
                     ? `Re-authenticate ${name} in Claude Code`
                     : `Switch Claude Code to ${name}`,
                 y_align: Clutter.ActorAlign.CENTER,
-            });
+            }));
             if (!view.enabled)
                 button.add_style_pseudo_class('insensitive');
             button.connect('clicked', () =>
                 this._switchAccount(provider, account, {reauthenticate: view.reauthenticate}));
-            head.add_child(button);
         }
+        const lines = [];
         if (view.progress) {
-            parent.add_child(new St.Label({
+            lines.push(new St.Label({
                 text: view.progress,
                 style_class: 'usagebar-dim usagebar-account-switch-progress',
             }));
@@ -5255,8 +5284,9 @@ export default class UsageBarExtension extends Extension {
             const error = new St.Label({text: view.error, style_class: 'usagebar-account-switch-error'});
             error.clutter_text.line_wrap = true;
             error.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-            parent.add_child(error);
+            lines.push(error);
         }
+        return {button, lines};
     }
 
     _switchViewOptions() {
@@ -5414,17 +5444,19 @@ export default class UsageBarExtension extends Extension {
     }
 
     // Rename and remove for one key account, where serve allows them.
-    _addAccountActionButtons(head, provider, account) {
+    _buildAccountActionButtons(provider, account) {
         const allowed = rowActions(account,
             {provider, kinds: this._usage.state.accountKinds, capabilities: this._accountCapabilities()});
+        const buttons = [];
         if (allowed.rename) {
-            head.add_child(this._accountIconButton('document-edit-symbolic', 'Rename',
-                () => this._showRenameAccountDialog(provider, account)));
+            buttons.push(asControl(`rename:${accountKey(account)}`, this._accountIconButton('document-edit-symbolic',
+                'Rename', () => this._showRenameAccountDialog(provider, account))));
         }
         if (allowed.remove) {
-            head.add_child(this._accountIconButton('user-trash-symbolic', 'Remove',
-                () => this._showRemoveAccountDialog(provider, account)));
+            buttons.push(asControl(`remove:${accountKey(account)}`, this._accountIconButton('user-trash-symbolic',
+                'Remove', () => this._showRemoveAccountDialog(provider, account))));
         }
+        return buttons;
     }
 
     _accountIconButton(iconName, accessibleName, onClick) {

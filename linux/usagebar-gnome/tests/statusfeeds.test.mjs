@@ -6,6 +6,7 @@ import {
     incidentIoScopeIds,
     statuspageIntervals,
     StatusPages,
+    statusSummary,
 } from '../usagebar@felipearosr.github.io/statusfeeds.js';
 
 const NOW = Date.parse('2026-11-10T12:00:00Z');
@@ -220,4 +221,35 @@ test('nothing is sent or fired after close', () => {
     h.pages.fetch(STATUSPAGE, 'Everything', h.cb);
     assert.equal(h.sent.length, 1);
     assert.deepEqual(h.results, []);
+});
+
+const interval = (name, rank, daysAgo, ongoing = false) =>
+    ({name, rank, start: NOW - (daysAgo + 1) * 86400000, end: NOW - daysAgo * 86400000, ongoing});
+
+test('status summary: the worst ongoing incident gives the state and the name', () => {
+    const summary = statusSummary([
+        interval('Slow logins', 1, 0, true),
+        interval('API down', 3, 0, true),
+        interval('Partial outage', 2, 0, true),
+    ], NOW);
+    assert.deepEqual(summary, {now: {text: 'Critical incident', sev: 'crit'}, incident: 'API down', count: 3});
+    const stateOf = rank => statusSummary([interval('One', rank, 0, true)], NOW).now;
+    assert.deepEqual(stateOf(1), {text: 'Minor incident', sev: 'warn'});
+    assert.deepEqual(stateOf(2), {text: 'Major incident', sev: 'crit'});
+});
+
+test('status summary: counts the distinct names inside the 45 days', () => {
+    const intervals = [
+        interval('API errors', 1, 1), interval('API errors', 2, 3),
+        interval('On the edge', 1, 45), interval('Too old', 3, 46),
+    ];
+    assert.equal(statusSummary(intervals, NOW).count, 2);
+    assert.equal(statusSummary(intervals, NOW, 2).count, 1);
+});
+
+test('status summary: operational when nothing is ongoing', () => {
+    const operational = {text: 'Operational', sev: 'ok'};
+    assert.deepEqual(statusSummary([interval('API errors', 3, 1)], NOW),
+        {now: operational, incident: null, count: 1});
+    assert.deepEqual(statusSummary(undefined, NOW), {now: operational, incident: null, count: 0});
 });
