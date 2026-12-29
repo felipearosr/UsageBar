@@ -129,7 +129,7 @@ function windowText(w, stale, {strings, thresholds, display}) {
     const used = known ? Math.max(0, Math.min(100, Math.round(w.usedPercent))) : 0;
     return {
         percent: known ? `${display.barsShowUsed ? used : 100 - used}%` : strings.unavailable,
-        // The bar always fills with usage, even when the text says what is left.
+        // The bar always fills with the used percent, even when the text says what is left.
         bar: used > 0 ? Math.max(2, Math.round(COMPACT_TRACK_WIDTH * used / 100)) : 0,
         severity: severity(used, stale || !known, thresholds),
     };
@@ -152,9 +152,10 @@ function compactLines(row, card, panelMetrics) {
     });
 }
 
-// One line's {structure, text}. Null for a one-account row without windows:
-// its subtitle already says what's wrong. An account's line says it itself,
-// and ends with its own reset, since accounts reset at different times.
+// One line's {structure, text}. Null for a row without windows whose card has
+// one Provider Account: its subtitle already says what's wrong. On a card with
+// several, each line says it itself and ends with its own reset, since they
+// reset at different times.
 function lineView({row, dot}, context, resetOptions) {
     const {windows, hidden} = lineWindows(row, context.display);
     if (!windows.length && !dot)

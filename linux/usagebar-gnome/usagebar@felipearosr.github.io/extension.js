@@ -6049,6 +6049,7 @@ export default class UsageBarExtension extends Extension {
         return planLabel(row, this._displayName(row.provider), PROVIDER_META[row.provider]?.planLabels);
     }
 
+    // A row built on its own; the UI smoke calls it.
     _buildCompactRow(row) {
         return this._buildCompactRowView(this._compactView(row));
     }

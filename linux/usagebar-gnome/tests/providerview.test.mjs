@@ -268,7 +268,7 @@ test('compact row: an extra without a known percent', () => {
     assert.equal(firstWindow(row, {strings: stringsFor('es')}).percent, 'no disponible');
 });
 
-test('compact row: the bar follows usage whichever way the text counts', () => {
+test('compact row: the bar follows the used percent whichever way the text counts', () => {
     const row = rowOf('cursor', [quota(25, 300)]);
     const left = firstWindow(row);
     const used = firstWindow(row, {display: {barsShowUsed: true}});
