@@ -5,6 +5,9 @@
 
 import {InFlight} from './inflight.js';
 
+// How many days back the status dot's tooltip counts incidents.
+export const STATUS_DAYS = 45;
+
 // Both feeds normalize to impact intervals {rank, name, start, end,
 // ongoing}: rank 1 → yellow, 2/3 → red (matching the usage-bar palette),
 // plus `covered` — the feed is a bounded page, so when it looks truncated,
@@ -134,6 +137,36 @@ export function incidentIoIntervals(incidents, componentIds, now = Date.now()) {
     return {
         intervals,
         covered: feedCoverage(incidents, inc => Date.parse(inc.published_at)),
+    };
+}
+
+// The current state, from still-open impact intervals.
+function currentStatus(intervals) {
+    let worst = 0;
+    for (const iv of intervals ?? []) {
+        if (iv.ongoing)
+            worst = Math.max(worst, iv.rank);
+    }
+    return [
+        {text: 'Operational', sev: 'ok'},
+        {text: 'Minor incident', sev: 'warn'},
+        {text: 'Major incident', sev: 'crit'},
+        {text: 'Critical incident', sev: 'crit'},
+    ][worst];
+}
+
+// What a provider card says about its status page: the current state
+// (from still-open impact intervals), the worst ongoing incident's name, and
+// how many distinct incidents touched the last `days` days.
+export function statusSummary(intervals, now, days = STATUS_DAYS) {
+    const since = now - days * 86400000;
+    const recent = (intervals ?? []).filter(iv => iv.end >= since);
+    const ongoing = (intervals ?? []).filter(iv => iv.ongoing)
+        .sort((a, b) => b.rank - a.rank);
+    return {
+        now: currentStatus(intervals),
+        incident: ongoing[0]?.name ?? null,
+        count: new Set(recent.map(iv => iv.name)).size,
     };
 }
 

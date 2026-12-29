@@ -4,10 +4,15 @@ import assert from 'node:assert/strict';
 import {buildCards} from '../usagebar@felipearosr.github.io/accounts.js';
 import {colorHex, readMetrics} from '../usagebar@felipearosr.github.io/panelmetrics.js';
 import {
+    cardChanges,
     COMPACT_TRACK_WIDTH,
     compactRowView,
+    detailCreditsKey,
     detailPayloadKey,
+    providerCardView,
+    quotaSections,
     sameStructure,
+    statusPageUrl,
 } from '../usagebar@felipearosr.github.io/providerview.js';
 import {stringsFor} from '../usagebar@felipearosr.github.io/quotatext.js';
 
@@ -391,4 +396,359 @@ test('compact row: a new window, subtitle or account changes the structure', () 
     };
     assert.equal(sameStructure(base, accounts(2)), false);
     assert.equal(sameStructure(accounts(2), accounts(3)), false);
+});
+
+// ---------- the provider detail ----------
+
+const cardContext = ({display = {}, ...context} = {}) => ({
+    now: NOW,
+    strings: stringsFor('en'),
+    names: {},
+    thresholds: {warn: 60, crit: 85},
+    accountCard: undefined,
+    status: null,
+    feedHealth: null,
+    retrying: false,
+    ...context,
+    display: {
+        absoluteResets: false,
+        barsShowUsed: false,
+        showExtras: true,
+        hiddenWindows: new Set(),
+        ...display,
+    },
+});
+
+function cardViewOf(row, context) {
+    const view = providerCardView(row, cardContext(context));
+    // Plain data, always the same sections, each with both halves or neither.
+    assert.deepEqual(JSON.parse(JSON.stringify(view)), view);
+    assert.deepEqual(view.sections.map(({id}) => id), ['head', 'status', 'error', 'windows']);
+    for (const {structure, text} of view.sections)
+        assert.equal(structure === null, text === null);
+    return view;
+}
+
+const sectionOf = (id, row, context) => cardViewOf(row, context).sections.find(section => section.id === id);
+const EMPTY = id => ({id, structure: null, text: null});
+const incident = (name, rank, ongoing = true) =>
+    ({name, rank, start: NOW - 7200000, end: ongoing ? NOW : NOW - 3600000, ongoing});
+const windowLabelsOf = (row, display) =>
+    (sectionOf('windows', row, {display}).structure?.windows ?? []).map(({label}) => label);
+// The {structure, text} of the only window of a row with this percent and pace.
+function pacedWindow(usedPercent, primaryPace, {stale = false, resetHours = null, ...context} = {}) {
+    const row = rowOf('claude', [quota(usedPercent, 300, resetHours === null ? null : resetHours * 3600)], [],
+        {pace: {primary: primaryPace}, stale});
+    const {structure, text} = sectionOf('windows', row, context);
+    assert.equal(structure.windows.length, 1);
+    assert.equal(text.windows.length, 1);
+    return {structure: structure.windows[0], text: text.windows[0]};
+}
+
+test('detail head: everything a plain row says', () => {
+    const row = rowOf('claude', [quota(25, 300), quota(69.6, 10080)], [], {planDisplayName: 'Max 5x'});
+    assert.deepEqual(sectionOf('head', row), {
+        id: 'head',
+        structure: {
+            provider: 'claude', plan: true, status: false, stale: false, badge: false, account: false, percent: true,
+        },
+        text: {name: 'Claude', plan: 'Max 5x', status: null, badge: '', account: '', percent: '70%', severity: 'warn'},
+    });
+});
+
+test('detail head: the feed badge names the record it read', () => {
+    const badgeOf = source => {
+        const {structure, text} = sectionOf('head', {...claudeRow(), source});
+        return [structure.badge, text.badge];
+    };
+    assert.deepEqual(badgeOf('statusline'), [true, 'statusLine']);
+    assert.deepEqual(badgeOf('t3code-stale'), [true, 'T3 Code']);
+    assert.deepEqual(badgeOf('oauth'), [false, '']);
+});
+
+test('detail: a stale row is stale in the head and the windows', () => {
+    const view = cardViewOf(rowOf('claude', [quota(99, 300)], [extra('fable', 'Fable', 99)], {stale: true}));
+    const [head, , , windows] = view.sections;
+    assert.equal(head.structure.stale, true);
+    assert.equal(head.text.severity, 'stale');
+    assert.deepEqual(windows.text.windows.map(w => w.severity), ['stale', 'stale']);
+});
+
+test('detail head: the status dot says the state and counts the incidents', () => {
+    const statusOf = (status, context) => {
+        const {structure, text} = sectionOf('head', claudeRow(), {status, ...context});
+        assert.equal(structure.status, !!text.status);
+        return text.status;
+    };
+    assert.deepEqual(statusOf({intervals: [incident('A', 1, false), incident('B', 2, false)], scope: 'Everything'}),
+        {text: 'Claude · Operational · 2 incidents in 45 days', severity: 'ok'});
+    assert.deepEqual(statusOf({intervals: [incident('A', 2)], scope: 'Claude API'}),
+        {text: 'Claude API · Major incident · 1 incident in 45 days', severity: 'crit'});
+    assert.deepEqual(statusOf({intervals: []}, {names: {claude: 'My Claude'}}),
+        {text: 'My Claude · Operational · 0 incidents in 45 days', severity: 'ok'});
+    assert.equal(statusOf(undefined), null);
+});
+
+test('detail head: severity steps at the thresholds', () => {
+    const step = percent => sectionOf('head', rowOf('cursor', [quota(percent, 300)])).text.severity;
+    assert.deepEqual([60, 61, 85, 86].map(step), ['ok', 'warn', 'warn', 'crit']);
+});
+
+test('detail head: no percent without Quota', () => {
+    for (const row of [{provider: 'cursor'}, {provider: 'cursor', ...EXPIRED}]) {
+        const {structure, text} = sectionOf('head', row);
+        assert.equal(structure.percent, false);
+        assert.deepEqual([text.percent, text.severity], ['', null]);
+    }
+});
+
+test('detail: a card with several accounts names the account and leaves the rest to the blocks', () => {
+    const accountCard = cardOf([
+        rowOf('claude', [quota(25, 300)], [], {accountLabel: 'Work', planDisplayName: 'Max 5x', ...THROTTLED}),
+        rowOf('claude', [quota(50, 300)], [], {accountLabel: 'Personal'}),
+    ]);
+    const head = sectionOf('head', accountCard.row, {accountCard});
+    assert.deepEqual([head.structure.account, head.text.account], [true, 'Work']);
+    assert.deepEqual([head.structure.plan, head.text.plan], [false, '']);
+    // A newer row of the same account is matched by its id.
+    assert.equal(sectionOf('head', {...accountCard.row}, {accountCard}).text.account, 'Work');
+    assert.deepEqual(sectionOf('error', accountCard.row, {accountCard}), EMPTY('error'));
+    assert.deepEqual(sectionOf('windows', accountCard.row, {accountCard}), EMPTY('windows'));
+    // The blocks ask for them per row.
+    const [error, windows] = quotaSections(accountCard.row, cardContext({accountCard}));
+    assert.equal(error.text.label, 'Rate limited');
+    assert.equal(windows.text.windows[0].percent, '75% remaining');
+});
+
+test('detail head: no account label without a percent, or on a card with one account', () => {
+    const accountCard = cardOf([
+        {provider: 'claude', accountLabel: 'Work'},
+        rowOf('claude', [quota(50, 300)], [], {accountLabel: 'Personal'}),
+    ]);
+    const empty = accountCard.accounts.find(({id}) => id === 'token:1').row;
+    assert.equal(sectionOf('head', empty, {accountCard}).text.account, '');
+    const row = rowOf('claude', [quota(25, 300)], [], {accountLabel: 'Work', accountId: 'token:1'});
+    assert.equal(sectionOf('head', row).text.account, '');
+});
+
+test('detail status: a banner only during an incident', () => {
+    const bannerOf = (provider, status) => sectionOf('status', {provider}, {status});
+    assert.deepEqual(bannerOf('claude', null), EMPTY('status'));
+    assert.deepEqual(bannerOf('claude', {intervals: [incident('Over', 3, false)]}), EMPTY('status'));
+    assert.deepEqual(bannerOf('claude', {intervals: [incident('Slow logins', 1), incident('API down', 3)]}), {
+        id: 'status',
+        structure: {url: 'https://status.claude.com/'},
+        text: {label: 'Critical incident · API down', severity: 'crit'},
+    });
+    const unnamed = bannerOf('made-up', {intervals: [incident(undefined, 1)]});
+    assert.deepEqual(unnamed.structure, {url: null});
+    assert.deepEqual(unnamed.text, {label: 'Minor incident', severity: 'warn'});
+});
+
+test('the status page is the watched page, else the plain link, else null', () => {
+    assert.equal(statusPageUrl('claude'), 'https://status.claude.com/');
+    assert.equal(statusPageUrl('groq'), 'https://status.groq.com');
+    assert.equal(statusPageUrl('made-up'), null);
+});
+
+test('detail error: none without an error', () => {
+    assert.deepEqual(sectionOf('error', claudeRow()), EMPTY('error'));
+});
+
+test('detail error: an expired sign-in offers to sign in, never to retry', () => {
+    assert.deepEqual(sectionOf('error', {provider: 'claude', ...EXPIRED}, {retrying: true, feedHealth: 'off'}), {
+        id: 'error',
+        structure: {action: 'signIn', argv: ['claude', 'auth', 'login'], retrying: false, hint: false},
+        text: {
+            label: 'Sign-in expired',
+            tone: 'error',
+            urgent: true,
+            summary: 'Your Claude session expired. Sign in again to resume tracking.',
+            hint: '',
+        },
+    });
+    // Urgent too without a login command, but then the button retries.
+    const {structure, text} = sectionOf('error', {provider: 'cursor', ...EXPIRED});
+    assert.deepEqual([structure.action, structure.argv, text.urgent], ['retry', null, true]);
+});
+
+test('detail error: anything else offers a retry, which can be running', () => {
+    const row = {provider: 'cursor', ...THROTTLED};
+    const idle = sectionOf('error', row);
+    assert.deepEqual(idle.structure, {action: 'retry', argv: null, retrying: false, hint: false});
+    assert.deepEqual(idle.text, {
+        label: 'Rate limited',
+        tone: 'warn',
+        urgent: false,
+        summary: "Cursor's usage endpoint is throttling requests.",
+        hint: '',
+    });
+    const running = sectionOf('error', row, {retrying: true});
+    assert.equal(running.structure.retrying, true);
+    assert.deepEqual(running.text, idle.text);
+});
+
+test('detail error: a rate-limited Claude row points to the feed only when that helps', () => {
+    const hintOf = (provider, feedHealth) => {
+        const {structure, text} = sectionOf('error', {provider, ...THROTTLED}, {feedHealth});
+        assert.equal(structure.hint, !!text.hint);
+        return text.hint;
+    };
+    assert.match(hintOf('claude', 'off'), /^Claude throttles this endpoint/);
+    assert.match(hintOf('claude', 'old'), /no recent captures/);
+    assert.equal(hintOf('claude', 'fresh'), '');
+    assert.equal(hintOf('claude', null), '');
+    assert.equal(hintOf('cursor', 'off'), '');
+});
+
+test('detail windows: hidden windows are left out', () => {
+    const row = rowOf('cursor', [quota(10, 300), quota(20, 10080)], [extra('api', 'Requests'), extra('b', 'Balance')]);
+    assert.deepEqual(windowLabelsOf(row), ['Session (5h)', 'Weekly', 'Requests', 'Balance']);
+    assert.deepEqual(windowLabelsOf(row, {hiddenWindows: new Set(['cursor:w0', 'cursor:x:api', 'codex:w1'])}),
+        ['Weekly', 'Balance']);
+    const single = rowOf('cursor', [quota(10, 300)]);
+    assert.deepEqual(sectionOf('windows', single, {display: {hiddenWindows: new Set(['cursor:w0'])}}),
+        EMPTY('windows'));
+});
+
+test('detail windows: the extras setting spares the providers whose extras are core Quota', () => {
+    const labels = provider => windowLabelsOf(
+        rowOf(provider, [quota(10, 300)], [extra('x', 'Named')]), {showExtras: false});
+    assert.deepEqual(labels('cursor'), ['Session (5h)']);
+    for (const provider of ['codex', 'claude', 'antigravity'])
+        assert.deepEqual(labels(provider), ['Session (5h)', 'Named']);
+});
+
+test('detail windows: usage behind pace', () => {
+    const behind = {
+        summary: 'Pace: 15% in reserve | Expected 40% used | Lasts until reset',
+        stage: 'behind',
+        expectedUsedPercent: 40,
+        deltaPercent: -15,
+    };
+    assert.deepEqual(pacedWindow(25, behind, {resetHours: 3}), {
+        structure: {label: 'Session (5h)', split: true, foot: true, reset: true},
+        text: {
+            percent: '75% remaining',
+            used: 25,
+            severity: 'ok',
+            split: {at: 40, deficit: false},
+            pace: '15% in reserve',
+            deficit: false,
+            reset: 'Resets in 3h 0m',
+        },
+    });
+});
+
+test('detail windows: usage ahead of pace is in deficit and says when it runs out', () => {
+    const ahead = {...pace(40), summary: 'Pace: 10% in deficit | Expected 40% used | Runs out in 1h 5m'};
+    const {structure, text} = pacedWindow(50, ahead);
+    assert.deepEqual(structure, {label: 'Session (5h)', split: true, foot: true, reset: false});
+    assert.deepEqual(text.split, {at: 40, deficit: true});
+    assert.equal(text.pace, '10% in deficit · runs out in 1h 5m');
+    assert.equal(text.deficit, true);
+    // The older summaries' separator.
+    assert.equal(pacedWindow(50, {...ahead, summary: '10% in deficit · Runs out in 1h'}).text.pace,
+        '10% in deficit · runs out in 1h');
+    // On a stale row the line isn't red.
+    const stale = pacedWindow(50, ahead, {stale: true}).text;
+    assert.deepEqual([stale.split.deficit, stale.deficit], [true, false]);
+});
+
+test('detail windows: usage on track has a pace line but no split', () => {
+    const {structure, text} = pacedWindow(50,
+        {...pace(49), summary: 'Pace: On pace | Lasts until reset', stage: 'onTrack'});
+    assert.deepEqual([structure.split, structure.foot], [false, true]);
+    assert.deepEqual([text.split, text.pace, text.deficit], [null, 'On pace', false]);
+});
+
+test('detail windows: no foot without a pace or a reset', () => {
+    const {structure, text} = pacedWindow(50, null);
+    assert.deepEqual(structure, {label: 'Session (5h)', split: false, foot: false, reset: false});
+    assert.deepEqual([text.pace, text.reset], ['', '']);
+});
+
+test('detail windows: an extra without a known percent', () => {
+    const row = rowOf('cursor', [], [extra('a', 'Requests', null)]);
+    const windowOf = context => sectionOf('windows', row, context).text.windows[0];
+    assert.deepEqual(windowOf(), {
+        percent: 'unavailable', used: 0, severity: 'stale', split: null, pace: '', deficit: false, reset: '',
+    });
+    assert.equal(windowOf({strings: stringsFor('es')}).percent, 'no disponible');
+});
+
+test('detail windows: the text counts either way and the bar always the used percent', () => {
+    const textOf = (percent, barsShowUsed) => pacedWindow(percent, null, {display: {barsShowUsed}}).text;
+    assert.deepEqual([textOf(25.4, false).percent, textOf(25.4, true).percent], ['75% remaining', '25% used']);
+    assert.deepEqual([textOf(25.4, false).used, textOf(25.4, true).used], [25.4, 25.4]);
+    assert.deepEqual([textOf(140, true).percent, textOf(140, true).used], ['100% used', 100]);
+});
+
+test('detail windows: the reset counts down or gives the time', () => {
+    const resetOf = absoluteResets => pacedWindow(25, null, {resetHours: 48, display: {absoluteResets}}).text.reset;
+    const clock = new Date(NOW + 48 * 3600000)
+        .toLocaleString([], {hour: '2-digit', minute: '2-digit', weekday: 'short'});
+    assert.equal(resetOf(false), 'Resets in 2d 0h');
+    assert.equal(resetOf(true), `Resets ${clock}`);
+});
+
+const changing = (percent = 25, rest = {}) =>
+    rowOf('claude', [quota(percent, 300, 3 * 3600)], [], {source: 'oauth', ...rest});
+for (const [name, before, after, expected] of [
+    ['nothing changed', [changing()], [changing()],
+        {head: 'same', status: 'same', error: 'same', windows: 'same'}],
+    ['only a countdown', [changing()], [changing(), {now: NOW + 600000}],
+        {head: 'same', status: 'same', error: 'same', windows: 'text'}],
+    ['only a percentage', [changing(25)], [changing(26)],
+        {head: 'text', status: 'same', error: 'same', windows: 'text'}],
+    ['a new badge', [changing()], [changing(25, {source: 'statusline'})],
+        {head: 'rebuild', status: 'same', error: 'same', windows: 'same'}],
+    ['an error that comes', [changing()], [changing(25, THROTTLED)],
+        {head: 'same', status: 'same', error: 'rebuild', windows: 'same'}],
+    ['an error that goes', [changing(25, THROTTLED)], [changing()],
+        {head: 'same', status: 'same', error: 'rebuild', windows: 'same'}],
+    ['a retry that starts', [changing(25, THROTTLED)], [changing(25, THROTTLED), {retrying: true}],
+        {head: 'same', status: 'same', error: 'rebuild', windows: 'same'}],
+]) {
+    test(`detail changes: ${name}`, () => {
+        assert.deepEqual(cardChanges(cardViewOf(...before), cardViewOf(...after)), expected);
+    });
+}
+
+test('detail changes: everything is built the first time, and a section only one side has', () => {
+    const view = cardViewOf(changing());
+    assert.deepEqual(cardChanges(null, view),
+        {head: 'rebuild', status: 'rebuild', error: 'rebuild', windows: 'rebuild'});
+    const without = {sections: view.sections.filter(({id}) => id !== 'windows')};
+    const expected = {head: 'same', status: 'same', error: 'same', windows: 'rebuild'};
+    assert.deepEqual(cardChanges(view, without), expected);
+    assert.deepEqual(cardChanges(without, view), expected);
+});
+
+test('the credits key changes with a credit, not with a percent', () => {
+    const row = rowOf('codex', [quota(25, 300)], [], {credits: {remaining: 5}});
+    row.usage.codexResetCredits = {
+        availableCount: 1, credits: [{status: 'available', expires_at: '2026-11-20T12:00:00Z'}],
+    };
+    const keyAfter = change => {
+        const copy = structuredClone(row);
+        change(copy);
+        assert.notDeepEqual(copy, row);
+        return detailCreditsKey(copy);
+    };
+    const key = detailCreditsKey(row);
+    assert.equal(keyAfter(r => { r.usage.primary.usedPercent = 26; }), key);
+    for (const change of [
+        r => { r.credits.remaining = 4; },
+        r => { r.usage.codexResetCredits.availableCount = 2; },
+        r => { r.usage.codexResetCredits.credits[0].status = 'used'; },
+        r => { r.usage.codexResetCredits.credits[0].expires_at = '2026-11-21T12:00:00Z'; },
+    ]) {
+        assert.notEqual(keyAfter(change), key);
+        // The account blocks' key still tells them apart too.
+        const copy = structuredClone(row);
+        change(copy);
+        assert.notEqual(detailPayloadKey(copy), detailPayloadKey(row));
+    }
+    assert.equal(typeof detailCreditsKey({provider: 'codex'}), 'string');
 });
