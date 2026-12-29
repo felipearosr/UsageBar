@@ -88,16 +88,14 @@ test('chart colors rank the models the catalog lacks by their total, then the ex
         {models: [['gpt-4.1', 3], ['gpt-5', 1]]},
     ];
     const catalog = [{p: 'codex', m: 'gpt-5', c: 5}, {p: 'claude', m: 'claude-sonnet-4-5', c: 9}];
-    const colors = chartModelColors('codex', {
-        points, extra: ['gpt-4.1', 'o3'], catalog, brand: '#10a37f', overrides: {'codex:o3': '#ff0000'},
-    });
+    const colors = chartModelColors('codex', points,
+        {catalog, brand: '#10a37f', overrides: {'codex:gpt-5-mini': '#ff0000'}});
     assert.deepEqual([...colors], [
         ['gpt-5', '#10a37f'],
         ['gpt-4.1', MODEL_PALETTE[0]],
-        ['gpt-5-mini', MODEL_PALETTE[1]],
-        ['o3', '#ff0000'],
+        ['gpt-5-mini', '#ff0000'],
     ]);
-    assert.deepEqual([...chartModelColors('codex', {catalog})], [['gpt-5', MODEL_PALETTE[0]]]);
+    assert.deepEqual([...chartModelColors('codex', [], {catalog})], [['gpt-5', MODEL_PALETTE[0]]]);
 });
 
 test('hidden models leave the chart and the bar shrinks with them', () => {

@@ -1008,6 +1008,7 @@ export function startUISmoke(extension, resultPath, helpers) {
         extension._render();
     };
     const detailActors = () => descendants(extension._indicator._detailBox);
+    const detailTexts = () => detailActors().filter(actor => actor instanceof St.Label).map(actor => actor.text);
     const control = id => detailActors().find(actor => actor._usagebarControlId === id);
 
     // Five minutes with unchanged data: the open detail keeps every widget, and
@@ -1016,8 +1017,7 @@ export function startUISmoke(extension, resultPath, helpers) {
         const realNow = Date.now;
         extension._render();
         const before = detailActors();
-        const texts = () => detailActors().filter(actor => actor instanceof St.Label).map(actor => actor.text);
-        const shown = texts();
+        const shown = detailTexts();
         const kept = () => {
             const actors = detailActors();
             return actors.length === before.length && actors.every((actor, index) => actor === before[index]);
@@ -1030,7 +1030,7 @@ export function startUISmoke(extension, resultPath, helpers) {
                 extension._render();
                 minutes.push(kept());
             }
-            changed = texts().filter((text, index) => text !== shown[index]);
+            changed = detailTexts().filter((text, index) => text !== shown[index]);
         } finally {
             Date.now = realNow;
             extension._render();
@@ -1076,8 +1076,7 @@ export function startUISmoke(extension, resultPath, helpers) {
         const tooltip = extension._indicator._tooltip;
         const opened = tooltip.visible;
         const kept = () => tooltip.visible && detailActors().includes(slot);
-        const texts = () => detailActors().filter(actor => actor instanceof St.Label).map(actor => actor.text);
-        const resets = () => texts().filter(text => /^Resets in /.test(text)).join();
+        const resets = () => detailTexts().filter(text => /^Resets in /.test(text)).join();
         const before = resets();
         showDetail(42, 2);
         assertions.push(assertion('an open chart tooltip survives a countdown change',

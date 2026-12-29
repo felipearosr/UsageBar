@@ -1145,6 +1145,8 @@ for (const [name, before, after, expected] of [
         viewOfCard(personalAndWork({accountLabel: 'Private'}), {accounts: ACTIONS}), {accounts: 'text'}],
     ["today's new cost", withDay({'claude-opus-4-5': 1}), withDay({'claude-opus-4-5': 2}),
         {spend: 'text', chart: 'rebuild'}],
+    ['a new day, which moves the bars', cardViewOf(plainRow('claude'), {spend: spendOf('claude')}),
+        cardViewOf(plainRow('claude'), {spend: spendOf('claude'), today: '2026-11-11'}), {chart: 'rebuild'}],
     ['a reset credit used', cardViewOf(codexRow({availableCount: 2})), cardViewOf(codexRow({availableCount: 1})),
         {credits: 'text'}],
 ]) {

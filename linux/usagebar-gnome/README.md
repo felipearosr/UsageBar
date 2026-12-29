@@ -285,7 +285,8 @@ download as its last pass, clicking Not now and then Download.
   back to All Machines in `setSync` or `pick`. The scoping rules, and what the
   Machine pickers list, are in `machinesync.js`. Also the overview, KPI and
   trend chart arithmetic for a given day, what a trend chart and its legend
-  draw (`trendView`), and the token and dollar formatting the popover uses. Tested in `tests/spendview.test.mjs`.
+  draw (`trendView`), and the token and dollar formatting the popover uses.
+  Tested in `tests/spendview.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does
   not ship.
@@ -338,9 +339,11 @@ download as its last pass, clicking Not now and then Download.
   status and error banners, Quota windows, a block per Provider Account,
   credits and Spend with its chart. Each section has a `structure` (which
   widgets) and a `text`. A new part of the card is added there, as a section or
-  a field of one, and then drawn in `extension.js` (`_buildWidgets`). Percents,
-  countdowns and wording go in `text`, so an open card keeps its widgets (pure;
-  tested in `tests/providerview.test.mjs`).
+  a field of one, and then drawn in `extension.js`: a new section needs a slot
+  in `_newDetailCard`, which sets where it goes, and its widgets in
+  `_buildWidgets`. Percents, countdowns and wording go in `text`, so an open
+  card keeps its widgets; only the chart is all `structure`, as new data
+  redraws it (pure; tested in `tests/providerview.test.mjs`).
 - `usagebar@felipearosr.github.io/quotatext.js` — the wording of a quota
   window: its short label, color step and reset countdown, in English or
   Spanish (pure; tested in `tests/quotatext.test.mjs`).

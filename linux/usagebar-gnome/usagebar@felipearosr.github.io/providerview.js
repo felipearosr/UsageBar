@@ -402,9 +402,8 @@ function accountControls(account, provider, context) {
 // account's rename and remove, or a lone claude-swap slot's Re-authenticate,
 // sit at the end of the head, and the switch's lines below it.
 function headControlSections(row, context) {
-    const multi = !!context.accountCard?.multi;
-    const account = multi ? null
-        : soleAccount(row, multi, context.accounts.lists?.get(row.provider),
+    const account = context.accountCard?.multi ? null
+        : soleAccount(row, false, context.accounts.lists?.get(row.provider),
             {hidePersonalInfo: context.display.hidePersonalInfo}) ?? soleSwitchAccount(row);
     if (!account)
         return [emptySection('headActions'), emptySection('switchLines')];
@@ -508,14 +507,14 @@ function spendSection({kpis, note}) {
 }
 
 // The daily trend, without the hidden models. The drawing is made of its data,
-// so all of it is structure: new data rebuilds the chart.
+// so all of it is structure: new data, or a new day, rebuilds the chart.
 function chartSection({provider}, {today, spend, display}) {
     const points = withoutHiddenModels(chartPoints(spend.report, today), provider, display.hiddenModels);
     if (!points)
         return emptySection('chart');
     const brand = PROVIDER_META[provider]?.color ?? null;
-    const colors = chartModelColors(provider,
-        {points, catalog: display.knownModels, overrides: display.modelColors, brand});
+    const colors = chartModelColors(provider, points,
+        {catalog: display.knownModels, overrides: display.modelColors, brand});
     return {id: 'chart', structure: trendView(points, colors, brand), text: {}};
 }
 

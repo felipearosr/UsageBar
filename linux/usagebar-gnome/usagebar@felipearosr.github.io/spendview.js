@@ -11,6 +11,7 @@ import {
     scopedProviderKpis,
     scopedSpend,
 } from './machinesync.js';
+import {modelTotals} from './modelprefs.js';
 import {PROVIDER_META} from './providermeta.js';
 import {
     buildCostDateRange,
@@ -107,7 +108,7 @@ export function chartPoints(report, today, limit = TREND_CHART_DAYS) {
     });
 }
 
-// The color of a model that has none.
+// The color of a model or provider that has none.
 const NEUTRAL_COLOR = '#9a9996';
 
 function modelName(name) {
@@ -127,16 +128,12 @@ function trendTooltip(point) {
 // One row per model, largest first, with its total and share. Null when no
 // day carries a model breakdown.
 function trendLegend(points, colors) {
-    const totals = new Map();
-    for (const point of points) {
-        for (const [name, v] of point.models)
-            totals.set(name, (totals.get(name) ?? 0) + v);
-    }
-    if (!totals.size)
+    const totals = modelTotals(points);
+    if (!totals.length)
         return null;
     const useCost = points.some(point => point.cost !== null);
-    const total = [...totals.values()].reduce((sum, v) => sum + v, 0);
-    return [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({
+    const total = totals.reduce((sum, [, v]) => sum + v, 0);
+    return totals.map(([name, value]) => ({
         name: modelName(name),
         color: colors.get(name) ?? NEUTRAL_COLOR,
         value: useCost ? fmtUSD(value) : `${fmtTokens(value)} tok`,
@@ -195,7 +192,7 @@ export function costOverview(reports, today, rangeDays = 30) {
         }
         return {
             provider: r.provider,
-            color: PROVIDER_META[r.provider]?.color ?? '#9a9996',
+            color: PROVIDER_META[r.provider]?.color ?? NEUTRAL_COLOR,
             cost: range.cost,
             tokens: range.tokens,
             cached,

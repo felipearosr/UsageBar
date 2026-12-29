@@ -53,7 +53,6 @@ import {PROVIDER_META} from './providermeta.js';
 import {
     claudeAccountConfigPaths,
     parseClaudeAccountPlan,
-    planLabel,
     planOf,
     applyClaudeAccountPlan,
 } from './planlabel.js';
@@ -100,11 +99,11 @@ import {
     spendScopeOptions,
 } from './machinesync.js';
 import {
-    chartModelColors,
     decodeCatalog,
     encodeCatalog,
     isModelHidden,
     modelCatalog,
+    modelColors,
 } from './modelprefs.js';
 import {INSTALL_URL, MISSING_CLI} from './onboarding.js';
 import {LOGO_PROMPT, wantsLogoPrompt} from './logopack.js';
@@ -174,6 +173,7 @@ const BAR_WIDTH = 320;
 const BAR_HEIGHT = 8;
 const KPI_COL_WIDTH = 180; // left column of the 2x2 cost grid
 const CHART_HEIGHT = 44; // daily cost/token trend bars
+
 // Per-provider dashboard/status URLs, status feeds and branding come from
 // providermeta.js, generated out of CodexBarCore's ProviderDescriptors
 // (regenerate with linux/usagebar-gnome/tools/gen-provider-meta.py until
@@ -680,7 +680,8 @@ class FloatOverLayout extends Clutter.LayoutManager {
 });
 
 // Gives a control of the provider detail an id: when its part of the card is
-// rebuilt while it has the focus, the new control with that id gets it.
+// rebuilt while it has the focus, the new control with that id gets it, or the
+// next control when there is none (_renderDetail).
 function asControl(id, button) {
     button._usagebarControlId = id;
     return button;
@@ -2676,7 +2677,7 @@ export default class UsageBarExtension extends Extension {
                     }
                 }
                 for (const [provider, names] of namesByProvider) {
-                    const modelColors = this._modelColors(provider, [], [...names,
+                    const modelColors = this._modelColors(provider, [...names,
                         ...d.models.filter(model => model.provider === provider).map(model => model.model)]);
                     for (const name of names)
                         colors.set(`${provider}/${name}`, modelColors.get(name));
@@ -2695,7 +2696,7 @@ export default class UsageBarExtension extends Extension {
             const colorsByProvider = new Map();
             for (const model of d.models) {
                 if (!colorsByProvider.has(model.provider)) {
-                    colorsByProvider.set(model.provider, this._modelColors(model.provider, [],
+                    colorsByProvider.set(model.provider, this._modelColors(model.provider,
                         d.models.filter(x => x.provider === model.provider).map(x => x.model)));
                 }
                 const row = new St.BoxLayout({x_expand: true, style_class: 'usagebar-machine-model'});
@@ -3940,7 +3941,7 @@ export default class UsageBarExtension extends Extension {
         const colorsByProvider = new Map();
         for (const m of shownModels.slice(0, OV_MAX_MODELS)) {
             if (!colorsByProvider.has(m.provider)) {
-                colorsByProvider.set(m.provider, this._modelColors(m.provider, [],
+                colorsByProvider.set(m.provider, this._modelColors(m.provider,
                     shownModels.filter(x => x.provider === m.provider).map(x => x.name)));
             }
             const name = new St.BoxLayout({x_expand: true, style_class: 'usagebar-model-entry'});
@@ -4430,16 +4431,15 @@ export default class UsageBarExtension extends Extension {
             this._settings.set_strv('known-models', encoded);
     }
 
-    // Chart colors for a provider's models: prefs overrides first, then rank
-    // order from the published catalog. `points` and `extra` (names, biggest
-    // first) add models not in it yet.
-    _modelColors(provider, points = [], extra = []) {
-        return chartModelColors(provider, {
-            points,
-            extra,
+    // Colors for a provider's models: prefs overrides first, then rank order
+    // from the published catalog. `names` (biggest first) adds models not in
+    // it yet.
+    _modelColors(provider, names) {
+        return modelColors(provider, {
             catalog: DISPLAY.knownModels,
             overrides: DISPLAY.modelColors,
             brand: PROVIDER_META[provider]?.color,
+            names,
         });
     }
 
