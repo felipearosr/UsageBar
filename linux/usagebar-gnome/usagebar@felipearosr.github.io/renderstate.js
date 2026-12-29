@@ -2,6 +2,8 @@
 // focused Node tests.  Keep the scheduling and cache rules here so they can
 // be exercised without importing GJS modules.
 
+import {PROVIDER_META} from './providermeta.js';
+
 export class RenderScheduler {
     constructor(schedule, cancel, render) {
         this._schedule = schedule;
@@ -81,11 +83,17 @@ export function selectCostChartProviders(providers, hiddenProviders = [], limit 
         .slice(0, Math.max(0, Math.trunc(limit)));
 }
 
+// A provider's title: the name the CLI sent, else the generated one, else its id.
+export function providerDisplayName(provider, names) {
+    return names[provider] ?? PROVIDER_META[provider]?.name ??
+        provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
 export function resolveProviderOrder(providerIds, explicitOrder = [], alphabeticalNames = null) {
     const ids = [...new Set(providerIds)];
     if (alphabeticalNames) {
-        return ids.sort((a, b) => (alphabeticalNames[a] ?? a)
-            .localeCompare(alphabeticalNames[b] ?? b));
+        return ids.sort((a, b) => providerDisplayName(a, alphabeticalNames)
+            .localeCompare(providerDisplayName(b, alphabeticalNames)));
     }
     const rank = new Map(explicitOrder.map((provider, index) => [provider, index]));
     return ids.sort((a, b) => {
@@ -93,6 +101,18 @@ export function resolveProviderOrder(providerIds, explicitOrder = [], alphabetic
         const bRank = rank.get(b) ?? Number.MAX_SAFE_INTEGER;
         return aRank - bRank;
     });
+}
+
+// A copy of the rows in display order, which the chips and the popover share.
+// Providers missing from the saved order all rank last, so their rows keep
+// the order they came in even when a provider has several.
+export function sortProviderRows(rows, {providerOrder = [], sortAlphabetical = false, names = {}} = {}) {
+    const order = resolveProviderOrder(
+        rows.map(row => row.provider), providerOrder, sortAlphabetical ? names : null);
+    const ranked = sortAlphabetical ? order : order.filter(provider => providerOrder.includes(provider));
+    const rank = new Map(ranked.map((provider, index) => [provider, index]));
+    const rankOf = row => rank.get(row.provider) ?? ranked.length;
+    return [...rows].sort((a, b) => rankOf(a) - rankOf(b));
 }
 
 export function moveProviderOrder(providerIds, provider, direction) {

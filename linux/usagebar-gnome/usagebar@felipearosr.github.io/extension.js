@@ -38,10 +38,10 @@ import {
     primaryRows,
 } from './accounts.js';
 import {ordinalLabel} from './accountlabels.js';
-import {chipExtras, colorHex, defaultColor, metricCards, metricCatalog, readMetrics} from './panelmetrics.js';
+import {chipExtras, colorHex, metricCards, metricCatalog, readMetrics} from './panelmetrics.js';
 import {
-    antigravityOverviewExtras, extraWindowsOf, feedBadge, isStatusLineSource, overviewResetWindows, paceOf,
-    paceSplitOf, resetSecs, windowLabel, windowsOf, worstPercent, worstWindow,
+    barKey, extraWindowsOf, feedBadge, isStatusLineSource, paceOf, paceSplitOf, resetSecs, windowLabel, windowsOf,
+    worstPercent, worstWindow,
 } from './payload.js';
 import {limitedArgv} from './servelimit.js';
 import {readServeMemory} from './servememoryfs.js';
@@ -60,7 +60,8 @@ import {
     planOf,
     applyClaudeAccountPlan,
 } from './planlabel.js';
-import {detailPayloadKey} from './providerview.js';
+import {COMPACT_TRACK_WIDTH, compactRowView, detailPayloadKey, sameStructure} from './providerview.js';
+import {humanizeSecs, resetText, severity, stringsFor} from './quotatext.js';
 import {capName, logoSvgIsWhite, readableBrandColor, recolorWhiteLogoSvg, surfaceColor} from './brandtext.js';
 import {loginActionFor, terminalArgv} from './authlogin.js';
 import {
@@ -78,9 +79,11 @@ import {
     costRangeOptions,
     formatSummaryUSD,
     LifetimeLookupCache,
+    providerDisplayName,
     reconcileKeyed,
     RenderScheduler,
     selectCostChartProviders,
+    sortProviderRows,
     BAR_GAP,
     windowBarLayout,
 } from './renderstate.js';
@@ -218,73 +221,6 @@ function providerLinks(row) {
 
 // ---------- payload helpers (ported from codexbar-tray dist/app.js) ----------
 
-// Stable per-bar identity shared by the card renderer and the prefs catalog,
-// so a "provider:key" entry in hidden-windows removes the right bar. Standard
-// slots key off their slot index; extra windows off their id (fallback title).
-function barKey(provider, {slot, extra} = {}) {
-    const key = extra ? `x:${extra.id ?? extra.title}` : `w${slot}`;
-    return `${provider}:${key}`;
-}
-
-function compactWindowLabel(label) {
-    const lower = (label || '').toLowerCase();
-    if (lower.startsWith('gemini') && (lower.includes('5-hour') || lower.includes('5 hour') || lower.includes('5h') || lower.includes('session')))
-        return '5h';
-    if (lower.startsWith('gemini') && (lower.includes('weekly') || lower.includes('week') || lower.includes('7-day') || lower.includes('7d') || lower === 'wk'))
-        return 'wk';
-    if ((lower.includes('claude') || lower.includes('gpt') || lower.includes('3p')) && (lower.includes('5-hour') || lower.includes('5 hour') || lower.includes('5h') || lower.includes('session')))
-        return '5h';
-    if ((lower.includes('claude') || lower.includes('gpt') || lower.includes('3p')) && (lower.includes('weekly') || lower.includes('week') || lower.includes('7-day') || lower.includes('7d') || lower === 'wk'))
-        return 'wk';
-    if (lower.startsWith('gemini'))
-        return 'Gemini';
-    if (lower.includes('5-hour') || lower.includes('5 hour') || lower.includes('5h') || lower.includes('session'))
-        return '5h';
-    if (lower.includes('2-hour') || lower.includes('2 hour') || lower.includes('2h'))
-        return '2h';
-    if (lower.includes('hourly') || lower.includes('1-hour') || lower.includes('1 hour') || lower.includes('1h'))
-        return '1h';
-    if (lower.includes('weekly') || lower.includes('week') || lower.includes('7-day') || lower.includes('7d') || lower === 'wk')
-        return 'wk';
-    if (lower.includes('monthly') || lower.includes('month') || lower.includes('30-day') || lower.includes('30d'))
-        return '30d';
-    if (lower.includes('code review'))
-        return 'Review';
-    if (lower.includes('requests') || lower.includes('request'))
-        return 'req';
-    if (lower.includes('balance'))
-        return 'bal';
-    if (lower.includes('credits') || lower.includes('credit'))
-        return 'cr';
-    if (lower.includes('sonnet'))
-        return 'Sonnet';
-    if (lower.includes('opus'))
-        return 'Opus';
-    if (lower.includes('haiku'))
-        return 'Haiku';
-    if (lower.includes('gpt-oss') || lower.includes('gpt'))
-        return 'GPT';
-    if (lower.includes('3.7 flash'))
-        return '3.7 Fl';
-    if (lower.includes('3.6 flash'))
-        return '3.6 Fl';
-    if (lower.includes('3.5 flash'))
-        return '3.5 Fl';
-    if (lower.includes('3.1 pro'))
-        return '3.1 Pro';
-    if (lower.includes('flash'))
-        return 'Flash';
-    if (lower.includes('pro'))
-        return 'Pro';
-    const trimmed = (label || '').trim();
-    if (trimmed.length <= 8)
-        return trimmed;
-    const firstWord = trimmed.split(' ')[0];
-    if (firstWord.length <= 8)
-        return firstWord;
-    return trimmed.slice(0, 7);
-}
-
 // Mutable so enable() can overwrite from GSettings (prefs.js edits them).
 const THRESHOLDS = {warn: 60, crit: 85};
 
@@ -296,16 +232,6 @@ function appThemeIsLight(theme, shellVariant) {
     if (theme === 'codexbar')
         return false;
     return shellVariant === 'light';
-}
-
-function severity(percent, grey) {
-    if (grey)
-        return 'stale';
-    if (percent > THRESHOLDS.crit)
-        return 'crit';
-    if (percent > THRESHOLDS.warn)
-        return 'warn';
-    return 'ok';
 }
 
 // ----- Extra percentages on a panel chip (panelmetrics.js) -----
@@ -378,14 +304,8 @@ function updateChipExtra(parts, extra) {
     parts.value.style_class = extraValueClass(extra.sev);
 }
 
-// Overview rows' mini bars.
-const COMPACT_TRACK_WIDTH = 24;
-
-// Locale table for the handful of strings this extension formats itself in the
-// usage foot (the % descriptor and the reset countdown). The pace verdict/ETA
-// lines already arrive localized from the backend, which follows the system
-// locale — mirror that here so the whole foot reads in one language. English is
-// the fallback for any locale not listed.
+// The language of the few strings the extension words itself (quotatext.js):
+// the system locale's, which the backend follows for its pace lines too.
 function currentLang() {
     for (const name of GLib.get_language_names()) {
         const code = name.split(/[_.@]/)[0];
@@ -395,43 +315,7 @@ function currentLang() {
     return 'en';
 }
 
-const STRINGS = {
-    en: {
-        remaining: p => `${p}% remaining`,
-        used: p => `${p}% used`,
-        unavailable: 'unavailable',
-        resetsIn: dur => `Resets in ${dur}`,
-        resetsNow: 'Resets now',
-        resetsAt: t => `Resets ${t}`,
-        resetsDesc: desc => `Resets ${desc}`,
-        dur: {d: n => `${n}d`, h: n => `${n}h`, m: n => `${n}m`, under: 'under 1m'},
-    },
-    es: {
-        remaining: p => `${p}% restante`,
-        used: p => `${p}% usado`,
-        unavailable: 'no disponible',
-        resetsIn: dur => `Se reinicia en ${dur}`,
-        resetsNow: 'Se reinicia ahora',
-        resetsAt: t => `Se reinicia ${t}`,
-        resetsDesc: desc => `Se reinicia ${desc}`,
-        dur: {d: n => `${n} d`, h: n => `${n} h`, m: n => `${n} min`, under: 'menos de 1 min'},
-    },
-};
-
-const T = STRINGS[currentLang()] ?? STRINGS.en;
-
-function humanizeSecs(secs) {
-    const d = Math.floor(secs / 86400);
-    const h = Math.floor((secs % 86400) / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    if (d > 0)
-        return `${T.dur.d(d)} ${T.dur.h(h)}`;
-    if (h > 0)
-        return `${T.dur.h(h)} ${T.dur.m(m)}`;
-    if (m > 0)
-        return T.dur.m(m);
-    return T.dur.under;
-}
+const T = stringsFor(currentLang());
 
 // Mutable display preferences, refreshed from GSettings on every settings
 // change (same pattern as THRESHOLDS) so render paths never hit GSettings.
@@ -461,55 +345,9 @@ const DISPLAY = {
     knownModels: [],
 };
 
-function resetText(w) {
-    const secs = resetSecs(w);
-    if (secs !== null) {
-        if (secs <= 0)
-            return T.resetsNow;
-        if (DISPLAY.absoluteResets) {
-            const when = new Date(Date.parse(w.resetsAt));
-            const opts = {hour: '2-digit', minute: '2-digit'};
-            if (secs >= 86400)
-                opts.weekday = 'short';
-            return T.resetsAt(when.toLocaleString([], opts));
-        }
-        return T.resetsIn(humanizeSecs(secs));
-    }
-    return w.resetDescription ? T.resetsDesc(w.resetDescription) : '';
-}
-
-// The first reset the windows of an All-tab row report, as resetText words it ('' for none).
-function firstResetText(row) {
-    for (const w of overviewResetWindows(row, DISPLAY.antigravityOverviewGemini !== false)) {
-        const rt = resetText(w);
-        if (rt)
-            return rt;
-    }
-    return '';
-}
-
-// resetText without the "Resets" words, for the end of a multi-account card's
-// account line: "5d 2h", "Thu 14:00".
-function shortResetText(row) {
-    for (const w of overviewResetWindows(row, DISPLAY.antigravityOverviewGemini !== false)) {
-        const secs = resetSecs(w);
-        if (secs === null) {
-            if (w.resetDescription)
-                return w.resetDescription;
-            continue;
-        }
-        if (secs <= 0)
-            return T.resetsNow;
-        if (DISPLAY.absoluteResets) {
-            const when = new Date(Date.parse(w.resetsAt));
-            const opts = {hour: '2-digit', minute: '2-digit'};
-            if (secs >= 86400)
-                opts.weekday = 'short';
-            return when.toLocaleString([], opts);
-        }
-        return humanizeSecs(secs);
-    }
-    return '';
+// What quotatext.js needs to word a reset, as of now.
+function resetOptions() {
+    return {now: Date.now(), strings: T, absoluteResets: DISPLAY.absoluteResets};
 }
 
 function chartTooltipText(point) {
@@ -745,7 +583,7 @@ function creditsInfo(row) {
     let expiryLine = null;
     if (expiries.length) {
         const secs = (Math.min(...expiries) - Date.now()) / 1000;
-        expiryLine = secs <= 0 ? 'Next expires now' : `Next expires in ${humanizeSecs(secs)}`;
+        expiryLine = secs <= 0 ? 'Next expires now' : `Next expires in ${humanizeSecs(secs, T)}`;
     }
     return {
         text: count === 1 ? '1 reset available' : `${count} resets available`,
@@ -2295,7 +2133,7 @@ export default class UsageBarExtension extends Extension {
         for (const notification of result.notifications) {
             const {kind, w, pace} = notification;
             this._notify(notificationTitle(notification), kind === 'threshold'
-                ? resetText(w) || 'usage limit approaching'
+                ? resetText(w, resetOptions()) || 'usage limit approaching'
                 : pace.summary ?? 'current pace exceeds the window');
         }
         this._notified = result.memo;
@@ -2417,29 +2255,16 @@ export default class UsageBarExtension extends Extension {
     }
 
     _displayName(provider) {
-        return this._names[provider] ?? PROVIDER_META[provider]?.name ??
-            provider.charAt(0).toUpperCase() + provider.slice(1);
+        return providerDisplayName(provider, this._names);
     }
 
     // Rows in display order (chips and popover share it).
     _sortedRows() {
-        const rows = [...this._rows];
-        if (DISPLAY.sortAlphabetical) {
-            rows.sort((a, b) => this._displayName(a.provider)
-                .localeCompare(this._displayName(b.provider)));
-            return rows;
-        }
-        if (DISPLAY.providerOrder && DISPLAY.providerOrder.length > 0) {
-            const orderMap = new Map(DISPLAY.providerOrder.map((p, i) => [p, i]));
-            rows.sort((a, b) => {
-                const posA = orderMap.has(a.provider) ? orderMap.get(a.provider) : 9999;
-                const posB = orderMap.has(b.provider) ? orderMap.get(b.provider) : 9999;
-                if (posA !== posB)
-                    return posA - posB;
-                return 0;
-            });
-        }
-        return rows;
+        return sortProviderRows(this._rows, {
+            providerOrder: DISPLAY.providerOrder,
+            sortAlphabetical: DISPLAY.sortAlphabetical,
+            names: this._names,
+        });
     }
 
     // One panel chip for a row, honoring the display mode ('ring',
@@ -2455,7 +2280,7 @@ export default class UsageBarExtension extends Extension {
             if (worst !== null && worst >= 100 && DISPLAY.resetWhenExhausted) {
                 const secs = resetSecs(w);
                 if (secs > 0)
-                    value = humanizeSecs(secs);
+                    value = humanizeSecs(secs, T);
             }
             text = mode === 'name-percent'
                 ? `${this._displayName(row.provider)} ${value}` : value;
@@ -2465,7 +2290,7 @@ export default class UsageBarExtension extends Extension {
             .map(extra => ({
                 key: extra.key,
                 text: `${Math.round(extra.percent)}%`,
-                sev: severity(extra.percent, extra.stale),
+                sev: severity(extra.percent, extra.stale, THRESHOLDS),
                 letter: extra.letter,
                 color: colorHex(extra.color),
             }));
@@ -2475,7 +2300,7 @@ export default class UsageBarExtension extends Extension {
             percent: worst ?? 0,
             hasUsage: worst !== null,
             text,
-            sev: severity(worst ?? 0, grey),
+            sev: severity(worst ?? 0, grey, THRESHOLDS),
             sevStyle: DISPLAY.chipSeverity,
             mode,
             extras,
@@ -3278,19 +3103,18 @@ export default class UsageBarExtension extends Extension {
 
         view.rows = reconcileKeyed(
             view.rows,
-            rows,
-            row => row.provider,
-            row => this._buildCompactRow(row)._usagebarRowState,
-            (state, row) => {
-                const structureKey = this._compactRowStructureKey(row);
-                if (state.structureKey !== structureKey) {
+            rows.map(row => this._compactView(row)),
+            next => next.structure.provider,
+            next => this._buildCompactRowView(next)._usagebarRowState,
+            (state, next) => {
+                if (!sameStructure(state.view, next)) {
                     state.rowBox.destroy();
                     state.separator?.destroy();
-                    const replacement = this._buildCompactRow(row)._usagebarRowState;
-                    replacement.update(row);
-                    return replacement;
+                    return this._buildCompactRowView(next)._usagebarRowState;
                 }
-                state.update(row);
+                // A row built just now already shows this view.
+                if (state.view !== next)
+                    state.update(next);
             },
             state => {
                 state.rowBox.destroy();
@@ -4611,7 +4435,7 @@ export default class UsageBarExtension extends Extension {
     _addWindowRow(card, label, w, stale, pace) {
         const known = w.usedPercent !== null && w.usedPercent !== undefined;
         const percent = known ? Math.min(100, Math.max(0, w.usedPercent)) : 0;
-        const sev = severity(percent, stale || !known);
+        const sev = severity(percent, stale || !known, THRESHOLDS);
         const split = known ? paceSplitOf(pace, percent) : null;
 
         const used = Math.max(0, Math.min(100, Math.round(w.usedPercent)));
@@ -4675,7 +4499,7 @@ export default class UsageBarExtension extends Extension {
                 paceText += ` · ${eta.charAt(0).toLowerCase()}${eta.slice(1)}`;
         }
 
-        const reset = resetText(w);
+        const reset = resetText(w, resetOptions());
         if (!paceText && !reset)
             return;
         const foot = new St.BoxLayout({x_expand: true, style_class: 'usagebar-window-foot'});
@@ -5293,7 +5117,7 @@ export default class UsageBarExtension extends Extension {
         if (worst !== null) {
             head.add_child(new St.Label({
                 text: `${Math.round(worst)}%`,
-                style_class: `usagebar-worst usagebar-fg-${severity(worst, grey)}`,
+                style_class: `usagebar-worst usagebar-fg-${severity(worst, grey, THRESHOLDS)}`,
                 y_align: Clutter.ActorAlign.CENTER,
             }));
         }
@@ -6111,146 +5935,43 @@ export default class UsageBarExtension extends Extension {
         });
     }
 
-    _compactDisplayItems(row) {
-        const items = [];
-        for (const {w, slot} of windowsOf(row)) {
-            if (DISPLAY.hiddenWindows.has(barKey(row.provider, {slot})))
-                continue;
-            items.push({
-                label: compactWindowLabel(windowLabel(w.windowMinutes, slot)),
-                w,
-            });
-        }
-
-        const extras = extraWindowsOf(row);
-        if (row.provider === 'antigravity') {
-            for (const x of antigravityOverviewExtras(row, DISPLAY.antigravityOverviewGemini !== false)) {
-                if (DISPLAY.hiddenWindows.has(barKey(row.provider, {extra: x})))
-                    continue;
-                items.push({label: compactWindowLabel(x.title ?? x.id), w: x.window});
-            }
-        } else if (row.provider === 'codex') {
-            const has5h = items.some(it => it.label === '5h');
-            for (const x of extras) {
-                if (DISPLAY.hiddenWindows.has(barKey(row.provider, {extra: x})))
-                    continue;
-                const label = compactWindowLabel(x.title ?? x.id);
-                if (!has5h && label === '5h')
-                    items.unshift({label, w: x.window});
-                else if (DISPLAY.showExtras)
-                    items.push({label, w: x.window});
-            }
-        } else if (row.provider === 'claude') {
-            for (const x of extras) {
-                if (DISPLAY.hiddenWindows.has(barKey(row.provider, {extra: x})))
-                    continue;
-                const isRoutine = x.id === 'claude-routines' ||
-                    (x.id && x.id.includes('routine')) ||
-                    (x.title && x.title.toLowerCase().includes('routine'));
-                if (isRoutine)
-                    continue;
-                const label = compactWindowLabel(x.title ?? x.id);
-                if (label === 'Fable' || DISPLAY.showExtras)
-                    items.push({label, w: x.window});
-            }
-        } else if (DISPLAY.showExtras) {
-            for (const x of extras) {
-                if (DISPLAY.hiddenWindows.has(barKey(row.provider, {extra: x})))
-                    continue;
-                items.push({label: compactWindowLabel(x.title ?? x.id), w: x.window});
-            }
-        }
-
-        const displayItems = [];
-        const seenLabels = new Set();
-        for (const item of items) {
-            if (!seenLabels.has(item.label)) {
-                seenLabels.add(item.label);
-                displayItems.push(item);
-                if (displayItems.length >= 4)
-                    break;
-            }
-        }
-        if (displayItems.length < 4) {
-            for (const item of items) {
-                if (!displayItems.includes(item)) {
-                    displayItems.push(item);
-                    if (displayItems.length >= 4)
-                        break;
-                }
-            }
-        }
-        displayItems.extraCount = items.length - displayItems.length;
-        return displayItems;
-    }
-
-    _compactRowStructureKey(row) {
-        return JSON.stringify({
-            provider: row.provider,
-            error: !!row.error,
-            subtitle: !!(row.error || (!this._accountCards?.get(row.provider)?.multi && firstResetText(row))),
-            lines: this._compactLines(row).map(line => {
-                const items = this._compactDisplayItems(line.row);
-                const empty = items.length || items.extraCount ? null
-                    : describeIssue(line.row, line.row.provider)?.label ?? '';
-                const reset = !!(line.dot && (items.length || items.extraCount) && shortResetText(line.row));
-                return [line.dot, items.map(item => item.label), items.extraCount, empty, reset];
-            }),
+    // What a provider's row on the All tab shows right now (providerview.js).
+    _compactView(row) {
+        return compactRowView(row, {
+            now: Date.now(),
+            strings: T,
+            thresholds: THRESHOLDS,
+            names: this._names,
+            display: DISPLAY,
+            accountCard: this._accountCards?.get(row.provider),
         });
     }
 
-    // The overview row's metrics lines: the row's own, or on a multi-account
-    // card one per Provider Account (the popover's row standing in for the
-    // primary account), each with its account's dot color: the color of the
-    // account's first tag on the panel chip (panelmetrics.js), else its
-    // default color.
-    _compactLines(row) {
-        const card = this._accountCards?.get(row.provider);
-        if (!card?.multi)
-            return [{row, dot: null}];
-        return card.accounts.map(account => {
-            const tagged = DISPLAY.panelMetrics.find(metric =>
-                metric.p === row.provider && metric.a === (account.id ?? '') && metric.on && metric.letter) ??
-                DISPLAY.panelMetrics.find(metric => metric.p === row.provider && metric.a === (account.id ?? ''));
-            return {
-                row: account.row === card.row ? row : account.row,
-                dot: colorHex(tagged?.color ?? defaultColor(account.ordinal ?? 1)),
-            };
-        });
-    }
-
-    // One metrics line: [dot] label, mini bar, percent per window, then "+N".
-    // A line without bars is left out (the subtitle says what's wrong), except
-    // an account's line, which says it has no usage. An account's line ends
-    // with that account's own reset, since accounts reset at different times.
+    // One metrics line: [dot] label, mini bar, percent per window, then "+N"
+    // and an account's own reset; or a note when it has no windows.
+    // _fillCompactRow writes the texts that change.
     _buildCompactMetricsLine(line) {
-        const built = {box: null, refs: [], extraLabel: null, resetLabel: null};
-        const items = this._compactDisplayItems(line.row);
-        if (!items.length && !items.extraCount && !line.dot)
-            return built;
         const box = new St.BoxLayout({
             style_class: 'usagebar-compact-metrics',
             x_expand: true,
         });
-        built.box = box;
+        const built = {box, windows: [], moreLabel: null, noteLabel: null, resetLabel: null};
         if (line.dot)
             box.add_child(roundDot({color: line.dot, size: 7, styleClass: 'usagebar-compact-account-dot'}));
-        if (!items.length && !items.extraCount) {
-            const issue = describeIssue(line.row, line.row.provider);
-            box.add_child(new St.Label({
-                text: issue?.label ?? T.unavailable,
+        if (line.note) {
+            built.noteLabel = new St.Label({
                 style_class: 'usagebar-dim usagebar-compact-metric-label',
                 y_align: Clutter.ActorAlign.CENTER,
-            }));
-            return built;
+            });
+            box.add_child(built.noteLabel);
         }
-        for (const item of items) {
+        for (const label of line.windows) {
             const metricItem = new St.BoxLayout({
                 style_class: 'usagebar-compact-metric-item',
                 y_align: Clutter.ActorAlign.CENTER,
             });
             metricItem.add_child(new St.Label({
-                text: item.label,
+                text: label,
                 style_class: 'usagebar-dim usagebar-compact-metric-label',
                 y_align: Clutter.ActorAlign.CENTER,
             }));
@@ -6265,17 +5986,17 @@ export default class UsageBarExtension extends Extension {
             metricItem.add_child(track);
             const percentLabel = new St.Label({y_align: Clutter.ActorAlign.CENTER});
             metricItem.add_child(percentLabel);
-            built.refs.push({fill, track, percentLabel});
+            built.windows.push({fill, percentLabel});
             box.add_child(metricItem);
         }
-        if (items.extraCount > 0) {
-            built.extraLabel = new St.Label({
+        if (line.more) {
+            built.moreLabel = new St.Label({
                 style_class: 'usagebar-dim usagebar-compact-metric-label',
                 y_align: Clutter.ActorAlign.CENTER,
             });
-            box.add_child(built.extraLabel);
+            box.add_child(built.moreLabel);
         }
-        if (line.dot && shortResetText(line.row)) {
+        if (line.reset) {
             built.resetLabel = new St.Label({
                 style_class: 'usagebar-dim usagebar-compact-metric-label usagebar-compact-line-reset',
                 x_expand: true,
@@ -6284,53 +6005,59 @@ export default class UsageBarExtension extends Extension {
             });
             box.add_child(built.resetLabel);
         }
-        this._updateCompactMetricsLine(built, line);
         return built;
     }
 
-    _updateCompactMetricsLine(built, line) {
-        if (!built)
-            return;
-        const items = this._compactDisplayItems(line.row);
-        built.refs.forEach((ref, i) => {
-            const item = items[i];
-            if (!item)
-                return;
-            const known = item.w.usedPercent !== null && item.w.usedPercent !== undefined;
-            const used = known ? Math.max(0, Math.min(100, Math.round(item.w.usedPercent))) : 0;
-            const dispPercent = DISPLAY.barsShowUsed ? used : (100 - used);
-            const sev = severity(used, line.row.stale || !known);
-            ref.percentLabel.text = known ? `${dispPercent}%` : T.unavailable;
-            ref.percentLabel.style_class = `usagebar-compact-metric-val usagebar-fg-${sev}`;
-            ref.fill.style_class = `usagebar-fill usagebar-bg-${sev}`;
-            ref.fill.set_size((known && used > 0)
-                ? Math.max(2, Math.round(COMPACT_TRACK_WIDTH * used / 100)) : 0, 4);
+    // Writes a view's text into a row built from the same structure.
+    _fillCompactRow(state, text) {
+        state.rowBox.opacity = text.faded ? 150 : 255;
+        state.titleLabel.text = text.name;
+        state.planLabel.text = text.plan;
+        state.planLabel.visible = !!text.plan;
+        if (state.subtitleLabel) {
+            state.subtitleLabel.text = text.subtitle;
+            state.subtitleLabel.style_class = text.subtitleTone
+                ? `usagebar-compact-subtitle usagebar-issue-text-${text.subtitleTone}`
+                : 'usagebar-dim usagebar-compact-subtitle';
+        }
+        text.lines.forEach((line, index) => {
+            const built = state.lines[index];
+            line.windows.forEach(({percent, bar, severity: sev}, i) => {
+                const {fill, percentLabel} = built.windows[i];
+                percentLabel.text = percent;
+                percentLabel.style_class = `usagebar-compact-metric-val usagebar-fg-${sev}`;
+                fill.style_class = `usagebar-fill usagebar-bg-${sev}`;
+                fill.set_size(bar, 4);
+            });
+            if (built.moreLabel)
+                built.moreLabel.text = line.more;
+            if (built.noteLabel)
+                built.noteLabel.text = line.note;
+            if (built.resetLabel)
+                built.resetLabel.text = line.reset;
         });
-        if (built.extraLabel)
-            built.extraLabel.text = `+${items.extraCount}`;
-        if (built.resetLabel)
-            built.resetLabel.text = shortResetText(line.row);
     }
 
-    // Plan tag text for a row's name ('' for none), shared by the compact
-    // list and the provider detail header.
     // Small status dot: green for active, amber for stale or retired,
     // grey for anything else (idle).
     _statusDot(state) {
         return roundDot({size: 6, styleClass: `usagebar-status-dot usagebar-status-${state}`});
     }
 
-        _planLabel(row) {
+    // Plan tag text for an account or the provider detail header ('' for none).
+    _planLabel(row) {
         return planLabel(row, this._displayName(row.provider), PROVIDER_META[row.provider]?.planLabels);
     }
 
-    _compactSubtitleClass(issue) {
-        if (!issue)
-            return 'usagebar-dim usagebar-compact-subtitle';
-        return `usagebar-compact-subtitle usagebar-issue-text-${issue.tone}`;
+    // A row built on its own; the UI smoke calls it.
+    _buildCompactRow(row) {
+        return this._buildCompactRowView(this._compactView(row));
     }
 
-    _buildCompactRow(row) {
+    // Builds the widgets view.structure asks for. The row's state keeps the
+    // view it shows, and state.update(view) shows another of that structure.
+    _buildCompactRowView(view) {
+        const {structure} = view;
         const rowBox = new St.BoxLayout({
             vertical: true,
             style_class: 'usagebar-compact-row',
@@ -6340,8 +6067,8 @@ export default class UsageBarExtension extends Extension {
         });
         const state = {
             rowBox,
-            provider: row.provider,
-            structureKey: this._compactRowStructureKey(row),
+            provider: structure.provider,
+            view,
             titleLabel: null,
             planLabel: null,
             subtitleLabel: null,
@@ -6376,7 +6103,7 @@ export default class UsageBarExtension extends Extension {
         });
 
         // Brand icon
-        const icon = this._providerIcon(row.provider, 20);
+        const icon = this._providerIcon(structure.provider, 20);
         if (icon) {
             contentBox.add_child(new St.Bin({
                 style_class: 'usagebar-compact-icon-wrap',
@@ -6394,48 +6121,27 @@ export default class UsageBarExtension extends Extension {
 
         const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-compact-head'});
         state.titleLabel = new St.Label({
-            text: this._displayName(row.provider),
             style_class: 'usagebar-compact-title',
             y_align: Clutter.ActorAlign.CENTER,
         });
         head.add_child(state.titleLabel);
         // Always built so an in-place update can show or hide it.
-        const plan = this._planLabel(row);
         state.planLabel = new St.Label({
-            text: plan,
             style_class: 'usagebar-plan-tag',
             y_align: Clutter.ActorAlign.CENTER,
-            visible: !!plan,
         });
         head.add_child(state.planLabel);
-
-        let subtitle = '';
-        const issue = describeIssue(row, row.provider);
-        // Rows waiting on the user fade back so the banner leads.
-        rowBox.opacity = issue?.group === 'action' ? 150 : 255;
-        // A multi-account card's accounts reset at different times, so each
-        // account line carries its own reset instead of the header.
-        const multi = !!this._accountCards?.get(row.provider)?.multi;
-        if (issue)
-            subtitle = issue.label;
-        else if (!multi)
-            subtitle = firstResetText(row);
-        if (subtitle) {
-            state.subtitleLabel = new St.Label({
-                text: subtitle,
-                style_class: this._compactSubtitleClass(issue),
-                y_align: Clutter.ActorAlign.CENTER,
-            });
+        if (structure.subtitle) {
+            state.subtitleLabel = new St.Label({y_align: Clutter.ActorAlign.CENTER});
             head.add_child(state.subtitleLabel);
         }
         body.add_child(head);
 
         // Bottom lines: metrics, one line per Provider Account on a
         // multi-account card, each led by that account's dot.
-        state.lines = this._compactLines(row).map(line => {
+        state.lines = structure.lines.map(line => {
             const built = this._buildCompactMetricsLine(line);
-            if (built.box)
-                body.add_child(built.box);
+            body.add_child(built.box);
             return built;
         });
         contentBox.add_child(body);
@@ -6444,25 +6150,10 @@ export default class UsageBarExtension extends Extension {
         rowBox.add_child(mainRow);
 
         state.update = next => {
-            state.provider = next.provider;
-            state.titleLabel.text = this._displayName(next.provider);
-            const nextPlan = this._planLabel(next);
-            state.planLabel.text = nextPlan;
-            state.planLabel.visible = !!nextPlan;
-            if (state.subtitleLabel) {
-                let nextSubtitle = '';
-                const nextIssue = describeIssue(next, next.provider);
-                rowBox.opacity = nextIssue?.group === 'action' ? 150 : 255;
-                state.subtitleLabel.style_class = this._compactSubtitleClass(nextIssue);
-                if (nextIssue)
-                    nextSubtitle = nextIssue.label;
-                else if (!this._accountCards?.get(next.provider)?.multi)
-                    nextSubtitle = firstResetText(next);
-                state.subtitleLabel.text = nextSubtitle;
-            }
-            this._compactLines(next).forEach((line, index) =>
-                this._updateCompactMetricsLine(state.lines[index], line));
+            state.view = next;
+            this._fillCompactRow(state, next.text);
         };
+        state.update(view);
         rowBox._usagebarRowState = state;
 
         return rowBox;

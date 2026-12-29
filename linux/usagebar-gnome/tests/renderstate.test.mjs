@@ -14,8 +14,10 @@ import {
     reconcileKeyed,
     RenderScheduler,
     moveProviderOrder,
+    providerDisplayName,
     resolveProviderOrder,
     selectCostChartProviders,
+    sortProviderRows,
     SUMMARY_BAR_MIN_SEGMENT,
     summarizeCostRange,
     windowBarLayout,
@@ -31,6 +33,41 @@ test('provider display order preserves configured entries and appends new provid
             [],
             {claude: 'Claude', codex: 'Codex', gemini: 'Gemini'}),
         ['claude', 'codex', 'gemini']);
+});
+
+test('a provider is titled by the sent name, the generated one, or its id', () => {
+    assert.equal(providerDisplayName('zai', {zai: 'My z.ai'}), 'My z.ai');
+    assert.equal(providerDisplayName('aiand', {}), 'ai&');
+    assert.equal(providerDisplayName('fictional', {}), 'Fictional');
+});
+
+test('alphabetical order uses the shown name of a provider missing from the names', () => {
+    // "hyper" is titled "Charm Hyper", so it goes before Codex and not after it.
+    assert.deepEqual(resolveProviderOrder(['codex', 'hyper'], [], {codex: 'Codex'}), ['hyper', 'codex']);
+    assert.deepEqual(resolveProviderOrder(['hyper', 'fictional', 'codex'], ['codex'], {codex: 'Zed'}),
+        ['hyper', 'fictional', 'codex']);
+});
+
+test('provider rows follow the saved order, unsaved providers last as they came', () => {
+    const rows = ['gemini', 'claude', 'cursor', 'codex', 'gemini'].map((provider, index) => ({provider, index}));
+    const before = structuredClone(rows);
+    const indexes = options => sortProviderRows(rows, options).map(row => row.index);
+    assert.deepEqual(indexes({providerOrder: ['codex', 'claude']}), [3, 1, 0, 2, 4]);
+    assert.deepEqual(indexes({providerOrder: []}), [0, 1, 2, 3, 4]);
+    assert.deepEqual(rows, before);
+    assert.notEqual(sortProviderRows(rows, {}), rows);
+    assert.equal(sortProviderRows(rows, {})[0], rows[0]);
+});
+
+test('alphabetical provider rows ignore the saved order', () => {
+    const rows = [{provider: 'gemini'}, {provider: 'codex'}, {provider: 'claude'}];
+    assert.deepEqual(
+        sortProviderRows(rows, {
+            providerOrder: ['gemini', 'codex', 'claude'],
+            sortAlphabetical: true,
+            names: {claude: 'Zed'},
+        }).map(row => row.provider),
+        ['codex', 'gemini', 'claude']);
 });
 
 test('provider display order moves only within its bounds', () => {
