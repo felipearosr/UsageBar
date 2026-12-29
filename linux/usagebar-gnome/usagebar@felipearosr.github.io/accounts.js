@@ -43,9 +43,8 @@ function errorText(row) {
     return typeof message === 'string' && message.trim() ? message.trim() : 'error';
 }
 
-function accountOf(row, now, {single = false} = {}) {
+function accountOf(row, {single = false} = {}) {
     const updatedAt = timeOf(row.updatedAt) ?? timeOf(row.usage?.updatedAt);
-    const ageSecs = updatedAt === null ? null : Math.max(0, (now - updatedAt) / 1000);
     return {
         id: hasAccountId(row) ? row.accountId : null,
         source: typeof row.accountSource === 'string' ? row.accountSource : null,
@@ -55,8 +54,6 @@ function accountOf(row, now, {single = false} = {}) {
         // A provider's only row is the account its tools use.
         active: single || row.active === true,
         updatedAt,
-        ageSecs,
-        freshness: ageSecs === null ? null : `updated ${agoText(ageSecs)}`,
         error: errorText(row),
         stale: !!row.stale,
         row,
@@ -81,8 +78,8 @@ function labelAccounts(card, hidePersonalInfo) {
     });
 }
 
-function singleCard(row, now, hidePersonalInfo) {
-    const card = {provider: row.provider, row, multi: false, accounts: [accountOf(row, now, {single: true})]};
+function singleCard(row, hidePersonalInfo) {
+    const card = {provider: row.provider, row, multi: false, accounts: [accountOf(row, {single: true})]};
     labelAccounts(card, hidePersonalInfo);
     card.row = card.accounts[0].row;
     return card;
@@ -98,22 +95,22 @@ function primaryAccount(accounts) {
 }
 
 // rows → [{provider, row, multi, accounts: [{id, source, label, ordinal,
-// active, updatedAt, ageSecs, freshness, error, stale, row}]}], in row order. Without
+// active, updatedAt, error, stale, row}]}], in row order. Without
 // the capability every row is its own card, as before; with it, a provider
 // with any row that carries an accountId gets one card holding all its rows.
 // Serve tags all or nothing per provider; an untagged row of such a provider
 // (an older or odd serve) still joins that card, as an account without an id,
 // so nothing renders twice. hidePersonalInfo: see labelAccounts.
-export function buildCards(rows, {accountRows = false, now = Date.now(), hidePersonalInfo = false} = {}) {
+export function buildCards(rows, {accountRows = false, hidePersonalInfo = false} = {}) {
     const list = Array.isArray(rows) ? rows.filter(row => row && typeof row === 'object') : [];
     if (!accountRows)
-        return list.map(row => singleCard(row, now, hidePersonalInfo));
+        return list.map(row => singleCard(row, hidePersonalInfo));
     const tagged = new Set(list.filter(hasAccountId).map(row => row.provider));
     const cards = [];
     const grouped = new Map();
     for (const row of list) {
         if (!tagged.has(row.provider)) {
-            cards.push(singleCard(row, now, hidePersonalInfo));
+            cards.push(singleCard(row, hidePersonalInfo));
             continue;
         }
         let card = grouped.get(row.provider);
@@ -122,7 +119,7 @@ export function buildCards(rows, {accountRows = false, now = Date.now(), hidePer
             grouped.set(row.provider, card);
             cards.push(card);
         }
-        card.accounts.push(accountOf(row, now));
+        card.accounts.push(accountOf(row));
     }
     for (const card of grouped.values()) {
         card.multi = card.accounts.length > 1;
@@ -247,15 +244,6 @@ export function mergeStale(previous, fresh) {
         merged.push(row);
     }
     return merged;
-}
-
-// What a multi-account card's detail view depends on, for its render cache.
-export function accountsRenderKey(card) {
-    if (!card?.multi)
-        return '';
-    return JSON.stringify(card.accounts.map(account => [
-        account.id, account.label, account.active, account.freshness, account.error, account.stale,
-    ]));
 }
 
 // After serve removed a Provider Account: drop its row, and when fewer than

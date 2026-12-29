@@ -13,6 +13,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {soleAccount} from './accountactions.js';
 import {capName} from './brandtext.js';
 import {createCliRunner} from './cliprocess.js';
 import {FakeServe} from './fakeserve.js';
@@ -1009,6 +1010,37 @@ export function startUISmoke(extension, resultPath, helpers) {
     const detailActors = () => descendants(extension._indicator._detailBox);
     const control = id => detailActors().find(actor => actor._usagebarControlId === id);
 
+    // Five minutes with unchanged data: the open detail keeps every widget, and
+    // only its texts follow the clock. Renders at each minute, then at now.
+    const keepsWidgets = (name, assertions) => {
+        const realNow = Date.now;
+        extension._render();
+        const before = detailActors();
+        const texts = () => detailActors().filter(actor => actor instanceof St.Label).map(actor => actor.text);
+        const shown = texts();
+        const kept = () => {
+            const actors = detailActors();
+            return actors.length === before.length && actors.every((actor, index) => actor === before[index]);
+        };
+        const minutes = [];
+        let changed = [];
+        try {
+            for (let minute = 1; minute <= 5; minute++) {
+                Date.now = () => realNow() + minute * 60000;
+                extension._render();
+                minutes.push(kept());
+            }
+            changed = texts().filter((text, index) => text !== shown[index]);
+        } finally {
+            Date.now = realNow;
+            extension._render();
+        }
+        assertions.push(assertion(`${name}: an unchanged detail keeps its widgets for five minutes`,
+            before.length > 20 && minutes.every(Boolean), {actors: before.length, minutes}));
+        assertions.push(assertion(`${name}: its countdowns still move`,
+            changed.length > 0, {changed}));
+    };
+
     // Focus stays on a button of the head and of the error banner while a
     // countdown changes, and moves to its successor when its section is rebuilt.
     const detailFocus = assertions => {
@@ -1035,29 +1067,60 @@ export function startUISmoke(extension, resultPath, helpers) {
         }
     };
 
-    // An open chart tooltip survives a new percentage and closes on leaving.
-    const detailTooltip = (assertions, attempt = 0) => {
-        const step = () => Math.floor(Date.now() / 30000);
-        const startedAt = step();
+    // An open chart tooltip survives a countdown change and a new percentage,
+    // and closes on leaving.
+    const detailTooltip = assertions => {
         showDetail(42, 3);
         const slot = detailActors().find(actor => actor._segs);
         slot?.set_hover(true);
         const tooltip = extension._indicator._tooltip;
         const opened = tooltip.visible;
-        showDetail(57, 3);
+        const kept = () => tooltip.visible && detailActors().includes(slot);
+        const texts = () => detailActors().filter(actor => actor instanceof St.Label).map(actor => actor.text);
+        const resets = () => texts().filter(text => /^Resets in /.test(text)).join();
+        const before = resets();
+        showDetail(42, 2);
+        assertions.push(assertion('an open chart tooltip survives a countdown change',
+            opened && kept() && before !== resets(), {opened, kept: kept(), before, after: resets()}));
+        showDetail(57, 2);
         const percents = detailActors().filter(actor => actor.has_style_class_name?.('usagebar-worst'))
             .map(actor => actor.text);
-        const kept = tooltip.visible && detailActors().includes(slot);
-        // The chart is still rebuilt every 30 seconds: if that just happened, look again.
-        if (step() !== startedAt && attempt < 2) {
-            detailTooltip(assertions, attempt + 1);
-            return;
-        }
         assertions.push(assertion('an open chart tooltip survives a new percentage',
-            opened && kept && percents.join() === '57%', {opened, kept, percents}));
+            kept() && percents.join() === '57%', {kept: kept(), percents}));
         extension._selectedProvider = null;
         extension._render();
         assertions.push(assertion('leaving the detail closes its tooltip', !tooltip.visible));
+    };
+
+    // On a card with several accounts the focus stays on an account's button
+    // across a refresh, follows it when the block is rebuilt, and goes to the
+    // next control when the account is gone.
+    const accountFocus = (assertions, next) => {
+        const card = extension._accountCards.get('openrouter');
+        const [first, last] = card.accounts;
+        const id = `rename:${first.id}`;
+        const button = control(id);
+        button?.grab_key_focus();
+        const focused = () => global.stage.get_key_focus();
+        const show = accounts => {
+            extension._accountCards = new Map(extension._accountCards)
+                .set('openrouter', {...card, accounts});
+            extension._render();
+        };
+        extension._usage.refreshAfterChange().then(() => {
+            extension._render();
+            assertions.push(assertion("focus stays on an account's button across a refresh",
+                button && focused() === button && control(id) === button));
+            show([{...first, active: !first.active}, last]);
+            const successor = control(id);
+            assertions.push(assertion("focus moves to the same account's button when its block is rebuilt",
+                successor && successor !== button && focused() === successor));
+            show([{...last, ordinal: 1}, {...last, id: 'token:another', ordinal: 2}]);
+            assertions.push(assertion('focus moves to the next control when the account is gone',
+                !control(id) && focused() && focused() === control(`rename:${last.id}`),
+                {focus: focused()?._usagebarControlId ?? null}));
+            show(card.accounts);
+        }).then(next, next);
     };
 
     // The popover's All tab, then one provider's detail view, over fixture
@@ -1136,6 +1199,8 @@ export function startUISmoke(extension, resultPath, helpers) {
                     capture('popover-detail.png', () => {
                         try {
                             detailFocus(assertions);
+                            showDetail(42, 3);
+                            keepsWidgets('single account', assertions);
                             detailTooltip(assertions);
                         } catch (error) {
                             done_(error);
@@ -1370,7 +1435,15 @@ export function startUISmoke(extension, resultPath, helpers) {
                     finish(assertions, error);
                     return;
                 }
-                capture('accounts-provider-openrouter.png', () => privateLabels());
+                capture('accounts-provider-openrouter.png', () => {
+                    keepsWidgets('several accounts', assertions);
+                    accountFocus(assertions, error => {
+                        if (error)
+                            finish(assertions, error);
+                        else
+                            privateLabels();
+                    });
+                });
             });
         };
         // Hide Personal Info: ordinals by account id (Work's sorts
@@ -1518,7 +1591,8 @@ export function startUISmoke(extension, resultPath, helpers) {
     const soleAccountSmoke = assertions => {
         const sole = () => {
             const row = extension._rows.find(r => r.provider === 'openrouter');
-            return row ? extension._soleAccount(row) : null;
+            return row ? soleAccount(row, !!extension._accountCards.get('openrouter')?.multi,
+                extension._usage.state.accountLists.get('openrouter')) : null;
         };
         const actionButtons = () => descendants(extension._indicator._detailBox)
             .filter(actor => actor.style_class?.includes('usagebar-account-action'));

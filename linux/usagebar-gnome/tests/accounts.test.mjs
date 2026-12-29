@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
     ACCOUNT_ROWS_CAPABILITY,
     accountKey,
-    accountsRenderKey,
     agoText,
     buildCards,
     forgetAccount,
@@ -17,7 +16,7 @@ import {
 } from '../usagebar@felipearosr.github.io/accounts.js';
 import {readReport} from '../usagebar@felipearosr.github.io/clicompat.js';
 
-const NOW = Date.parse('2026-11-10T12:00:00Z');
+const FIVE_MINUTES_AGO = Date.parse('2026-11-10T11:55:00Z');
 const PERSONAL = 'token:6f0c2a9e-1b4d-4c8a-9e2f-0a1b2c3d4e5f';
 const WORK = 'token:0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70';
 
@@ -56,15 +55,15 @@ test('the /health capability report carries providerAccountRows', () => {
 });
 
 test('one card per provider with one row per account, active marking and freshness', () => {
-    const cards = buildCards(accountPayload(), {accountRows: true, now: NOW});
+    const cards = buildCards(accountPayload(), {accountRows: true});
     assert.deepEqual(cards.map(card => [card.provider, card.multi, card.accounts.length]),
         [['claude', false, 1], ['openrouter', true, 2]]);
     const openrouter = cards[1];
     assert.deepEqual(openrouter.accounts.map(a => ({id: a.id, source: a.source, label: a.label, active: a.active,
-        freshness: a.freshness, error: a.error})), [
-        {id: PERSONAL, source: 'token', label: 'Personal', active: false, freshness: null,
+        updatedAt: a.updatedAt, error: a.error})), [
+        {id: PERSONAL, source: 'token', label: 'Personal', active: false, updatedAt: null,
             error: 'OpenRouter rejected the key'},
-        {id: WORK, source: 'token', label: 'Work', active: true, freshness: 'updated 5m ago', error: null},
+        {id: WORK, source: 'token', label: 'Work', active: true, updatedAt: FIVE_MINUTES_AGO, error: null},
     ]);
     // Each account row keeps its own Quota; the failing one has none borrowed.
     assert.equal(openrouter.accounts[1].row.usage.primary.usedPercent, 64);
@@ -76,32 +75,31 @@ test('one card per provider with one row per account, active marking and freshne
 
 test('without an active account the card follows the first account with Quota', () => {
     const rows = accountPayload().map(row => ({...row, active: false}));
-    const card = buildCards(rows, {accountRows: true, now: NOW})[1];
+    const card = buildCards(rows, {accountRows: true})[1];
     assert.equal(card.row.accountId, WORK);
     assert.equal(card.accounts.some(account => account.active), false);
 });
 
 test('a payload without the capability gives today\'s single-account cards', () => {
     const rows = singlePayload();
-    for (const options of [{now: NOW}, {accountRows: false, now: NOW}]) {
+    for (const options of [{}, {accountRows: false}]) {
         const cards = buildCards(rows, options);
         assert.deepEqual(cards.map(card => [card.provider, card.multi, card.accounts.length]),
             [['claude', false, 1], ['openrouter', false, 1]]);
         assert.deepEqual(primaryRows(cards), rows);
         assert.equal(cards[1].accounts[0].active, true);
         assert.equal(cards[1].accounts[0].label, 'Work');
-        assert.equal(cards[1].accounts[0].freshness, 'updated 5m ago');
-        assert.equal(accountsRenderKey(cards[1]), '');
+        assert.equal(cards[1].accounts[0].updatedAt, FIVE_MINUTES_AGO);
     }
     // Even account rows stay one card each when the capability is missing.
-    const cards = buildCards(accountPayload(), {now: NOW});
+    const cards = buildCards(accountPayload());
     assert.deepEqual(cards.map(card => card.multi), [false, false, false]);
     assert.deepEqual(primaryRows(cards), accountPayload());
 });
 
 test('with the capability, rows without an account id still render as before', () => {
     const rows = singlePayload();
-    const cards = buildCards(rows, {accountRows: true, now: NOW});
+    const cards = buildCards(rows, {accountRows: true});
     assert.deepEqual(primaryRows(cards), rows);
     assert.deepEqual(cards.map(card => card.multi), [false, false]);
 });
@@ -117,8 +115,8 @@ test('a stale error row borrows only its own account\'s last Quota', () => {
     assert.equal(byId.get(WORK).stale, true);
     // The carried Quota keeps the time it was fetched, so the card never says "just now" over old numbers.
     assert.equal(byId.get(WORK).updatedAt, '2026-11-10T11:55:00Z');
-    const work = buildCards(merged, {accountRows: true, now: NOW})[1].accounts[1];
-    assert.equal(work.freshness, 'updated 5m ago');
+    const work = buildCards(merged, {accountRows: true})[1].accounts[1];
+    assert.equal(work.updatedAt, FIVE_MINUTES_AGO);
     assert.equal(work.error, 'timed out');
     // Personal had Quota before, but its fresh row was the error row: Work's never moves onto it.
     assert.equal(byId.get(PERSONAL).usage.primary.usedPercent, 12);
@@ -141,7 +139,7 @@ test('an untagged provider error keeps every account\'s last Quota, stale', () =
     assert.ok(openrouter.every(row => row.active === false));
     assert.equal(openrouter[1].usage.primary.usedPercent, 64);
     assert.equal(openrouter[1].updatedAt, '2026-11-10T11:55:00Z');
-    const cards = buildCards(merged, {accountRows: true, now: NOW});
+    const cards = buildCards(merged, {accountRows: true});
     assert.deepEqual(cards.map(card => [card.provider, card.multi]), [['claude', false], ['openrouter', true]]);
     assert.equal(cards[1].row.accountId, WORK);
     // Nothing tagged before: the row stays a provider error as it always was.
@@ -152,7 +150,7 @@ test('an untagged provider error keeps every account\'s last Quota, stale', () =
 
 test('an untagged row joins its provider\'s account card instead of a second card', () => {
     const rows = [...accountPayload(), {provider: 'openrouter', source: 'api', error: {message: 'odd'}}];
-    const cards = buildCards(rows, {accountRows: true, now: NOW});
+    const cards = buildCards(rows, {accountRows: true});
     assert.deepEqual(cards.map(card => card.provider), ['claude', 'openrouter']);
     assert.deepEqual(cards[1].accounts.map(account => account.id), [PERSONAL, WORK, null]);
     assert.equal(cards[1].row.accountId, WORK);
@@ -162,14 +160,6 @@ test('account keys separate accounts and fall back to the provider', () => {
     const [claude, personal, work] = accountPayload();
     assert.equal(accountKey(claude), 'claude');
     assert.notEqual(accountKey(personal), accountKey(work));
-});
-
-test('the render key changes with an account\'s state', () => {
-    const before = buildCards(accountPayload(), {accountRows: true, now: NOW})[1];
-    const later = buildCards(accountPayload(), {accountRows: true, now: NOW + 10 * 60 * 1000})[1];
-    assert.notEqual(accountsRenderKey(before), accountsRenderKey(later));
-    assert.equal(accountsRenderKey(before),
-        accountsRenderKey(buildCards(accountPayload(), {accountRows: true, now: NOW})[1]));
 });
 
 test('freshness text', () => {
@@ -200,7 +190,7 @@ function headroomPayload({personalWeekly = 50} = {}) {
 const cardMap = cards => new Map(cards.filter(card => card.multi).map(card => [card.provider, card]));
 
 test('the panel icon source defaults to the active account', () => {
-    const cards = buildCards(headroomPayload(), {accountRows: true, now: NOW});
+    const cards = buildCards(headroomPayload(), {accountRows: true});
     const rows = primaryRows(cards);
     assert.deepEqual(ICON_SOURCES, ['active', 'most-headroom']);
     assert.equal(panelAccount(cards[1]).id, WORK);
@@ -210,7 +200,7 @@ test('the panel icon source defaults to the active account', () => {
 });
 
 test('most headroom picks the lowest chip percent, skipping error and usage-less rows', () => {
-    const cards = buildCards(headroomPayload(), {accountRows: true, now: NOW});
+    const cards = buildCards(headroomPayload(), {accountRows: true});
     assert.equal(panelAccount(cards[1], 'most-headroom').id, PERSONAL);
     const chips = panelRows(primaryRows(cards), cardMap(cards), 'most-headroom');
     assert.equal(chips[0], cards[0].row);
@@ -219,22 +209,22 @@ test('most headroom picks the lowest chip percent, skipping error and usage-less
 
 test('an account\'s chip percent is its most-used window, as the chip shows', () => {
     // Personal's 30% session hides a 70% weekly window: Work's 64% has more headroom.
-    const cards = buildCards(headroomPayload({personalWeekly: 70}), {accountRows: true, now: NOW});
+    const cards = buildCards(headroomPayload({personalWeekly: 70}), {accountRows: true});
     assert.equal(panelAccount(cards[1], 'most-headroom').id, WORK);
 });
 
 test('most headroom ties keep the active account and falls back to it without candidates', () => {
-    const tie = buildCards(headroomPayload({personalWeekly: 64}), {accountRows: true, now: NOW});
+    const tie = buildCards(headroomPayload({personalWeekly: 64}), {accountRows: true});
     assert.equal(panelAccount(tie[1], 'most-headroom').id, WORK);
     const none = buildCards(headroomPayload().map(row => row.provider === 'openrouter'
-        ? {...row, usage: undefined, stale: true} : row), {accountRows: true, now: NOW});
+        ? {...row, usage: undefined, stale: true} : row), {accountRows: true});
     assert.equal(panelAccount(none[1], 'most-headroom').id, WORK);
 });
 
 test('with one account the panel rows are exactly the popover rows for either source', () => {
     for (const [payload, accountRows] of [[singlePayload(), false], [accountPayload().slice(0, 1), true],
         [[headroomPayload()[1]], true]]) {
-        const cards = buildCards(payload, {accountRows, now: NOW});
+        const cards = buildCards(payload, {accountRows});
         const rows = primaryRows(cards);
         for (const source of ICON_SOURCES) {
             const chips = panelRows(rows, cardMap(cards), source);
@@ -245,7 +235,7 @@ test('with one account the panel rows are exactly the popover rows for either so
 });
 
 test('notification rows expand multi-account cards with their display labels', () => {
-    const cards = buildCards(headroomPayload(), {accountRows: true, now: NOW});
+    const cards = buildCards(headroomPayload(), {accountRows: true});
     const rows = primaryRows(cards).map(row => ({...row, enriched: true}));
     const notify = notificationRows(rows, cardMap(cards));
     assert.deepEqual(notify.map(row => [row.provider, row.accountId ?? null, row.accountLabel ?? null]), [
@@ -263,7 +253,7 @@ test('notification rows expand multi-account cards with their display labels', (
 });
 
 test('with Hide Personal Info the notification rows carry ordinal labels only', () => {
-    const cards = buildCards(headroomPayload(), {accountRows: true, now: NOW, hidePersonalInfo: true});
+    const cards = buildCards(headroomPayload(), {accountRows: true, hidePersonalInfo: true});
     const notify = notificationRows(primaryRows(cards), cardMap(cards));
     const labels = new Map(notify.filter(row => row.accountId).map(row => [row.accountId, row.accountLabel]));
     assert.deepEqual([...labels.values()].sort(), ['Account 1', 'Account 2', 'Account 3', 'Account 4']);
@@ -276,7 +266,7 @@ test('without an active account the primary is picked by account id, not row ord
     // Work's id sorts first and has Quota.
     for (const payload of [rows, reversed]) {
         for (const hidePersonalInfo of [false, true]) {
-            const card = buildCards(payload, {accountRows: true, now: NOW, hidePersonalInfo})[1];
+            const card = buildCards(payload, {accountRows: true, hidePersonalInfo})[1];
             assert.equal(card.row.accountId, WORK);
         }
     }
@@ -288,7 +278,7 @@ test('most headroom ties among other accounts go to the lowest account id', () =
         {provider: 'openrouter', accountId: PERSONAL, accountLabel: 'Personal', usage: {primary: window(10)}},
     ]);
     for (const payload of [rows, [rows[0], rows[1], rows[3], rows[2]]]) {
-        const card = buildCards(payload, {accountRows: true, now: NOW})[1];
+        const card = buildCards(payload, {accountRows: true})[1];
         assert.equal(panelAccount(card, 'most-headroom').id, PERSONAL);
     }
 });
@@ -339,14 +329,13 @@ test('forgetAccount drops the only account\'s untagged row, so an error can\'t s
 
 test('a single untagged row keeps its card shape', () => {
     const row = singlePayload()[1];
-    const updatedAt = Date.parse('2026-11-10T11:55:00Z');
-    assert.deepEqual(buildCards([row], {accountRows: true, now: NOW}), [{
+    assert.deepEqual(buildCards([row], {accountRows: true}), [{
         provider: 'openrouter',
         row,
         multi: false,
         accounts: [{
-            id: null, source: null, label: 'Work', ordinal: 1, active: true, updatedAt, ageSecs: 300,
-            freshness: 'updated 5m ago', error: null, stale: false, row,
+            id: null, source: null, label: 'Work', ordinal: 1, active: true, updatedAt: FIVE_MINUTES_AGO,
+            error: null, stale: false, row,
         }],
     }]);
 });
@@ -367,7 +356,7 @@ test('managed Codex accounts and the everyday login share one Codex card', () =>
             accountSource: 'codex-managed', accountLabel: 'work@example.com', active: false,
             updatedAt: '2026-11-10T11:58:00Z', usage: {primary: window(71), updatedAt: '2026-11-10T11:58:00Z'}},
     ];
-    const cards = buildCards(rows, {accountRows: true, now: NOW});
+    const cards = buildCards(rows, {accountRows: true});
     assert.equal(cards.length, 1);
     const [card] = cards;
     assert.equal(card.multi, true);
@@ -379,7 +368,7 @@ test('managed Codex accounts and the everyday login share one Codex card', () =>
 
     // Without managed accounts serve sends upstream's untagged row: today's card.
     const plain = buildCards([{provider: 'codex', source: 'oauth', account: 'me@example.com',
-        usage: {primary: window(18), updatedAt: '2026-11-10T11:59:00Z'}}], {accountRows: true, now: NOW});
+        usage: {primary: window(18), updatedAt: '2026-11-10T11:59:00Z'}}], {accountRows: true});
     assert.equal(plain.length, 1);
     assert.equal(plain[0].multi, false);
     assert.equal(plain[0].accounts[0].id, null);

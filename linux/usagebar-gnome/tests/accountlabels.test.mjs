@@ -35,7 +35,7 @@ function accountRow(provider, accountId, label, {email, org, identityProvider = 
 }
 
 const labelsOf = (rows, options) => accountLabels(rows, options).map(entry => entry.label);
-const cardLabels = (rows, options = {}) => buildCards(rows, {accountRows: true, now: NOW, ...options})
+const cardLabels = (rows, options = {}) => buildCards(rows, {accountRows: true, ...options})
     .map(card => [card.provider, card.accounts.map(account => account.label)]);
 
 test('Hide Personal Info gives every account an ordinal label, ordered by account id', () => {
@@ -46,10 +46,10 @@ test('Hide Personal Info gives every account an ordinal label, ordered by accoun
     ];
     assert.deepEqual(labelsOf(rows, {hidePersonalInfo: true}), ['Account 3', 'Account 1', 'Account 2']);
     // The blocks keep row order, hidden or not, so the toggle never reorders the card.
-    const card = buildCards(rows, {accountRows: true, now: NOW, hidePersonalInfo: true})[0];
+    const card = buildCards(rows, {accountRows: true, hidePersonalInfo: true})[0];
     assert.deepEqual(card.accounts.map(account => [account.label, account.id]),
         [['Account 3', ID_C], ['Account 1', ID_A], ['Account 2', ID_B]]);
-    assert.deepEqual(buildCards(rows, {accountRows: true, now: NOW})[0].accounts.map(account => account.id),
+    assert.deepEqual(buildCards(rows, {accountRows: true})[0].accounts.map(account => account.id),
         [ID_C, ID_A, ID_B]);
     assert.equal(card.row.accountId, ID_C, 'the head still follows the active account');
 });
@@ -60,7 +60,7 @@ test('the ordinal labels are stable across refreshes that reorder the rows', () 
         accountRow('openrouter', ID_A, 'Personal'),
         accountRow('openrouter', ID_B, 'Side project'),
     ];
-    const byId = list => Object.fromEntries(buildCards(list, {accountRows: true, now: NOW, hidePersonalInfo: true})[0]
+    const byId = list => Object.fromEntries(buildCards(list, {accountRows: true, hidePersonalInfo: true})[0]
         .accounts.map(account => [account.id, account.label]));
     const first = byId(rows);
     assert.deepEqual(byId([rows[2], rows[0], rows[1]]), first);
@@ -79,7 +79,7 @@ test('Hide Personal Info scrubs every copy of the label and emails in errors', (
         {provider: 'openrouter', source: 'api', account: 'boss@example.com',
             usage: {primary: window(95), updatedAt: '2026-11-10T11:59:00Z'}},
     ];
-    const cards = buildCards(rows, {accountRows: true, now: NOW, hidePersonalInfo: true});
+    const cards = buildCards(rows, {accountRows: true, hidePersonalInfo: true});
     const rendered = [];
     for (const card of cards) {
         rendered.push(card.row);
@@ -195,11 +195,11 @@ test('without the capability or account ids nothing changes unless Hide Personal
         {provider: 'claude', source: 'oauth', usage: {primary: window(20)}},
         {provider: 'openrouter', source: 'api', account: 'Work', usage: {primary: window(64)}},
     ];
-    const cards = buildCards(rows, {now: NOW});
+    const cards = buildCards(rows);
     assert.deepEqual(primaryRows(cards), rows);
     // No label and no email: the ordinal, never a bare "Account".
     assert.deepEqual(cards.map(card => card.accounts[0].label), ['Account 1', 'Work']);
-    const hidden = buildCards(rows, {now: NOW, hidePersonalInfo: true});
+    const hidden = buildCards(rows, {hidePersonalInfo: true});
     assert.deepEqual(hidden.map(card => card.accounts[0].label), ['Account 1', 'Account 1']);
     assert.equal(hidden[1].row.account, 'Account 1');
     assert.equal('account' in hidden[0].row, false);

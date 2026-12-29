@@ -405,7 +405,7 @@ export class UsageMonitor {
             merged = forgetAccount(merged, provider, id, {sole});
         state.rows = merged;
         state.accountRows = accountRows;
-        this._cards = buildCards(merged, {accountRows, now: this._now()});
+        this._cards = buildCards(merged, {accountRows});
         state.lastFetchAt = this._now();
         // The report may have come in while this fetch was out. Scheduled
         // before the lists go out, whose callbacks may start another fetch.

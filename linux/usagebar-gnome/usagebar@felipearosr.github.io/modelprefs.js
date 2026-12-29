@@ -109,6 +109,18 @@ export function modelColors(provider, {catalog = [], overrides = {}, brand = nul
     return colors;
 }
 
+// modelColors for a chart: the models in `points` that the catalog hasn't seen
+// yet rank by their total there, then come the `extra` names, biggest first.
+export function chartModelColors(provider, {points = [], extra = [], catalog, overrides, brand} = {}) {
+    const totals = new Map();
+    for (const point of points) {
+        for (const [name, value] of point.models)
+            totals.set(name, (totals.get(name) ?? 0) + value);
+    }
+    const names = [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+    return modelColors(provider, {catalog, overrides, brand, names: [...names, ...extra]});
+}
+
 export function isModelHidden(hidden, provider, model) {
     return hidden.has(modelKey(provider, model));
 }

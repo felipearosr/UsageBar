@@ -9,6 +9,7 @@ import {
     fmtUSD,
     SpendView,
     TREND_CHART_DAYS,
+    trendView,
 } from '../usagebar@felipearosr.github.io/spendview.js';
 
 const TODAY = '2026-03-02';
@@ -395,6 +396,57 @@ test('there is no daily series without history', () => {
 
 test('a history of zero days gives an empty daily series', () => {
     assert.deepEqual(chartPoints({historyDays: 0, daily: [{date: TODAY, totalCost: 1}]}, TODAY), []);
+});
+
+const COLORS = new Map([['claude-opus-4-5', '#111111'], ['claude-sonnet-4-5', '#222222']]);
+
+test('the trend stacks the slices smallest first and lists the models largest first', () => {
+    const points = chartPoints(claudeReport(), TODAY, 3);
+    assert.deepEqual(trendView(points, COLORS, '#cc7c5e'), {
+        bars: [
+            {
+                value: 2, tooltip: 'Feb 28\nsonnet-4-5 $2.00', color: '#cc7c5e',
+                slices: [{color: '#222222', value: 2}],
+            },
+            {value: 0, tooltip: 'Mar 1 · no usage', color: '#cc7c5e', slices: []},
+            {
+                value: 4.5, tooltip: 'Mar 2\nopus-4-5 $4.00\nsonnet-4-5 $0.50', color: '#cc7c5e',
+                slices: [{color: '#222222', value: 0.5}, {color: '#111111', value: 4}],
+            },
+        ],
+        legend: [
+            {name: 'opus-4-5', color: '#111111', value: '$4.00', pct: 4 / 6.5 * 100},
+            {name: 'sonnet-4-5', color: '#222222', value: '$2.50', pct: 2.5 / 6.5 * 100},
+        ],
+    });
+});
+
+test('the trend is worded in tokens without a price', () => {
+    const report = {daily: [{date: TODAY, totalTokens: 2000, modelBreakdowns: [
+        {modelName: 'gpt-5', totalTokens: 1500}, {modelName: 'gpt-5-mini', totalTokens: 500},
+    ]}]};
+    const {bars, legend} = trendView(chartPoints(report, TODAY, 1), new Map());
+    assert.equal(bars[0].tooltip, 'Mar 2\ngpt-5 1.5K\ngpt-5-mini 500');
+    assert.deepEqual(legend.map(({value, pct}) => [value, pct]), [['1.5K tok', 75], ['500 tok', 25]]);
+});
+
+test('a model without a color takes the brand color in its bar, else the neutral one', () => {
+    const points = chartPoints(codexReport(), TODAY, 1);
+    const colorsWith = brand => {
+        const {bars: [bar], legend: [entry]} = trendView(points, new Map(), brand);
+        return [bar.color, bar.slices[0].color, entry.color];
+    };
+    assert.deepEqual(colorsWith('#49a3b0'), ['#49a3b0', '#49a3b0', '#9a9996']);
+    assert.deepEqual(colorsWith(undefined), [null, '#9a9996', '#9a9996']);
+});
+
+test('the trend has no legend without a model split, and leaves out zero slices', () => {
+    const point = {value: 1, date: TODAY, cost: 1, tokens: 10};
+    assert.equal(trendView([{...point, models: []}], COLORS).legend, null);
+    assert.deepEqual(trendView([], COLORS), {bars: [], legend: null});
+    const zero = trendView([{...point, models: [['claude-opus-4-5', 0]]}], COLORS);
+    assert.deepEqual(zero.bars[0].slices, []);
+    assert.equal(zero.legend[0].pct, 0);
 });
 
 // ---------- SpendView ----------

@@ -107,6 +107,60 @@ export function chartPoints(report, today, limit = TREND_CHART_DAYS) {
     });
 }
 
+// The color of a model that has none.
+const NEUTRAL_COLOR = '#9a9996';
+
+function modelName(name) {
+    return name.replace(/^claude-/, '');
+}
+
+function trendTooltip(point) {
+    const day = new Date(`${point.date}T12:00:00`)
+        .toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
+    if (!point.models.length)
+        return `${day} · no usage`;
+    const lines = point.models.map(([name, v]) =>
+        `${modelName(name)} ${point.cost !== null ? (fmtUSD(v) ?? '$0.00') : fmtTokens(v)}`);
+    return [day, ...lines].join('\n');
+}
+
+// One row per model, largest first, with its total and share. Null when no
+// day carries a model breakdown.
+function trendLegend(points, colors) {
+    const totals = new Map();
+    for (const point of points) {
+        for (const [name, v] of point.models)
+            totals.set(name, (totals.get(name) ?? 0) + v);
+    }
+    if (!totals.size)
+        return null;
+    const useCost = points.some(point => point.cost !== null);
+    const total = [...totals.values()].reduce((sum, v) => sum + v, 0);
+    return [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({
+        name: modelName(name),
+        color: colors.get(name) ?? NEUTRAL_COLOR,
+        value: useCost ? fmtUSD(value) : `${fmtTokens(value)} tok`,
+        pct: total > 0 ? value / total * 100 : 0,
+    }));
+}
+
+// What the mini bar chart of chartPoints' `points` and its legend draw, as
+// plain data. `colors` is a Map from model name to color. A bar's slices are
+// in drawing order, the smallest on top; a bar without any is drawn whole in
+// `color`, or in the theme's color when that is null.
+export function trendView(points, colors, brand = null) {
+    return {
+        bars: points.map(point => ({
+            value: point.value,
+            tooltip: trendTooltip(point),
+            color: brand || null,
+            slices: point.models.filter(([, v]) => v > 0).reverse()
+                .map(([name, value]) => ({color: colors.get(name) ?? brand ?? NEUTRAL_COLOR, value})),
+        })),
+        legend: trendLegend(points, colors),
+    };
+}
+
 // Cross-provider rollup of every priced cost report: total, per-provider
 // split with a daily cost series each, token KPIs and a per-model
 // breakdown. Null when no report carries a dollar figure.

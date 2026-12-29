@@ -163,16 +163,3 @@ export function rowSwitchView(account, {provider = null, state = null, capabilit
         error,
     };
 }
-
-// What a card's switch rendering depends on, for its render cache. A
-// single-account card ({provider, row}) counts when its row is a claude-swap
-// slot.
-export function switchRenderKey(card, opts = {}) {
-    const sole = card?.multi ? null : soleSwitchAccount(card?.row);
-    if (!card?.multi && !sole)
-        return '';
-    return JSON.stringify((sole ? [sole] : card.accounts).map(account => {
-        const view = rowSwitchView(account, {...opts, provider: card.provider});
-        return [account.id, account.label, view.button, view.reauthenticate, view.enabled, view.progress, view.error];
-    }));
-}

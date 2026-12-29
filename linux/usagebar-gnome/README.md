@@ -284,8 +284,8 @@ download as its last pass, clicking Not now and then Download.
   never changes the scope: a picked Machine that leaves the Sync Group puts it
   back to All Machines in `setSync` or `pick`. The scoping rules, and what the
   Machine pickers list, are in `machinesync.js`. Also the overview, KPI and
-  trend chart arithmetic for a given day, and the token and dollar formatting
-  the popover uses. Tested in `tests/spendview.test.mjs`.
+  trend chart arithmetic for a given day, what a trend chart and its legend
+  draw (`trendView`), and the token and dollar formatting the popover uses. Tested in `tests/spendview.test.mjs`.
 - `usagebar@felipearosr.github.io/fakeserve.js`: canned serve answers for the
   Node tests and the UI smoke, which connects it with `_connectServe`. Does
   not ship.
@@ -333,11 +333,14 @@ download as its last pass, clicking Not now and then Download.
   `tests/planlabel.test.mjs`).
 - `usagebar@felipearosr.github.io/providerview.js` — what each provider's row
   on the All tab and its open detail show, and which of their parts are rebuilt
-  instead of updated in place. The detail's head, status banner, error banner
-  and Quota windows, and those of each account block, come from this view. The
-  account blocks and buttons, credits and Spend are still rebuilt by a key in
-  `extension.js` (pure; tested in
-  `tests/providerview.test.mjs`).
+  instead of updated in place. `providerCardView` is the whole detail, as
+  sections in the order they are drawn: the head and its account buttons, the
+  status and error banners, Quota windows, a block per Provider Account,
+  credits and Spend with its chart. Each section has a `structure` (which
+  widgets) and a `text`. A new part of the card is added there, as a section or
+  a field of one, and then drawn in `extension.js` (`_buildWidgets`). Percents,
+  countdowns and wording go in `text`, so an open card keeps its widgets (pure;
+  tested in `tests/providerview.test.mjs`).
 - `usagebar@felipearosr.github.io/quotatext.js` — the wording of a quota
   window: its short label, color step and reset countdown, in English or
   Spanish (pure; tested in `tests/quotatext.test.mjs`).
