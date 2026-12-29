@@ -67,6 +67,7 @@ import {humanizeSecs, resetText, severity, stringsFor} from './quotatext.js';
 import {capName, logoSvgIsWhite, readableBrandColor, recolorWhiteLogoSvg, surfaceColor} from './brandtext.js';
 import {terminalArgv} from './authlogin.js';
 import {
+    classifyError,
     describeIssue,
     formatAge,
     GROUP_TITLES,
@@ -530,8 +531,6 @@ function smoothPath(cr, pts, top, bot) {
             p2[0], p2[1]);
     }
 }
-
-// ---------- provider status (feeds parsed in statusfeeds.js) ----------
 
 // Codex limit-reset credits (usage.codexResetCredits, oauth source only):
 // "N reset(s) available" + countdown to the nearest expiry. Null when the
@@ -2875,7 +2874,9 @@ export default class UsageBarExtension extends Extension {
             display: DISPLAY,
             accountCard: this._accountCards?.get(row.provider),
             status: this._status?.[row.provider],
-            feedHealth: row.error && row.provider === 'claude' ? this._claudeFeedHealth() : null,
+            // Read from local files, so only for the error it can explain.
+            feedHealth: row.provider === 'claude' && classifyError(row.error) === 'rate_limited'
+                ? this._claudeFeedHealth() : null,
             retrying: this._usage.state.retrying,
         };
     }
@@ -4808,7 +4809,7 @@ export default class UsageBarExtension extends Extension {
             hintLabel.clutter_text.line_wrap = true;
             hintLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
             hintRow.add_child(hintLabel);
-            hintRow.add_child(this._buildFeedSetupButton(() => dialog.close()));
+            hintRow.add_child(this._buildFeedSetupButton({onBeforeOpen: () => dialog.close()}));
             body.add_child(hintRow);
         }
 
@@ -4875,14 +4876,14 @@ export default class UsageBarExtension extends Extension {
         return suggestFeed(row, state, health) ? feedHint(health) : null;
     }
 
-    _buildFeedSetupButton(onBeforeOpen = null) {
+    _buildFeedSetupButton({account = '', onBeforeOpen = null} = {}) {
         const button = new St.Button({
             label: 'Set up…',
             style_class: 'usagebar-issue-btn usagebar-issue-btn-primary',
             can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        asControl('feed-setup', button).connect('clicked', () => {
+        asControl(`feed-setup:${account}`, button).connect('clicked', () => {
             onBeforeOpen?.();
             this._feedHealthCache = null;
             this._openPrefsPage('claude-feed');
@@ -4928,7 +4929,7 @@ export default class UsageBarExtension extends Extension {
             hintLabel = wrapped('usagebar-dim usagebar-feed-hint-text');
             hintLabel.y_align = Clutter.ActorAlign.CENTER;
             hintRow.add_child(hintLabel);
-            hintRow.add_child(this._buildFeedSetupButton());
+            hintRow.add_child(this._buildFeedSetupButton({account}));
             box.add_child(hintRow);
         }
         const update = text => {

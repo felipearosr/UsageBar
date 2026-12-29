@@ -179,16 +179,8 @@
   spacing: 10px;
 }
 
-.usagebar-card {
-  background-color: rgba(128, 128, 128, 0.12);
-  border-radius: 12px;
-  padding: 12px 14px;
-  margin: 4px 0;
-  spacing: 4px;
-}
-
-/* Per-provider tabs: same content, no card chrome — sections are split by
-   .usagebar-separator rules instead. */
+/* A provider's own view: no card chrome, its sections are split by
+   .usagebar-separator rules. */
 .usagebar-card-flat {
   padding: 4px 12px;
   margin: 4px 0;
@@ -1653,10 +1645,6 @@
 
 .usagebar-light .usagebar-compact-content-btn {
   background-color: transparent;
-}
-
-.usagebar-light .usagebar-card {
-  background-color: rgba(115, 115, 115, 0.12);
 }
 
 .usagebar-light .usagebar-separator {

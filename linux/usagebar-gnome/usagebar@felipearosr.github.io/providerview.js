@@ -79,7 +79,6 @@ export function detailPayloadKey(row) {
             })),
         },
         pace: [0, 1, 2].map(slot => paceKey(paceOf(row, slot))),
-        credits: detailCreditsKey(row),
     });
 }
 

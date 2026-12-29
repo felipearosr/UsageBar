@@ -745,10 +745,6 @@ test('the credits key changes with a credit, not with a percent', () => {
         r => { r.usage.codexResetCredits.credits[0].expires_at = '2026-11-21T12:00:00Z'; },
     ]) {
         assert.notEqual(keyAfter(change), key);
-        // The account blocks' key still tells them apart too.
-        const copy = structuredClone(row);
-        change(copy);
-        assert.notEqual(detailPayloadKey(copy), detailPayloadKey(row));
     }
     assert.equal(typeof detailCreditsKey({provider: 'codex'}), 'string');
 });
