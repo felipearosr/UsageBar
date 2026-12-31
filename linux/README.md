@@ -80,7 +80,7 @@ killed on disable). No daemons to babysit, nothing listening beyond
 
 | | |
 |---|---|
-| [`usagebar-gnome/`](usagebar-gnome/) | **GNOME Shell extension** — the primary surface. Pure GJS (St/Clutter), GNOME 46, 49 & 50, Wayland and X11. Everything above lives here. |
+| [`usagebar-gnome/`](usagebar-gnome/) | **GNOME Shell extension** — the primary surface. Pure GJS (St/Clutter), GNOME 46, 49, 50 & 51, Wayland and X11. Everything above lives here. |
 | [`codexbar-tray/`](codexbar-tray/) | **Tauri tray app** — fallback for non-GNOME desktops (KDE, XFCE, …). Tray icon, text usage menu, popup window. Rust core, 15 tests. |
 
 Both talk to the `codexbar` CLI (`GET /usage`, `GET /cost` from

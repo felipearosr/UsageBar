@@ -21,6 +21,7 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
@@ -159,6 +160,12 @@ import {
     watchState,
 } from './terminalwatch.js';
 import {feedHint, suggestFeed} from './statuslinefeed.js';
+
+// Stacks an St.BoxLayout's children top to bottom. GNOME 48 replaced its
+// `vertical` property with `orientation`, and GNOME 51 removed the old one.
+const VERTICAL = parseInt(Config.PACKAGE_VERSION) >= 48
+    ? {orientation: Clutter.Orientation.VERTICAL}
+    : {vertical: true};
 
 const REQUEST_TIMEOUT_SECS = 120;
 // A claude-swap switch is a credential transaction serve never cancels: its
@@ -774,7 +781,7 @@ class UsageBarIndicator extends PanelMenu.Button {
         // menu body: a layer stacked above menu.box (inside the BoxPointer,
         // so it stays in the menu's grab), so opening it moves nothing and
         // the footer rows can't paint over it.
-        this._scopeListHost = new St.BoxLayout({vertical: true, visible: false, style_class: 'usagebar-scope-layer'});
+        this._scopeListHost = new St.BoxLayout({...VERTICAL, visible: false, style_class: 'usagebar-scope-layer'});
         this._scopeListHost._usagebarPlace = () => {
             // Left edge on the toggle's, the right inset the same.
             const stack = this.menu.box.get_parent();
@@ -818,7 +825,7 @@ class UsageBarIndicator extends PanelMenu.Button {
 
         const detailItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
         detailItem.add_style_class_name('usagebar-detail-item');
-        this._detailBox = new St.BoxLayout({vertical: true, x_expand: true});
+        this._detailBox = new St.BoxLayout({...VERTICAL, x_expand: true});
         detailItem.add_child(this._detailBox);
         this.menu.addMenuItem(detailItem);
 
@@ -830,7 +837,7 @@ class UsageBarIndicator extends PanelMenu.Button {
         // Floating model-share table shown while the chart legend is
         // hovered; same lifecycle as the tooltip.
         this._modelTable = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             style_class: 'usagebar-model-table',
             visible: false,
         });
@@ -2205,7 +2212,7 @@ export default class UsageBarExtension extends Extension {
                 child.destroy();
         }
         const box = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             x_expand: true,
             style_class: 'usagebar-onboarding',
         });
@@ -2253,7 +2260,7 @@ export default class UsageBarExtension extends Extension {
             return;
 
         const box = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             x_expand: true,
             style_class: 'usagebar-onboarding usagebar-logo-prompt',
         });
@@ -2393,7 +2400,7 @@ export default class UsageBarExtension extends Extension {
         }
 
         const box = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             x_expand: true,
             style_class: 'usagebar-machines',
         });
@@ -2408,7 +2415,7 @@ export default class UsageBarExtension extends Extension {
         }
 
         // Stale data stays readable but greyed out.
-        const content = new St.BoxLayout({vertical: true, x_expand: true});
+        const content = new St.BoxLayout({...VERTICAL, x_expand: true});
         if (view.stale) {
             content.add_style_class_name('usagebar-machines-stale');
             content.opacity = 128; // St CSS has no opacity property
@@ -2428,7 +2435,7 @@ export default class UsageBarExtension extends Extension {
                 }));
             }
             if (view.machines.length) {
-                const table = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-mtable'});
+                const table = new St.BoxLayout({...VERTICAL, x_expand: true, style_class: 'usagebar-mtable'});
                 const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-mtable-head'});
                 head.add_child(new St.Label({text: 'MACHINE', x_expand: true}));
                 for (const cell of this._machineCells('TODAY', '30 DAYS', 'SHARE'))
@@ -2517,7 +2524,7 @@ export default class UsageBarExtension extends Extension {
     // 30 days and its share of the total.
     _buildMachineRow(machine) {
         const row = new St.BoxLayout({x_expand: true});
-        const name = new St.BoxLayout({vertical: true, x_expand: true});
+        const name = new St.BoxLayout({...VERTICAL, x_expand: true});
         const title = new St.BoxLayout({style_class: 'usagebar-mtable-title'});
         title.add_child(new St.Widget({
             style_class: 'usagebar-mtable-color',
@@ -2572,7 +2579,7 @@ export default class UsageBarExtension extends Extension {
     // One Machine's detail, or every Machine's combined ('all').
     _buildMachineDetail(d) {
         const card = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             x_expand: true,
             style_class: 'usagebar-card-flat usagebar-machine-detail',
         });
@@ -2620,7 +2627,7 @@ export default class UsageBarExtension extends Extension {
         head.add_child(badge);
         // Name over one muted line of details: status, this Machine, share.
         const titleBox = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
             style_class: 'usagebar-machine-title',
@@ -2651,7 +2658,7 @@ export default class UsageBarExtension extends Extension {
             const kpiRow = new St.BoxLayout({x_expand: true, style_class: 'usagebar-kpi-row'});
             d.kpis.slice(i, i + 2).forEach((kpi, col) => {
                 const cell = new St.BoxLayout({
-                    vertical: true,
+                    ...VERTICAL,
                     ...(col === 0 ? {width: KPI_COL_WIDTH} : {x_expand: true}),
                 });
                 cell.add_child(new St.Label({text: kpi.title, style_class: 'usagebar-dim'}));
@@ -2823,7 +2830,7 @@ export default class UsageBarExtension extends Extension {
     // shown. Slots share a parent instead of nesting boxes, so the parent's
     // spacing also holds between them. `view` is what it shows.
     _newDetailCard() {
-        const box = new St.BoxLayout({vertical: true, style_class: 'usagebar-card-flat', x_expand: true});
+        const box = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-card-flat', x_expand: true});
         const head = new St.BoxLayout({x_expand: true, style_class: 'usagebar-detail-head'});
         box.add_child(head);
         const slot = (parent, actors = []) => ({parent, actors, update: null});
@@ -2918,16 +2925,16 @@ export default class UsageBarExtension extends Extension {
         this._hideModelTable();
         let view = this._overviewView;
         if (!view) {
-            const container = new St.BoxLayout({vertical: true, x_expand: true});
+            const container = new St.BoxLayout({...VERTICAL, x_expand: true});
             view = {
                 container,
-                spendCard: new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-spend-card'}),
-                issuesHost: new St.BoxLayout({vertical: true, x_expand: true}),
+                spendCard: new St.BoxLayout({...VERTICAL, x_expand: true, style_class: 'usagebar-spend-card'}),
+                issuesHost: new St.BoxLayout({...VERTICAL, x_expand: true}),
                 issuesKey: null,
-                promptHost: new St.BoxLayout({vertical: true, x_expand: true}),
+                promptHost: new St.BoxLayout({...VERTICAL, x_expand: true}),
                 promptKey: null,
-                summaryHost: new St.BoxLayout({vertical: true, x_expand: true}),
-                rowsBox: new St.BoxLayout({vertical: true, x_expand: true}),
+                summaryHost: new St.BoxLayout({...VERTICAL, x_expand: true}),
+                rowsBox: new St.BoxLayout({...VERTICAL, x_expand: true}),
                 emptyLabel: new St.Label({
                     text: 'No usage data yet.',
                     style_class: 'usagebar-dim usagebar-detail-empty',
@@ -2938,7 +2945,7 @@ export default class UsageBarExtension extends Extension {
             };
             container.add_child(view.issuesHost);
             container.add_child(view.promptHost);
-            const spendBody = new St.BoxLayout({vertical: true, x_expand: true});
+            const spendBody = new St.BoxLayout({...VERTICAL, x_expand: true});
             spendBody.add_child(new St.Label({text: 'Spend', style_class: 'usagebar-spend-label'}));
             spendBody.add_child(view.summaryHost);
             view.spendCard.add_child(spendBody);
@@ -3058,7 +3065,7 @@ export default class UsageBarExtension extends Extension {
     // max value. `bars` is trendView's (spendview.js): a day split by model is
     // a stack of colored slices, any other day one plain bar.
     _buildTrendChart(bars) {
-        const wrap = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-chart-wrap'});
+        const wrap = new St.BoxLayout({...VERTICAL, x_expand: true, style_class: 'usagebar-chart-wrap'});
         const chart = new St.BoxLayout({x_expand: true, height: CHART_HEIGHT, style_class: 'usagebar-chart'});
         const max = Math.max(...bars.map(({value}) => value), 0);
         // Each day is a full-height reactive slot (so short bars are easy
@@ -3068,7 +3075,7 @@ export default class UsageBarExtension extends Extension {
             const barH = ratio > 0 ? Math.max(3, Math.round(ratio * CHART_HEIGHT)) : 1;
             // Right-aligned in its slot: the slot's extra width is the gap
             // before the bar, so the last bar (today) ends flush right.
-            const stack = new St.BoxLayout({vertical: true, x_align: Clutter.ActorAlign.END});
+            const stack = new St.BoxLayout({...VERTICAL, x_align: Clutter.ActorAlign.END});
             const segs = [];
             if (!slices.length) {
                 const bar = new St.Widget({style_class: 'usagebar-chart-bar'});
@@ -3101,7 +3108,7 @@ export default class UsageBarExtension extends Extension {
                     segs.push({widget: seg, h: hs[i]});
                 });
             }
-            const slot = new St.BoxLayout({vertical: true, reactive: true, track_hover: true});
+            const slot = new St.BoxLayout({...VERTICAL, reactive: true, track_hover: true});
             slot.add_child(new St.Widget({y_expand: true}));
             slot.add_child(stack);
             slot._segs = segs;
@@ -3320,8 +3327,8 @@ export default class UsageBarExtension extends Extension {
     // While paired it names the Machine scope it covers, the same one the
     // dashboard shows: "all Machines" or a Machine's name.
     _buildCostSummary(ov) {
-        const row = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-ov-summary'});
-        const head = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-spend-values'});
+        const row = new St.BoxLayout({...VERTICAL, x_expand: true, style_class: 'usagebar-ov-summary'});
+        const head = new St.BoxLayout({...VERTICAL, x_expand: true, style_class: 'usagebar-spend-values'});
         const scopeLabel = this._spend.label;
         head.add_child(new St.Label({
             text: formatSummaryUSD(ov.cost),
@@ -3443,7 +3450,7 @@ export default class UsageBarExtension extends Extension {
             return;
 
         const list = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             style_class: 'usagebar-scope-list',
         });
         // The stale-data warning the Machines tab used to show.
@@ -3459,7 +3466,7 @@ export default class UsageBarExtension extends Extension {
         const divider = () => new St.Widget({height: 1, x_expand: true, style_class: 'usagebar-scope-divider'});
         // The 30-day total, and a bar split by each Machine's share of it.
         if (total) {
-            const summary = new St.BoxLayout({vertical: true, style_class: 'usagebar-scope-summary'});
+            const summary = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-scope-summary'});
             const line = new St.BoxLayout();
             line.add_child(new St.Label({
                 text: 'Last 30 days',
@@ -3645,7 +3652,7 @@ export default class UsageBarExtension extends Extension {
         const chartProviders = selectCostChartProviders(
             ov.providers,
             DISPLAY.hiddenCostChartProviders);
-        const panel = new St.BoxLayout({vertical: true, style_class: 'usagebar-ov-panel'});
+        const panel = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-ov-panel'});
         const header = new St.BoxLayout({
             style_class: 'usagebar-ov-header',
             x_expand: true,
@@ -3749,7 +3756,7 @@ export default class UsageBarExtension extends Extension {
         const syncedBars = [];
 
         const top = new St.BoxLayout({style_class: 'usagebar-ov-top'});
-        const left = new St.BoxLayout({vertical: true, width: OV_LEFT_WIDTH});
+        const left = new St.BoxLayout({...VERTICAL, width: OV_LEFT_WIDTH});
         left.add_child(new St.Label({text: 'RAW TOKEN COST', style_class: 'usagebar-ov-caption'}));
         const totalLabel = new St.Label({text: `${fmtUSD(ov.cost)}*`, style_class: 'usagebar-ov-total'});
         left.add_child(totalLabel);
@@ -3770,7 +3777,7 @@ export default class UsageBarExtension extends Extension {
         }
         for (const p of chartProviders) {
             const share = ov.cost > 0 ? p.cost / ov.cost : 0;
-            const block = new St.BoxLayout({vertical: true, style_class: 'usagebar-ov-provider'});
+            const block = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-ov-provider'});
             const head = new St.BoxLayout({style_class: 'usagebar-ov-provider-head'});
             const icon = this._providerIcon(p.provider, 16);
             if (icon)
@@ -3817,7 +3824,7 @@ export default class UsageBarExtension extends Extension {
         }
         top.add_child(left);
 
-        const right = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'usagebar-ov-right'});
+        const right = new St.BoxLayout({...VERTICAL, x_expand: true, style_class: 'usagebar-ov-right'});
         const chartHead = new St.BoxLayout({style_class: 'usagebar-ov-chart-head'});
         const chartTitle = new St.Label({
             text: 'Daily cost',
@@ -3844,7 +3851,7 @@ export default class UsageBarExtension extends Extension {
         for (const p of chartProviders)
             chartHead.add_child(this._legendEntry(p.provider, this._displayName(p.provider), 'usagebar-ov-small'));
         right.add_child(chartHead);
-        const chartHost = new St.BoxLayout({vertical: true, x_expand: true});
+        const chartHost = new St.BoxLayout({...VERTICAL, x_expand: true});
         right.add_child(chartHost);
         const selectMetric = metric => {
             const options = costChartMetricOptions(metric);
@@ -3883,7 +3890,7 @@ export default class UsageBarExtension extends Extension {
             ['Output', fmtTokens(ov.output), `${fmtPct(ov.output / ov.tokens)} of processed`],
         ].forEach(([title, value, sub], i) => {
             const cell = new St.BoxLayout({
-                vertical: true,
+                ...VERTICAL,
                 x_expand: true,
                 style_class: i ? 'usagebar-ov-kpi usagebar-ov-kpi-sep' : 'usagebar-ov-kpi',
             });
@@ -3930,7 +3937,7 @@ export default class UsageBarExtension extends Extension {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        const modelTable = new St.BoxLayout({vertical: true});
+        const modelTable = new St.BoxLayout({...VERTICAL});
         modelTable.add_child(tableRow([
             new St.Label({text: 'Model', style_class: 'usagebar-ov-small', x_expand: true}),
             num('Cost', 'usagebar-ov-small'),
@@ -3970,7 +3977,7 @@ export default class UsageBarExtension extends Extension {
         }
         panel.add_child(modelTable);
 
-        const dayTable = new St.BoxLayout({vertical: true});
+        const dayTable = new St.BoxLayout({...VERTICAL});
         dayTable.add_child(tableRow([
             new St.Label({text: 'Day', style_class: 'usagebar-ov-small', x_expand: true}),
             ...ov.providers.map(p => num(this._displayName(p.provider), 'usagebar-ov-small')),
@@ -4130,7 +4137,7 @@ export default class UsageBarExtension extends Extension {
         const items = new Map();
         for (const [index, option] of options.entries()) {
             if (index % SCOPE_LIST_ROWS === 0) {
-                columns.push(new St.BoxLayout({vertical: true, style_class: 'usagebar-ov-scope-column'}));
+                columns.push(new St.BoxLayout({...VERTICAL, style_class: 'usagebar-ov-scope-column'}));
                 list.add_child(columns.at(-1));
             }
             const item = new St.Button({
@@ -4178,7 +4185,7 @@ export default class UsageBarExtension extends Extension {
         // Axis labels sit on the gridlines: the plot's top/bottom insets
         // (PAD) match half a label's height.
         const PAD = 7;
-        const axis = new St.BoxLayout({vertical: true, height: OV_CHART_HEIGHT, style_class: 'usagebar-ov-axis'});
+        const axis = new St.BoxLayout({...VERTICAL, height: OV_CHART_HEIGHT, style_class: 'usagebar-ov-axis'});
         [formatValue(max), formatValue(max / 2), '0'].forEach((text, i) => {
             if (i > 0)
                 axis.add_child(new St.Widget({y_expand: true}));
@@ -4186,7 +4193,7 @@ export default class UsageBarExtension extends Extension {
         });
         box.add_child(axis);
 
-        const plot = new St.BoxLayout({vertical: true, x_expand: true});
+        const plot = new St.BoxLayout({...VERTICAL, x_expand: true});
         const area = new St.DrawingArea({height: OV_CHART_HEIGHT, x_expand: true});
         area.connect('repaint', a => {
             const cr = a.get_context();
@@ -4593,7 +4600,7 @@ export default class UsageBarExtension extends Extension {
         }));
         dialog.contentLayout.add_child(header);
 
-        const list = new St.BoxLayout({vertical: true, style_class: 'usagebar-issues-list', x_expand: true});
+        const list = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-issues-list', x_expand: true});
         for (const group of ISSUE_GROUPS) {
             const issues = summary.groups[group];
             if (!issues.length)
@@ -4641,7 +4648,7 @@ export default class UsageBarExtension extends Extension {
     }
 
     _buildIssueCard(issue, dialog) {
-        const card = new St.BoxLayout({vertical: true, style_class: 'usagebar-issue-card', x_expand: true});
+        const card = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-issue-card', x_expand: true});
 
         const head = new St.BoxLayout({style_class: 'usagebar-issue-head', x_expand: true});
         const icon = this._providerIcon(issue.provider, 18);
@@ -4682,7 +4689,7 @@ export default class UsageBarExtension extends Extension {
         }
         card.add_child(head);
 
-        const body = new St.BoxLayout({vertical: true, style_class: 'usagebar-issue-body', x_expand: true});
+        const body = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-issue-body', x_expand: true});
         const summaryLabel = new St.Label({text: issue.summary, style_class: 'usagebar-issue-summary'});
         summaryLabel.clutter_text.line_wrap = true;
         summaryLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
@@ -4724,7 +4731,7 @@ export default class UsageBarExtension extends Extension {
             }));
         }
 
-        const detailsBox = new St.BoxLayout({vertical: true, visible: false, style_class: 'usagebar-issue-details'});
+        const detailsBox = new St.BoxLayout({...VERTICAL, visible: false, style_class: 'usagebar-issue-details'});
         const raw = new St.Label({text: issue.details, style_class: 'usagebar-issue-raw'});
         raw.clutter_text.line_wrap = true;
         raw.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
@@ -4787,7 +4794,7 @@ export default class UsageBarExtension extends Extension {
     // it, then what happened. `account` tells the controls of one account's
     // block from another's.
     _buildErrorBanner(structure, provider, account) {
-        const box = new St.BoxLayout({vertical: true, x_expand: true});
+        const box = new St.BoxLayout({...VERTICAL, x_expand: true});
         const head = new St.BoxLayout({style_class: 'usagebar-provider-issue-head', x_expand: true});
         const dot = roundDot({size: 7, styleClass: 'usagebar-issue-dot'});
         head.add_child(dot);
@@ -5033,7 +5040,7 @@ export default class UsageBarExtension extends Extension {
         // Each account sits in its own framed panel so two accounts' windows
         // never read as one list; the active one carries the accent frame.
         const block = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             x_expand: true,
             style_class: structure.active
                 ? 'usagebar-account-block usagebar-account-block-active'
@@ -5136,7 +5143,7 @@ export default class UsageBarExtension extends Extension {
             // Fixed-width left column so the right column lines up across
             // rows (natural widths differ per label).
             const cell = new St.BoxLayout({
-                vertical: true,
+                ...VERTICAL,
                 ...(left ? {width: KPI_COL_WIDTH} : {x_expand: true}),
             });
             const kpi = {
@@ -5542,7 +5549,7 @@ export default class UsageBarExtension extends Extension {
         });
         dialog.contentLayout.add_child(new Dialog.MessageDialogContent({title, description}));
         const entries = {};
-        const form = new St.BoxLayout({vertical: true, style_class: 'usagebar-account-form', x_expand: true});
+        const form = new St.BoxLayout({...VERTICAL, style_class: 'usagebar-account-form', x_expand: true});
         for (const field of fields) {
             const entry = new St.Entry({
                 text: field.text ?? '',
@@ -5823,7 +5830,7 @@ export default class UsageBarExtension extends Extension {
     _buildCompactRowView(view) {
         const {structure} = view;
         const rowBox = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             style_class: 'usagebar-compact-row',
             x_expand: true,
             reactive: true,
@@ -5878,7 +5885,7 @@ export default class UsageBarExtension extends Extension {
 
         // Body: Top line (Title + Subtitle), Bottom line (Metrics)
         const body = new St.BoxLayout({
-            vertical: true,
+            ...VERTICAL,
             style_class: 'usagebar-compact-body',
             x_expand: true,
         });

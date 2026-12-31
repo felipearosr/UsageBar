@@ -19,7 +19,7 @@ Then [check the install](#check-the-install). If you set UsageBar up by hand
 before these packages existed, read
 [Moving from a manual install](#moving-from-a-manual-install) first.
 
-Needs GNOME 46, 49 or 50: Ubuntu 24.04 / 25.10 / 26.04, Fedora 43 / 44.
+Needs GNOME 46, 49, 50 or 51: Ubuntu 24.04 / 25.10 / 26.04, Fedora 43 / 44 / 45.
 
 ## The UsageBar package
 
